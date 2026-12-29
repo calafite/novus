@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-27
-# modified: 2026-12-28
+# modified: 2026-12-29
 
 """Exercise Novus C23 convention and DAG checks against temporary fixtures."""
 
@@ -116,11 +116,12 @@ class ConventionsCheckTest(unittest.TestCase):
         """Reject U+2014 em-dash characters inside comments and code."""
         self.add_file(
             "src/core/dash.c",
-            HEADER + "/* note \u2014 forbidden */\nint value;\n",
+            HEADER + "/** note \u2014 forbidden */\nint value;\n",
         )
         result = self.run_check("--paths", "src/core/dash.c")
         self.assertEqual(result.returncode, 1)
         self.assertIn("src/core/dash.c:6: em-dash:", result.stderr)
+        self.assertNotIn("inline-comment", result.stderr)
 
     def test_raw_alloc_policy_and_comment_string_masking(self):
         """Reject raw allocation outside core allocators while ignoring comments and strings."""
@@ -149,9 +150,9 @@ class ConventionsCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("src/buffer/alloc.c:13: raw-alloc:", result.stderr)
         self.assertIn("src/buffer/alloc.c:14: raw-alloc:", result.stderr)
-        self.assertNotIn("src/buffer/alloc.c:10:", result.stderr)
-        self.assertNotIn("src/buffer/alloc.c:11:", result.stderr)
-        self.assertNotIn("src/buffer/alloc.c:12:", result.stderr)
+        self.assertNotIn("src/buffer/alloc.c:10: raw-alloc:", result.stderr)
+        self.assertNotIn("src/buffer/alloc.c:11: raw-alloc:", result.stderr)
+        self.assertNotIn("src/buffer/alloc.c:12: raw-alloc:", result.stderr)
         self.assertNotIn("src/core/src/mem.c", result.stderr)
 
     def test_doc_block_required_and_declarations_ignored(self):
@@ -272,9 +273,9 @@ class ConventionsCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("src/core/numeric.c:13: numeric-type:", result.stderr)
         self.assertIn("src/core/numeric.c:14: numeric-type:", result.stderr)
-        self.assertNotIn("src/core/numeric.c:10:", result.stderr)
-        self.assertNotIn("src/core/numeric.c:11:", result.stderr)
-        self.assertNotIn("src/core/numeric.c:12:", result.stderr)
+        self.assertNotIn("src/core/numeric.c:10: numeric-type:", result.stderr)
+        self.assertNotIn("src/core/numeric.c:11: numeric-type:", result.stderr)
+        self.assertNotIn("src/core/numeric.c:12: numeric-type:", result.stderr)
         self.assertNotIn("src/core/include/core/types.h", result.stderr)
 
     def test_raw_cast_rule_and_false_positive_exclusions(self):
@@ -320,7 +321,7 @@ class ConventionsCheckTest(unittest.TestCase):
         self.assertIn("src/core/casts.c:26: raw-cast:", result.stderr)
         self.assertIn("src/core/casts.c:27: raw-cast:", result.stderr)
         for allowed_line in range(10, 24):
-            self.assertNotIn(f"src/core/casts.c:{allowed_line}:", result.stderr)
+            self.assertNotIn(f"src/core/casts.c:{allowed_line}: raw-cast:", result.stderr)
         self.assertNotIn("src/core/include/core/types.h", result.stderr)
 
     def test_cli_error_returns_exit_code_two(self):
@@ -420,9 +421,9 @@ class ConventionsCheckTest(unittest.TestCase):
             result.stderr,
         )
         for ignored_line in (11, 12, 13, 14):
-            self.assertNotIn(f"src/core/ternary.c:{ignored_line}:", result.stderr)
+            self.assertNotIn(f"src/core/ternary.c:{ignored_line}: no-ternary:", result.stderr)
         disabled = self.run_check("--paths", "src/core/ternary.c", "--no-density")
-        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+        self.assertNotIn("no-ternary:", disabled.stderr)
 
     def test_complex_condition_rule(self):
         """reject stacked or multi-line boolean conditions while allowing simple guards."""
@@ -533,11 +534,235 @@ class ConventionsCheckTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("src/editor/src/ambient_bad.c:13: no-ambient-heap:", result.stderr)
-        self.assertNotIn("src/editor/src/ambient_bad.c:10:", result.stderr)
-        self.assertNotIn("src/editor/src/ambient_bad.c:11:", result.stderr)
-        self.assertNotIn("src/editor/src/ambient_bad.c:12:", result.stderr)
+        self.assertNotIn("src/editor/src/ambient_bad.c:10: no-ambient-heap:", result.stderr)
+        self.assertNotIn("src/editor/src/ambient_bad.c:11: no-ambient-heap:", result.stderr)
+        self.assertNotIn("src/editor/src/ambient_bad.c:12: no-ambient-heap:", result.stderr)
         self.assertNotIn("src/editor/src/app.c", result.stderr)
         self.assertNotIn("src/core/src/allocator.c", result.stderr)
+
+    def test_func_name_rule_and_thresholds(self):
+        """reject long or overly wordy function declarations and definitions."""
+        name_28 = "aaaa_bbbbbb_ccccccc_dddddddd"
+        name_29 = "xxxx_yyyyyy_zzzzzzz_wwwwwwwww"
+        self.assertEqual(len(name_28), 28)
+        self.assertEqual(len(name_29), 29)
+        self.add_file(
+            "src/core/func_names.c",
+            HEADER
+            + "int one_two_three_four_five(void);\n"
+            + f"int {name_29}(void);\n"
+            + f"int {name_28}(void);\n"
+            + "/**\n * five-word definition.\n */\n"
+            + "int alpha_beta_gamma_delta_eps(void) {\n"
+            + "    return 0;\n"
+            + "}\n"
+            + "/**\n * 29-char definition.\n */\n"
+            + "int superlongidentifiernametwent9(void) {\n"
+            + "    return 0;\n"
+            + "}\n"
+            + "/**\n * compliant definition.\n */\n"
+            + "int four_words_only_here(void) {\n"
+            + "    return 0;\n"
+            + "}\n",
+        )
+        default = self.run_check("--paths", "src/core/func_names.c")
+        self.assertEqual(default.returncode, 1)
+        self.assertIn("src/core/func_names.c:6: func-name:", default.stderr)
+        self.assertIn("one_two_three_four_five", default.stderr)
+        self.assertIn("src/core/func_names.c:7: func-name:", default.stderr)
+        self.assertIn(name_29, default.stderr)
+        self.assertNotIn(name_28, default.stderr)
+        self.assertIn("src/core/func_names.c:12: func-name:", default.stderr)
+        self.assertIn("alpha_beta_gamma_delta_eps", default.stderr)
+        self.assertIn("src/core/func_names.c:18: func-name:", default.stderr)
+        self.assertIn("superlongidentifiernametwent9", default.stderr)
+        self.assertNotIn("four_words_only_here", default.stderr)
+        relaxed = self.run_check(
+            "--paths",
+            "src/core/func_names.c",
+            "--max-func-words",
+            "5",
+            "--max-func-chars",
+            "30",
+        )
+        self.assertEqual(relaxed.returncode, 0, relaxed.stderr)
+        disabled = self.run_check("--paths", "src/core/func_names.c", "--no-strict-names")
+        self.assertEqual(disabled.returncode, 0, disabled.stderr)
+
+    def test_inline_comment_rule_and_allowed_forms(self):
+        """reject // and non-doc block comments while allowing docs, nolint, and strings."""
+        self.add_file(
+            "src/core/comments_ok.c",
+            HEADER
+            + "/* NOLINTBEGIN(readability-function-size) */\n"
+            + "/**\n * doc comment allowed.\n */\n"
+            + "int valid_comments(void) {\n"
+            + '    const char* first = "http://example.com";\n'
+            + '    const char* second = "/* not a comment */";\n'
+            + "    return first != second;\n"
+            + "}\n"
+            + "/* NOLINTEND(readability-function-size) */\n",
+        )
+        self.add_file(
+            "src/core/comments_bad.c",
+            HEADER
+            + "/**\n * tests forbidden comments.\n */\n"
+            + "int bad_comments(void) {\n"
+            + "    // forbidden line comment\n"
+            + "    /* forbidden block comment */\n"
+            + "    /* NOLINT(foo): explanation */\n"
+            + "    return 0;\n"
+            + "}\n",
+        )
+        ok_result = self.run_check("--paths", "src/core/comments_ok.c")
+        self.assertEqual(ok_result.returncode, 0, ok_result.stderr)
+        bad_result = self.run_check("--paths", "src/core/comments_bad.c")
+        self.assertEqual(bad_result.returncode, 1)
+        self.assertIn("src/core/comments_bad.c:10: inline-comment:", bad_result.stderr)
+        self.assertIn("src/core/comments_bad.c:11: inline-comment:", bad_result.stderr)
+        self.assertIn("src/core/comments_bad.c:12: inline-comment:", bad_result.stderr)
+
+    def test_line_length_rule_and_threshold(self):
+        """reject lines over 100 chars and accept lines of exactly 100 chars."""
+        prefix = 'const char* text = "'
+        suffix = '";'
+        line_100 = prefix + ("a" * (100 - len(prefix) - len(suffix))) + suffix
+        line_101 = prefix + ("b" * (101 - len(prefix) - len(suffix))) + suffix
+        self.assertEqual(len(line_100), 100)
+        self.assertEqual(len(line_101), 101)
+        self.add_file("src/core/line_ok.c", HEADER + line_100 + "\n")
+        self.add_file("src/core/line_bad.c", HEADER + line_101 + "\n")
+        ok_result = self.run_check("--paths", "src/core/line_ok.c")
+        self.assertEqual(ok_result.returncode, 0, ok_result.stderr)
+        bad_result = self.run_check("--paths", "src/core/line_bad.c")
+        self.assertEqual(bad_result.returncode, 1)
+        self.assertIn("src/core/line_bad.c:6: line-length:", bad_result.stderr)
+        self.assertIn("101 characters", bad_result.stderr)
+        raised = self.run_check("--paths", "src/core/line_bad.c", "--max-line-len", "101")
+        self.assertEqual(raised.returncode, 0, raised.stderr)
+
+    def test_nesting_depth_rule_and_threshold(self):
+        """reject inner brace depth greater than 4 and accept depth 4."""
+        self.add_file(
+            "src/core/nest_ok.c",
+            HEADER
+            + "/**\n * four levels of inner nesting.\n */\n"
+            + "int depth_four(bool flag) {\n"
+            + "    if (flag) {\n"
+            + "        if (flag) {\n"
+            + "            if (flag) {\n"
+            + "                if (flag) {\n"
+            + "                    return 1;\n"
+            + "                }\n"
+            + "            }\n"
+            + "        }\n"
+            + "    }\n"
+            + "    return 0;\n"
+            + "}\n",
+        )
+        self.add_file(
+            "src/core/nest_bad.c",
+            HEADER
+            + "/**\n * five levels of inner nesting.\n */\n"
+            + "int depth_five(bool flag) {\n"
+            + "    if (flag) {\n"
+            + "        if (flag) {\n"
+            + "            if (flag) {\n"
+            + "                if (flag) {\n"
+            + "                    if (flag) {\n"
+            + "                        return 1;\n"
+            + "                    }\n"
+            + "                }\n"
+            + "            }\n"
+            + "        }\n"
+            + "    }\n"
+            + "    return 0;\n"
+            + "}\n",
+        )
+        ok_result = self.run_check("--paths", "src/core/nest_ok.c")
+        self.assertEqual(ok_result.returncode, 0, ok_result.stderr)
+        bad_result = self.run_check("--paths", "src/core/nest_bad.c")
+        self.assertEqual(bad_result.returncode, 1)
+        self.assertIn("src/core/nest_bad.c:9: nesting-depth:", bad_result.stderr)
+        self.assertIn("nesting depth 5", bad_result.stderr)
+        raised = self.run_check("--paths", "src/core/nest_bad.c", "--max-nesting", "5")
+        self.assertEqual(raised.returncode, 0, raised.stderr)
+
+    def test_script_paths_headers_and_emdash(self):
+        """validate script, hook, and meson.build headers and reject em-dashes."""
+        self.add_file(
+            "tools/good.py",
+            "# author: Walter\n# created: 2026-12-27\n# modified: 2026-12-28\nprint('ok')\n",
+        )
+        self.add_file(
+            "tools/git-hooks/pre-commit",
+            "#!/usr/bin/env bash\n"
+            + "# author: Walter\n# created: 2026-12-27\n# modified: 2026-12-27\nexit 0\n",
+        )
+        self.add_file(
+            "meson.build",
+            "# author: Walter\n# created: 2026-12-27\n# modified: 2026-12-27\n",
+        )
+        self.add_file("tools/missing_header.sh", "#!/bin/sh\necho hi\n")
+        self.add_file(
+            "tools/inverted.rb",
+            "# author: Walter\n# created: 2026-12-28\n# modified: 2026-12-27\n",
+        )
+        self.add_file(
+            "tools/dash.py",
+            "# author: Walter\n# created: 2026-12-27\n# modified: 2026-12-27\n# bad \u2014 dash\n",
+        )
+        ok_result = self.run_check(
+            "--script-paths", "tools/good.py", "tools/git-hooks/pre-commit", "meson.build"
+        )
+        self.assertEqual(ok_result.returncode, 0, ok_result.stderr)
+        bad_result = self.run_check(
+            "--script-paths", "tools/missing_header.sh", "tools/inverted.rb", "tools/dash.py"
+        )
+        self.assertEqual(bad_result.returncode, 1)
+        self.assertIn("tools/missing_header.sh:1: header:", bad_result.stderr)
+        self.assertIn("tools/inverted.rb:1: header:", bad_result.stderr)
+        self.assertIn("tools/dash.py:4: em-dash:", bad_result.stderr)
+
+    def test_check_emdash_markdown_binary_and_dedup(self):
+        """scan arbitrary files for em-dashes, skip binaries, and avoid double reports."""
+        self.add_file("docs/bad.md", "clean line\nbad \u2014 line\n")
+        self.add_file("docs/good.md", "plain text only\n")
+        binary_path = self.root / "assets" / "icon.bin"
+        binary_path.parent.mkdir(parents=True, exist_ok=True)
+        binary_path.write_bytes(b"\x00\xff\xe2\x80\x94binary")
+        self.add_file(
+            "src/core/dup.c",
+            HEADER + "/** note \u2014 once */\nint value;\n",
+        )
+        self.add_file(
+            "tools/dup.py",
+            "# author: Walter\n# created: 2026-12-27\n# modified: 2026-12-27\n# \u2014\n",
+        )
+        ok_result = self.run_check("--check-emdash", "docs/good.md", "assets/icon.bin")
+        self.assertEqual(ok_result.returncode, 0, ok_result.stderr)
+        bad_result = self.run_check(
+            "--paths",
+            "src/core/dup.c",
+            "--script-paths",
+            "tools/dup.py",
+            "--check-emdash",
+            "docs/bad.md",
+            "assets/icon.bin",
+            "src/core/dup.c",
+            "tools/dup.py",
+        )
+        self.assertEqual(bad_result.returncode, 1)
+        self.assertIn("docs/bad.md:2: em-dash:", bad_result.stderr)
+        self.assertEqual(bad_result.stderr.count("src/core/dup.c:6: em-dash:"), 1)
+        self.assertEqual(bad_result.stderr.count("tools/dup.py:4: em-dash:"), 1)
+        self.assertNotIn("assets/icon.bin", bad_result.stderr)
+
+    def test_invalid_new_thresholds_return_exit_code_two(self):
+        """reject non-positive values for new threshold CLI options."""
+        for flag in ("--max-func-words", "--max-func-chars", "--max-line-len", "--max-nesting"):
+            result = self.run_check("--all", flag, "0")
+            self.assertEqual(result.returncode, 2, f"{flag} should fail with exit 2")
 
 
 if __name__ == "__main__":

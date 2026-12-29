@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-27
-# modified: 2026-12-28
+# modified: 2026-12-29
 
 """Enforce Novus C23 refactor conventions and module DAG boundaries."""
 
@@ -20,6 +20,15 @@ HEADER = re.compile(
     rb" \* modified: (\d{4}-\d{2}-\d{2})\n"
     rb" \*/(?:\n|\Z)"
 )
+SCRIPT_HEADER = re.compile(
+    rb"\A(?:#![^\r\n]*\r?\n)?"
+    rb"# author: ([^\r\n]+)\r?\n"
+    rb"# created: (\d{4}-\d{2}-\d{2})\r?\n"
+    rb"# modified: (\d{4}-\d{2}-\d{2})(?:\r?\n|\Z)"
+)
+NOLINT_COMMENT = re.compile(
+    r"^/\*\s*NOLINT(?:BEGIN|END|NEXTLINE)?(?:\([^)]*\))?\s*\*/$"
+)
 RAW_ALLOC = re.compile(r"(?<![.>])\b(malloc|calloc|realloc|free)\s*\(")
 AMBIENT_HEAP = re.compile(r"(?<![.>])\ballocator_heap\s*\(")
 RAW_NUMERIC_TYPE = re.compile(
@@ -36,6 +45,7 @@ BOOL_OPERATOR = re.compile(r"&&|\|\|")
 SIG_PREFIX = re.compile(r"\ASIG(?:[A-Z0-9_]+)?(?:\b|(?=\W))")
 FN_PTR_PARAM = re.compile(r"\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
 SOURCE_SUFFIXES = (".c", ".h")
+SCRIPT_SUFFIXES = (".py", ".rb", ".sh")
 
 RAW_ALLOC_ALLOWED = frozenset({
     "src/core/mem.c",
@@ -422,12 +432,13 @@ def blank_span(chars, start, end):
             chars[index] = " "
 
 
-def scan_source(text):
-    """Strip comments and mask strings in one pass while recording doc blocks."""
+def scan_source_full(text):
+    """strip comments and mask strings while recording doc blocks and non-doc comments."""
     length = len(text)
     no_comments = list(text)
     masked = list(text)
     doc_blocks = {}
+    inline_comments = []
     index = 0
     while index < length:
         current = text[index]
@@ -439,6 +450,7 @@ def scan_source(text):
                 index += 1
             blank_span(no_comments, start, index)
             blank_span(masked, start, index)
+            inline_comments.append((start, text[start:index]))
             continue
         if current == "/" and nxt == "*":
             start = index
@@ -453,8 +465,11 @@ def scan_source(text):
                 index += 1
             blank_span(no_comments, start, index)
             blank_span(masked, start, index)
+            comment_text = text[start:index]
             if is_doc:
-                doc_blocks[start] = (index, text[start:index])
+                doc_blocks[start] = (index, comment_text)
+            else:
+                inline_comments.append((start, comment_text))
             continue
         if current in ('"', "'"):
             quote = current
@@ -471,7 +486,13 @@ def scan_source(text):
             blank_span(masked, start, min(index, length))
             continue
         index += 1
-    return "".join(no_comments), "".join(masked), doc_blocks
+    return "".join(no_comments), "".join(masked), doc_blocks, inline_comments
+
+
+def scan_source(text):
+    """Strip comments and mask strings in one pass while recording doc blocks."""
+    no_comments, masked, doc_blocks, _ = scan_source_full(text)
+    return no_comments, masked, doc_blocks
 
 
 def blank_directives(masked):
@@ -1163,7 +1184,7 @@ def check_complex_conditions(path, body_code, offsets):
     return issues
 
 
-def check_file(root, path, strict_names, density_limits):
+def check_file(root, path, strict_names, density_limits, func_name_limits, max_line_len, max_nesting):
     """Run all file-level convention checks on one repository source path."""
     full_path = root / path
     try:
@@ -1172,25 +1193,213 @@ def check_file(root, path, strict_names, density_limits):
         raise CheckError(f"cannot read {path}: {error}") from error
     text = raw_bytes.decode("utf-8", errors="replace")
     offsets = line_offsets(text)
-    no_comments, masked, doc_blocks = scan_source(text)
+    no_comments, masked, doc_blocks, inline_comments = scan_source_full(text)
     body_code = blank_directives(masked)
     functions = find_functions(body_code)
     issues = []
     issues.extend(check_header(path, raw_bytes))
     issues.extend(check_emdash(path, text))
+    issues.extend(check_inline_comments(path, raw_bytes, inline_comments, offsets))
+    issues.extend(check_line_length(path, text, max_line_len))
+    issues.extend(check_nesting_depth(path, body_code, functions, offsets, max_nesting))
     issues.extend(check_allocs(path, masked, offsets))
     issues.extend(check_ambient_heap(path, masked, offsets))
     issues.extend(check_numeric_types(path, masked, offsets))
     issues.extend(check_raw_casts(path, body_code, no_comments, offsets))
     issues.extend(check_docs(path, text, doc_blocks, functions, offsets))
     if strict_names:
+        max_func_words, max_func_chars = func_name_limits
         issues.extend(check_params(path, masked, functions, offsets))
+        issues.extend(check_func_names(path, functions, offsets, max_func_words, max_func_chars))
     if density_limits is not None:
         max_func_lines, max_params = density_limits
         issues.extend(check_density(path, body_code, functions, offsets, max_func_lines, max_params))
         issues.extend(check_no_ternary(path, masked, offsets))
         issues.extend(check_complex_conditions(path, body_code, offsets))
     return issues
+
+
+def header_span_end(raw_bytes):
+    """return the decoded character end offset of a byte-0 header comment."""
+    match = HEADER.match(raw_bytes)
+    if match is None:
+        return 0
+    return len(match.group(0).decode("utf-8", errors="replace"))
+
+
+def check_inline_comments(path, raw_bytes, inline_comments, offsets):
+    """reject non-doc inline and line comments outside the file header and nolint directives."""
+    header_end = header_span_end(raw_bytes)
+    issues = []
+    for start, comment_text in inline_comments:
+        if start < header_end:
+            continue
+        if comment_text.startswith("/*") and NOLINT_COMMENT.match(comment_text) is not None:
+            continue
+        line = line_number(offsets, start)
+        if comment_text.startswith("//"):
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "inline-comment",
+                    "line comment '//' is forbidden; use /** ... */ doc blocks instead",
+                )
+            )
+        else:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "inline-comment",
+                    "non-doc block comment is forbidden; use /** ... */ doc blocks or exact NOLINT directives",
+                )
+            )
+    return issues
+
+
+def check_line_length(path, text, max_line_len):
+    """reject any line exceeding the maximum character length."""
+    issues = []
+    for index, line in enumerate(text.splitlines(), start=1):
+        if len(line) > max_line_len:
+            issues.append(
+                format_issue(
+                    path,
+                    index,
+                    "line-length",
+                    f"line has {len(line)} characters (max {max_line_len})",
+                )
+            )
+    return issues
+
+
+def max_inner_nesting(body_code, body_start, body_end):
+    """compute maximum inner brace depth inside a function's outer braces."""
+    depth = 0
+    max_depth = 0
+    for index in range(body_start, body_end + 1):
+        char = body_code[index]
+        if char == "{":
+            depth += 1
+            if depth > max_depth:
+                max_depth = depth
+        elif char == "}":
+            depth = max(0, depth - 1)
+    return max(0, max_depth - 1)
+
+
+def check_nesting_depth(path, body_code, functions, offsets, max_nesting):
+    """reject function definitions exceeding maximum inner brace nesting depth."""
+    issues = []
+    for item in functions:
+        if not item["is_definition"]:
+            continue
+        body_start = item["body_start"]
+        if body_start < 0:
+            continue
+        body_end = find_matching(body_code, body_start, "{", "}")
+        if body_end == -1:
+            continue
+        inner_depth = max_inner_nesting(body_code, body_start, body_end)
+        if inner_depth > max_nesting:
+            line = line_number(offsets, item["name_offset"])
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "nesting-depth",
+                    f"function '{item['name']}' has nesting depth {inner_depth} (max {max_nesting})",
+                )
+            )
+    return issues
+
+
+def check_func_names(path, functions, offsets, max_func_words, max_func_chars):
+    """reject function declarations and definitions exceeding word or character caps."""
+    issues = []
+    for item in functions:
+        name = item["name"]
+        line = line_number(offsets, item["name_offset"])
+        word_count = len([word for word in name.split("_") if word])
+        if word_count > max_func_words:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "func-name",
+                    f"function '{name}' has {word_count} words (max {max_func_words})",
+                )
+            )
+        if len(name) > max_func_chars:
+            issues.append(
+                format_issue(
+                    path,
+                    line,
+                    "func-name",
+                    f"function '{name}' has {len(name)} characters (max {max_func_chars})",
+                )
+            )
+    return issues
+
+
+def is_script_path(path):
+    """return true when a normalized path is a hand-authored script, hook, or meson.build."""
+    pure = pathlib.PurePosixPath(path)
+    if pure.suffix in SCRIPT_SUFFIXES or pure.name == "meson.build":
+        return True
+    return len(pure.parts) >= 3 and pure.parts[0] == "tools" and pure.parts[1] == "git-hooks"
+
+
+def check_script_header(path, raw_bytes):
+    """validate script metadata header format and chronological ISO dates."""
+    match = SCRIPT_HEADER.match(raw_bytes)
+    if match is None or not match.group(1).strip():
+        return [format_issue(path, 1, "header", "missing or malformed script header")]
+    created = valid_date(match.group(2))
+    modified = valid_date(match.group(3))
+    if created is None or modified is None:
+        return [format_issue(path, 1, "header", "invalid date in script header")]
+    if modified < created:
+        return [
+            format_issue(
+                path,
+                1,
+                "header",
+                "script header chronology has modified before created",
+            )
+        ]
+    return []
+
+
+def check_script_file(root, path):
+    """validate header metadata and em-dash absence on a script, hook, or build file."""
+    full_path = root / path
+    try:
+        raw_bytes = full_path.read_bytes()
+    except OSError as error:
+        raise CheckError(f"cannot read {path}: {error}") from error
+    text = raw_bytes.decode("utf-8", errors="replace")
+    issues = []
+    issues.extend(check_script_header(path, raw_bytes))
+    issues.extend(check_emdash(path, text))
+    return issues
+
+
+def check_emdash_file(root, path):
+    """check a repository file for U+2014 em-dashes, skipping binary or non-utf8 files."""
+    full_path = root / path
+    try:
+        raw_bytes = full_path.read_bytes()
+    except OSError as error:
+        raise CheckError(f"cannot read {path}: {error}") from error
+    if b"\x00" in raw_bytes:
+        return []
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    return check_emdash(path, text)
 
 
 def source_module(path):
@@ -1278,6 +1487,16 @@ def build_parser():
         description="check Novus C23 source conventions and module DAG rules",
     )
     parser.add_argument("--paths", nargs="+", help="specific C source or header files")
+    parser.add_argument(
+        "--script-paths",
+        nargs="+",
+        help="specific script, hook, or meson.build files to validate",
+    )
+    parser.add_argument(
+        "--check-emdash",
+        nargs="+",
+        help="specific repository-relative files to scan for U+2014 em-dashes",
+    )
     parser.add_argument("--all", action="store_true", help="check all files under src")
     parser.add_argument(
         "--check-dag",
@@ -1287,7 +1506,31 @@ def build_parser():
     parser.add_argument(
         "--no-strict-names",
         action="store_true",
-        help="disable banned parameter name checks",
+        help="disable banned parameter name and function name checks",
+    )
+    parser.add_argument(
+        "--max-func-words",
+        type=int,
+        default=4,
+        help="maximum underscore-separated words in a function name (default: 4)",
+    )
+    parser.add_argument(
+        "--max-func-chars",
+        type=int,
+        default=28,
+        help="maximum characters in a function name (default: 28)",
+    )
+    parser.add_argument(
+        "--max-line-len",
+        type=int,
+        default=100,
+        help="maximum characters allowed per line (default: 100)",
+    )
+    parser.add_argument(
+        "--max-nesting",
+        type=int,
+        default=4,
+        help="maximum inner brace nesting depth in a function body (default: 4)",
     )
     parser.add_argument(
         "--max-func-lines",
@@ -1316,11 +1559,31 @@ def main(arguments):
         options = parser.parse_args(arguments)
     except SystemExit as exit_signal:
         return exit_signal.code if isinstance(exit_signal.code, int) else 2
-    if not options.paths and not options.all and not options.check_dag:
-        print("conventions: specify --paths, --all, or --check-dag", file=sys.stderr)
+    if (
+        not options.paths
+        and not options.script_paths
+        and not options.check_emdash
+        and not options.all
+        and not options.check_dag
+    ):
+        print(
+            "conventions: specify --paths, --script-paths, --check-emdash, --all, or --check-dag",
+            file=sys.stderr,
+        )
         return 2
     if options.max_func_lines < 1 or options.max_params < 0:
         print("conventions: density limits must be positive lines and non-negative params", file=sys.stderr)
+        return 2
+    if (
+        options.max_func_words < 1
+        or options.max_func_chars < 1
+        or options.max_line_len < 1
+        or options.max_nesting < 1
+    ):
+        print(
+            "conventions: func-word, func-char, line-len, and nesting limits must be positive",
+            file=sys.stderr,
+        )
         return 2
     try:
         root = find_root()
@@ -1329,6 +1592,7 @@ def main(arguments):
         density_limits = (
             None if options.no_density else (options.max_func_lines, options.max_params)
         )
+        func_name_limits = (options.max_func_words, options.max_func_chars)
         selected = []
         if options.all:
             selected.extend(collect_sources(root, excluded))
@@ -1339,9 +1603,40 @@ def main(arguments):
                     continue
                 if normalized not in selected:
                     selected.append(normalized)
+        selected_scripts = []
+        if options.script_paths:
+            for raw_path in options.script_paths:
+                normalized = normalize_path(root, raw_path)
+                if normalized in excluded or not is_script_path(normalized):
+                    continue
+                if normalized not in selected_scripts:
+                    selected_scripts.append(normalized)
+        checked_emdash = set(selected) | set(selected_scripts)
+        selected_emdash = []
+        if options.check_emdash:
+            for raw_path in options.check_emdash:
+                normalized = normalize_path(root, raw_path)
+                if normalized in checked_emdash:
+                    continue
+                checked_emdash.add(normalized)
+                selected_emdash.append(normalized)
         issues = []
         for path in selected:
-            issues.extend(check_file(root, path, strict_names, density_limits))
+            issues.extend(
+                check_file(
+                    root,
+                    path,
+                    strict_names,
+                    density_limits,
+                    func_name_limits,
+                    options.max_line_len,
+                    options.max_nesting,
+                )
+            )
+        for path in selected_scripts:
+            issues.extend(check_script_file(root, path))
+        for path in selected_emdash:
+            issues.extend(check_emdash_file(root, path))
         if options.check_dag:
             filter_paths = set(selected) if (options.paths and not options.all) else None
             issues.extend(check_dag(root, excluded, filter_paths))
@@ -1352,10 +1647,11 @@ def main(arguments):
         for issue in issues:
             print(issue, file=sys.stderr)
         return 1
-    if options.check_dag and not selected:
+    total_checked = len(selected) + len(selected_scripts) + len(selected_emdash)
+    if options.check_dag and total_checked == 0:
         print("conventions: DAG check passed")
     else:
-        print(f"conventions: checked {len(selected)} file(s)")
+        print(f"conventions: checked {total_checked} file(s)")
     return 0
 
 
