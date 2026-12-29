@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "mruby_internal.h"
 #include "script/script.h"
@@ -300,6 +300,35 @@ static mrb_value invoke_event_body(mrb_state* mrb, void* user_data) {
 }
 
 /**
+ * executes a Ruby body with protected exception reporting and GC arena cleanup.
+ *
+ * @param vm active scripting runtime, must not be null.
+ * @param body protected Ruby body to invoke.
+ * @param context body-specific input owned by the caller.
+ * @return success status, or STATUS_ERR_INVALID after reporting a Ruby error.
+ */
+[[nodiscard]] static ExecStatus invoke_protected(
+    ScriptVm* vm,
+    mrb_protect_error_func* body,
+    void* context
+) {
+    mrb_state* mrb = vm->mrb;
+    int arena_idx = mrb_gc_arena_save(mrb);
+    mrb_bool failed = false;
+    mrb_value outcome = mrb_protect_error(mrb, body, context, &failed);
+    ExecStatus status = STATUS_OK;
+    if (failed || mrb->exc != nullptr) {
+        mrb_value exc_val = mrb_nil_value();
+        if (failed) {
+            exc_val = outcome;
+        }
+        status = report_exc(vm, exc_val);
+    }
+    mrb_gc_arena_restore(mrb, arena_idx);
+    return status;
+}
+
+/**
  * return true because this build embeds the mruby scripting runtime.
  *
  * @return true when mruby is enabled.
@@ -493,24 +522,12 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, const char* fil
     }
     Allocator previous = active_allocator;
     active_allocator = vm->allocator;
-    mrb_state* mrb = vm->mrb;
-    int arena_idx = mrb_gc_arena_save(mrb);
     InvokeCtx invoke = {
         .vm = vm,
         .block = vm->callbacks[slot].block,
         .payload = payload,
     };
-    mrb_bool failed = false;
-    mrb_value outcome = mrb_protect_error(mrb, invoke_body, &invoke, &failed);
-    ExecStatus status = STATUS_OK;
-    if (failed || mrb->exc != nullptr) {
-        mrb_value exc_val = mrb_nil_value();
-        if (failed) {
-            exc_val = outcome;
-        }
-        status = report_exc(vm, exc_val);
-    }
-    mrb_gc_arena_restore(mrb, arena_idx);
+    ExecStatus status = invoke_protected(vm, invoke_body, &invoke);
     active_allocator = previous;
     return status;
 }
@@ -540,24 +557,12 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, const char* fil
     }
     Allocator previous = active_allocator;
     active_allocator = vm->allocator;
-    mrb_state* mrb = vm->mrb;
-    int arena_idx = mrb_gc_arena_save(mrb);
     EventCtx ctx = {
         .vm = vm,
         .block = vm->callbacks[slot].block,
         .event = event,
     };
-    mrb_bool failed = false;
-    mrb_value outcome = mrb_protect_error(mrb, invoke_event_body, &ctx, &failed);
-    ExecStatus status = STATUS_OK;
-    if (failed || mrb->exc != nullptr) {
-        mrb_value exc_val = mrb_nil_value();
-        if (failed) {
-            exc_val = outcome;
-        }
-        status = report_exc(vm, exc_val);
-    }
-    mrb_gc_arena_restore(mrb, arena_idx);
+    ExecStatus status = invoke_protected(vm, invoke_event_body, &ctx);
     active_allocator = previous;
     return status;
 }
