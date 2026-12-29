@@ -1,13 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-04
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/change.h"
-#include "buffer_test_internal.h"
 #include "buffer/undo.h"
+#include "buffer_test_internal.h"
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
@@ -19,21 +19,19 @@
 #include "selection/selection.h"
 #include "text/grapheme.h"
 
-#include <stdint.h>
-
-constexpr uint32_t FUZZ_SEEDS = 6;
-constexpr uint32_t FUZZ_OPS_PER_SEED = 2500;
-constexpr uint32_t NORMALIZE_ROUNDS = 6000;
-constexpr uint32_t MAP_ROUNDS = 3000;
-constexpr uint32_t BLOB_ROUNDS = 3000;
-constexpr uint64_t MAX_SELS = 10;
-constexpr uint64_t TEXT_SOFT_CAP = 1500;
-constexpr uint64_t UNIVERSE = 48;
+constexpr u32 FUZZ_SEEDS = 6;
+constexpr u32 FUZZ_OPS_PER_SEED = 2500;
+constexpr u32 NORMALIZE_ROUNDS = 6000;
+constexpr u32 MAP_ROUNDS = 3000;
+constexpr u32 BLOB_ROUNDS = 3000;
+constexpr u64 MAX_SELS = 10;
+constexpr u64 TEXT_SOFT_CAP = 1500;
+constexpr u64 UNIVERSE = 48;
 
 typedef struct {
     Selection items[MAX_SELS];
-    uint64_t count;
-    uint64_t primary;
+    u64 count;
+    u64 primary;
 } RefSet;
 
 typedef struct {
@@ -43,50 +41,95 @@ typedef struct {
     RefSet post;
 } Snapshot;
 
-static uint64_t splitmix64(uint64_t* state) {
-    uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
+/**
+ * advance a splitmix64 PRNG state and return the next pseudo-random word.
+ *
+ * @param state non-null generator state
+ * @return next 64-bit pseudo-random value
+ */
+static u64 splitmix64(u64* state) {
+    u64 value = (*state += 0x9E3779B97F4A7C15ULL);
+    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
+    return value ^ (value >> 31);
 }
 
-static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
-    return bound == 0 ? 0 : splitmix64(rng) % bound;
+/**
+ * sample a uniform pseudo-random integer strictly below bound.
+ *
+ * @param rng non-null generator state
+ * @param bound exclusive upper bound, or zero to return zero
+ * @return sampled integer in [0, bound)
+ */
+static u64 rng_range(u64* rng, u64 bound) {
+    if (bound == 0U) {
+        return 0U;
+    }
+    return splitmix64(rng) % bound;
 }
 
+/**
+ * allocate a SelectionSet populated from a flat reference selection set.
+ *
+ * @param ref reference selection set to copy
+ * @param out_set output receiving the newly allocated set
+ */
 static void ref_to_set(const RefSet* ref, SelectionSet** out_set) {
     SelectionSet* set = nullptr;
     TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
-    for (uint64_t i = 0; i < ref->count; i += 1) {
-        TEST_ASSERT(sel_set_push(set, ref->items[i]) == STATUS_OK);
+    for (u64 index = 0U; index < ref->count; index += 1U) {
+        TEST_ASSERT(sel_set_push(set, ref->items[index]) == STATUS_OK);
     }
-    if (ref->count > 0) {
+    if (ref->count > 0U) {
         sel_set_set_primary(set, ref->primary);
     }
     *out_set = set;
 }
 
+/**
+ * copy a SelectionSet into a flat reference selection set.
+ *
+ * @param set source selection set
+ * @param ref destination reference set
+ */
 static void set_to_ref(const SelectionSet* set, RefSet* ref) {
     TEST_ASSERT(sel_set_count(set) <= MAX_SELS);
     ref->count = sel_set_count(set);
     ref->primary = sel_set_primary_index(set);
-    for (uint64_t i = 0; i < ref->count; i += 1) {
-        ref->items[i] = sel_set_items(set)[i];
+    for (u64 index = 0U; index < ref->count; index += 1U) {
+        ref->items[index] = sel_set_items(set)[index];
     }
 }
 
-static bool ref_equal(const RefSet* a, const RefSet* b) {
-    if (a->count != b->count || a->primary != b->primary) {
+/**
+ * compare two reference selection sets for exact item and primary equality.
+ *
+ * @param first left reference set
+ * @param second right reference set
+ * @return true when count, primary index, and every anchor/head match
+ */
+static bool ref_equal(const RefSet* first, const RefSet* second) {
+    if (first->count != second->count || first->primary != second->primary) {
         return false;
     }
-    for (uint64_t i = 0; i < a->count; i += 1) {
-        if (a->items[i].anchor != b->items[i].anchor || a->items[i].head != b->items[i].head) {
+    for (u64 index = 0U; index < first->count; index += 1U) {
+        if (first->items[index].anchor != second->items[index].anchor) {
+            return false;
+        }
+        if (first->items[index].head != second->items[index].head) {
             return false;
         }
     }
     return true;
 }
 
+/**
+ * report whether a SelectionSet matches a flat reference selection set.
+ *
+ * @param set selection set under check
+ * @param ref expected reference selection set
+ * @return true when equal
+ */
 static bool set_matches_ref(const SelectionSet* set, const RefSet* ref) {
     RefSet got = { 0 };
     if (sel_set_count(set) > MAX_SELS) {
@@ -96,71 +139,117 @@ static bool set_matches_ref(const SelectionSet* set, const RefSet* ref) {
     return ref_equal(&got, ref);
 }
 
-static void ref_replace(ByteBuffer* ref, uint64_t pos, uint64_t del_len, ByteSlice ins) {
-    uint64_t old_len = byte_buffer_length(ref);
-    uint64_t tail_len = old_len - (pos + del_len);
-    uint64_t new_len = old_len - del_len + ins.len;
+/**
+ * apply a single replacement edit directly to the flat reference byte buffer.
+ *
+ * @param ref flat ground-truth byte buffer
+ * @param offset starting byte offset of replacement
+ * @param del_len deleted byte count
+ * @param ins inserted byte slice
+ */
+static void ref_replace(ByteBuffer* ref, u64 offset, u64 del_len, ByteSlice ins) {
+    u64 old_len = byte_buffer_length(ref);
+    u64 tail_len = old_len - (offset + del_len);
+    u64 new_len = old_len - del_len + ins.len;
     if (ins.len > del_len) {
         TEST_ASSERT(byte_buffer_resize(ref, new_len) == STATUS_OK);
     }
     u8* data = byte_buffer_mutable_data(ref);
-    if (tail_len > 0) {
-        core_memmove(data + pos + ins.len, data + pos + del_len, tail_len);
+    if (tail_len > 0U) {
+        core_memmove(data + offset + ins.len, data + offset + del_len, tail_len);
     }
-    if (ins.len > 0) {
-        core_memcpy(data + pos, ins.ptr, ins.len);
+    if (ins.len > 0U) {
+        core_memcpy(data + offset, ins.ptr, ins.len);
     }
     if (ins.len < del_len) {
         TEST_ASSERT(byte_buffer_resize(ref, new_len) == STATUS_OK);
     }
 }
 
-static bool is_boundary(const ByteBuffer* text, uint64_t pos) {
-    return pos == 0 || pos >= byte_buffer_length(text)
-           || (byte_buffer_data(text)[pos] & 0xC0U) != 0x80U;
-}
-
-static uint64_t snap_down(const ByteBuffer* text, uint64_t pos) {
-    while (!is_boundary(text, pos)) {
-        pos -= 1;
+/**
+ * report whether offset sits on a UTF-8 codepoint boundary or buffer edge.
+ *
+ * @param text byte buffer holding UTF-8 bytes
+ * @param offset byte offset to test
+ * @return true when not pointing at a continuation byte
+ */
+static bool is_boundary(const ByteBuffer* text, u64 offset) {
+    if (offset == 0U || offset >= byte_buffer_length(text)) {
+        return true;
     }
-    return pos;
+    return (byte_buffer_data(text)[offset] & 0xC0U) != 0x80U;
 }
 
-static void sort_u64(uint64_t* values, uint64_t count) {
-    for (uint64_t i = 1; i < count; i += 1) {
-        uint64_t v = values[i];
-        uint64_t j = i;
-        while (j > 0 && values[j - 1] > v) {
-            values[j] = values[j - 1];
-            j -= 1;
+/**
+ * snap offset backward to the nearest UTF-8 codepoint boundary.
+ *
+ * @param text byte buffer holding UTF-8 bytes
+ * @param offset starting byte offset
+ * @return snapped byte offset
+ */
+static u64 snap_down(const ByteBuffer* text, u64 offset) {
+    while (!is_boundary(text, offset)) {
+        offset -= 1U;
+    }
+    return offset;
+}
+
+/**
+ * sort an array of u64 values in ascending order via insertion sort.
+ *
+ * @param values array to sort in place
+ * @param count number of elements in values
+ */
+static void sort_u64(u64* values, u64 count) {
+    for (u64 index = 1U; index < count; index += 1U) {
+        u64 value = values[index];
+        u64 cursor = index;
+        while (cursor > 0U && values[cursor - 1U] > value) {
+            values[cursor] = values[cursor - 1U];
+            cursor -= 1U;
         }
-        values[j] = v;
+        values[cursor] = value;
     }
 }
 
-static void gen_set(uint64_t* rng, const ByteBuffer* text, SelectionSet** out_set) {
-    uint64_t k = 1 + rng_range(rng, MAX_SELS);
-    uint64_t bounds[2 * MAX_SELS];
-    uint64_t len = byte_buffer_length(text);
-    for (uint64_t i = 0; i < 2 * k; i += 1) {
-        bounds[i] = snap_down(text, rng_range(rng, len + 1U));
+/**
+ * generate a normalized random selection set aligned to UTF-8 boundaries in text.
+ *
+ * @param rng non-null generator state
+ * @param text byte buffer supplying valid boundary offsets
+ * @param out_set output receiving the allocated selection set
+ */
+static void gen_set(u64* rng, const ByteBuffer* text, SelectionSet** out_set) {
+    u64 count = 1U + rng_range(rng, MAX_SELS);
+    u64 bounds[2U * MAX_SELS];
+    u64 length = byte_buffer_length(text);
+    for (u64 index = 0U; index < 2U * count; index += 1U) {
+        bounds[index] = snap_down(text, rng_range(rng, length + 1U));
     }
-    sort_u64(bounds, 2 * k);
+    sort_u64(bounds, 2U * count);
     SelectionSet* out = nullptr;
     TEST_ASSERT(sel_set_create(allocator_heap(), &out) == STATUS_OK);
-    for (uint64_t i = 0; i < k; i += 1) {
-        uint64_t start = bounds[2 * i];
-        uint64_t end = rng_range(rng, 4) == 0 ? start : bounds[2 * i + 1];
-        bool forward = rng_range(rng, 2) == 0;
+    for (u64 index = 0U; index < count; index += 1U) {
+        u64 start = bounds[2U * index];
+        u64 end = bounds[2U * index + 1U];
+        if (rng_range(rng, 4U) == 0U) {
+            end = start;
+        }
+        bool forward = rng_range(rng, 2U) == 0U;
         TEST_ASSERT(sel_set_push(out, sel_from_range(start, end, forward)) == STATUS_OK);
     }
-    sel_set_set_primary(out, rng_range(rng, k));
+    sel_set_set_primary(out, rng_range(rng, count));
     TEST_ASSERT(sel_set_normalize(out) == STATUS_OK);
     *out_set = out;
 }
 
-static ByteSlice pick_payload(uint64_t* rng) {
+/**
+ * select a random ASCII or multi-byte grapheme payload slice.
+ *
+ * @param rng non-null generator state
+ * @return chosen byte slice
+ */
+static ByteSlice pick_payload(u64* rng) {
     static const char* const SAMPLES[] = {
         "a",
         "hello",
@@ -177,122 +266,204 @@ static ByteSlice pick_payload(uint64_t* rng) {
     return slice_from_cstr(SAMPLES[rng_range(rng, sizeof(SAMPLES) / sizeof(SAMPLES[0]))]);
 }
 
+/**
+ * return the replacement text slice applying to selection index under broadcasting rules.
+ *
+ * @param texts array of replacement slices
+ * @param text_count number of entries in texts
+ * @param index selection index
+ * @return matching slice or empty slice
+ */
+static ByteSlice select_text(const ByteSlice* texts, u64 text_count, u64 index) {
+    if (text_count == 0U) {
+        return slice_empty();
+    }
+    if (text_count == 1U) {
+        return texts[0];
+    }
+    return texts[index];
+}
+
+/**
+ * compute the expected post-edit reference selection set for a multi-selection edit.
+ *
+ * @param input pre-edit reference selection set
+ * @param spec edit kind and landing policy
+ * @param texts replacement slice array
+ * @param text_count number of slices in texts
+ * @param out output receiving the expected post-edit reference set
+ */
 static void expected_edit(
-    const RefSet* in,
+    const RefSet* input,
     SelEditSpec spec,
     const ByteSlice* texts,
-    uint64_t text_count,
+    u64 text_count,
     RefSet* out
 ) {
     Selection raw[MAX_SELS];
-    uint64_t base_ins = 0;
-    uint64_t base_del = 0;
-    for (uint64_t i = 0; i < in->count; i += 1) {
-        Selection old = in->items[i];
-        ByteSlice text = text_count == 0 ? slice_empty() : texts[text_count == 1 ? 0 : i];
-        uint64_t s = sel_start(old);
-        uint64_t e = sel_end(old);
-        uint64_t del = spec.kind == SEL_EDIT_REPLACE ? e - s : 0;
-        uint64_t pre_pos = spec.kind == SEL_EDIT_INSERT_AFTER ? e : s;
-        uint64_t post_pos = pre_pos + base_ins - base_del;
-        bool fwd = sel_is_forward(old);
+    u64 base_ins = 0U;
+    u64 base_del = 0U;
+    for (u64 index = 0U; index < input->count; index += 1U) {
+        Selection old = input->items[index];
+        ByteSlice text = select_text(texts, text_count, index);
+        u64 start = sel_start(old);
+        u64 end = sel_end(old);
+        u64 del = 0U;
+        if (spec.kind == SEL_EDIT_REPLACE) {
+            del = end - start;
+        }
+        u64 pre_pos = start;
+        if (spec.kind == SEL_EDIT_INSERT_AFTER) {
+            pre_pos = end;
+        }
+        u64 post_pos = pre_pos + base_ins - base_del;
+        bool forward = sel_is_forward(old);
         switch (spec.landing) {
         case SEL_LAND_COVER:
-            raw[i] = sel_from_range(post_pos, post_pos + text.len, fwd);
+            raw[index] = sel_from_range(post_pos, post_pos + text.len, forward);
             break;
         case SEL_LAND_BEFORE:
-            raw[i] = sel_point(post_pos);
+            raw[index] = sel_point(post_pos);
             break;
         case SEL_LAND_AFTER:
-            raw[i] = sel_point(post_pos + text.len);
+            raw[index] = sel_point(post_pos + text.len);
             break;
         case SEL_LAND_KEEP:
             if (spec.kind == SEL_EDIT_REPLACE) {
-                raw[i] = sel_from_range(post_pos, post_pos + text.len, fwd);
+                raw[index] = sel_from_range(post_pos, post_pos + text.len, forward);
             } else {
-                uint64_t shift =
-                    base_ins - base_del + (spec.kind == SEL_EDIT_INSERT_BEFORE ? text.len : 0);
-                raw[i] = sel_from_range(s + shift, e + shift, fwd);
+                u64 shift = base_ins - base_del;
+                if (spec.kind == SEL_EDIT_INSERT_BEFORE) {
+                    shift += text.len;
+                }
+                raw[index] = sel_from_range(start + shift, end + shift, forward);
             }
             break;
         }
         base_ins += text.len;
         base_del += del;
     }
-    out->count = 0;
-    out->primary = 0;
-    for (uint64_t i = 0; i < in->count; i += 1) {
-        bool dup = out->count > 0 && sel_is_empty(raw[i])
-                   && sel_is_empty(out->items[out->count - 1])
-                   && raw[i].head == out->items[out->count - 1].head;
-        if (!dup) {
-            out->items[out->count] = raw[i];
-            out->count += 1;
+    out->count = 0U;
+    out->primary = 0U;
+    for (u64 index = 0U; index < input->count; index += 1U) {
+        bool dup = out->count > 0U && sel_is_empty(raw[index]);
+        if (dup) {
+            Selection prev = out->items[out->count - 1U];
+            dup = sel_is_empty(prev) && raw[index].head == prev.head;
         }
-        if (i == in->primary) {
-            out->primary = out->count - 1;
+        if (!dup) {
+            out->items[out->count] = raw[index];
+            out->count += 1U;
+        }
+        if (index == input->primary) {
+            out->primary = out->count - 1U;
         }
     }
 }
 
+/**
+ * apply a multi-selection edit in reverse order directly to the flat reference text.
+ *
+ * @param text flat reference buffer mutated in place
+ * @param input pre-edit reference selection set
+ * @param spec edit kind and landing policy
+ * @param texts replacement slice array
+ * @param text_count number of slices in texts
+ */
 static void expected_text(
     ByteBuffer* text,
-    const RefSet* in,
+    const RefSet* input,
     SelEditSpec spec,
     const ByteSlice* texts,
-    uint64_t text_count
+    u64 text_count
 ) {
-    uint64_t i = in->count;
-    while (i > 0) {
-        i -= 1;
-        Selection old = in->items[i];
-        ByteSlice t = text_count == 0 ? slice_empty() : texts[text_count == 1 ? 0 : i];
-        uint64_t pos = spec.kind == SEL_EDIT_INSERT_AFTER ? sel_end(old) : sel_start(old);
-        uint64_t del = spec.kind == SEL_EDIT_REPLACE ? sel_len(old) : 0;
-        ref_replace(text, pos, del, t);
+    u64 index = input->count;
+    while (index > 0U) {
+        index -= 1U;
+        Selection old = input->items[index];
+        ByteSlice piece = select_text(texts, text_count, index);
+        u64 offset = sel_start(old);
+        if (spec.kind == SEL_EDIT_INSERT_AFTER) {
+            offset = sel_end(old);
+        }
+        u64 del = 0U;
+        if (spec.kind == SEL_EDIT_REPLACE) {
+            del = sel_len(old);
+        }
+        ref_replace(text, offset, del, piece);
     }
 }
 
-static void verify_text(const Buffer* buf, const ByteBuffer* ref) {
-    buffer_verify_invariants(buf);
-    uint64_t ref_len = byte_buffer_length(ref);
-    TEST_ASSERT(buffer_total_bytes(buf) == ref_len);
+/**
+ * assert buffer invariants and exact byte equality with the flat reference text.
+ *
+ * @param buffer target text buffer
+ * @param ref expected reference byte buffer
+ */
+static void verify_text(const Buffer* buffer, const ByteBuffer* ref) {
+    buffer_verify_invariants(buffer);
+    u64 ref_len = byte_buffer_length(ref);
+    TEST_ASSERT(buffer_total_bytes(buffer) == ref_len);
     ByteBuffer* got = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &got) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &got) == STATUS_OK);
     TEST_ASSERT(byte_buffer_resize(got, ref_len) == STATUS_OK);
-    if (ref_len > 0) {
-        TEST_ASSERT(buffer_read(buf, 0, ref_len, byte_buffer_mutable_data(got)) == STATUS_OK);
+    if (ref_len > 0U) {
+        TEST_ASSERT(buffer_read(buffer, 0U, ref_len, byte_buffer_mutable_data(got)) == STATUS_OK);
     }
-    TEST_ASSERT(ref_len == 0 || slice_eq(byte_buffer_slice(got), byte_buffer_slice(ref)));
+    TEST_ASSERT(ref_len == 0U || slice_eq(byte_buffer_slice(got), byte_buffer_slice(ref)));
     byte_buffer_destroy(got);
 }
 
-static PosAssoc point_assoc_for(uint64_t pick) {
-    return pick % 2U == 0U ? ASSOC_AFTER : ASSOC_BEFORE;
+/**
+ * map a random bit into a point affinity mode.
+ *
+ * @param pick sampled integer selector
+ * @return after-affinity for even picks, before-affinity for odd picks
+ */
+static PosAssoc point_assoc_for(u64 pick) {
+    if (pick % 2U == 0U) {
+        return ASSOC_AFTER;
+    }
+    return ASSOC_BEFORE;
 }
 
+/**
+ * compute expected forward or inverse selection mapping and report whether it stays normalized.
+ *
+ * @param input source reference selection set
+ * @param changes change set to map through
+ * @param inverse true for inverse mapping, false for forward mapping
+ * @param point_assoc affinity for empty caret selections
+ * @param out output receiving mapped reference selections
+ * @return true when the raw mapped set is already normalized
+ */
 static bool ref_expected_map(
-    const RefSet* in,
-    const ChangeSet* cs,
+    const RefSet* input,
+    const ChangeSet* changes,
     bool inverse,
     PosAssoc point_assoc,
     RefSet* out
 ) {
-    out->count = in->count;
-    out->primary = in->primary;
-    for (uint64_t i = 0; i < in->count; i += 1) {
-        Selection sel = in->items[i];
-        if (sel_is_empty(sel)) {
-            uint64_t p = inverse ? change_map_inverse(cs, sel.head, point_assoc)
-                                 : change_map_pos(cs, sel.head, point_assoc);
-            out->items[i] = sel_point(p);
+    out->count = input->count;
+    out->primary = input->primary;
+    for (u64 index = 0U; index < input->count; index += 1U) {
+        Selection selection = input->items[index];
+        if (sel_is_empty(selection)) {
+            u64 mapped = change_map_pos(changes, selection.head, point_assoc);
+            if (inverse) {
+                mapped = change_map_inverse(changes, selection.head, point_assoc);
+            }
+            out->items[index] = sel_point(mapped);
             continue;
         }
-        uint64_t s = inverse ? change_map_inverse(cs, sel_start(sel), ASSOC_AFTER)
-                             : change_map_pos(cs, sel_start(sel), ASSOC_AFTER);
-        uint64_t e = inverse ? change_map_inverse(cs, sel_end(sel), ASSOC_BEFORE)
-                             : change_map_pos(cs, sel_end(sel), ASSOC_BEFORE);
-        out->items[i] = sel_from_range(min_u64(s, e), max_u64(s, e), sel_is_forward(sel));
+        u64 start = change_map_pos(changes, sel_start(selection), ASSOC_AFTER);
+        u64 end = change_map_pos(changes, sel_end(selection), ASSOC_BEFORE);
+        if (inverse) {
+            start = change_map_inverse(changes, sel_start(selection), ASSOC_AFTER);
+            end = change_map_inverse(changes, sel_end(selection), ASSOC_BEFORE);
+        }
+        out->items[index] =
+            sel_from_range(min_u64(start, end), max_u64(start, end), sel_is_forward(selection));
     }
     SelectionSet* probe = nullptr;
     ref_to_set(out, &probe);
@@ -301,57 +472,76 @@ static bool ref_expected_map(
     return normalized;
 }
 
+/**
+ * verify that mapping an independent view's selections through changes matches expectation.
+ *
+ * @param rng non-null generator state
+ * @param text_before text corresponding to the unmapped selections
+ * @param changes change set to map through
+ * @param inverse true for inverse mapping, false for forward mapping
+ * @param text_after_len document length after mapping
+ */
 static void check_other_view_mapping(
-    uint64_t* rng,
+    u64* rng,
     const ByteBuffer* text_before,
-    const ChangeSet* cs,
+    const ChangeSet* changes,
     bool inverse,
-    uint64_t text_after_len
+    u64 text_after_len
 ) {
     SelectionSet* other = nullptr;
     gen_set(rng, text_before, &other);
     RefSet before = { 0 };
     set_to_ref(other, &before);
-    PosAssoc assoc = point_assoc_for(rng_range(rng, 2));
+    PosAssoc assoc = point_assoc_for(rng_range(rng, 2U));
     RefSet expected = { 0 };
-    bool exact = ref_expected_map(&before, cs, inverse, assoc, &expected);
-    TEST_ASSERT(
-        sel_set_map(other, cs, inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD, assoc) == STATUS_OK
-    );
+    bool exact = ref_expected_map(&before, changes, inverse, assoc, &expected);
+    SelMapDir direction = SEL_MAP_FORWARD;
+    if (inverse) {
+        direction = SEL_MAP_INVERSE;
+    }
+    TEST_ASSERT(sel_set_map(other, changes, direction, assoc) == STATUS_OK);
     TEST_ASSERT(sel_set_is_normalized(other));
     if (exact) {
         TEST_ASSERT(set_matches_ref(other, &expected));
     }
     const Selection* items = sel_set_items(other);
-    for (uint64_t i = 0; i < sel_set_count(other); i += 1) {
-        TEST_ASSERT(sel_end(items[i]) <= text_after_len);
+    for (u64 index = 0U; index < sel_set_count(other); index += 1U) {
+        TEST_ASSERT(sel_end(items[index]) <= text_after_len);
     }
     sel_set_destroy(other);
 }
 
+/**
+ * cross-check grapheme snapping and cursor cell computation at random offsets.
+ *
+ * @param rng non-null generator state
+ * @param buffer target text buffer
+ * @param text flat reference contents
+ * @param arena scratch arena
+ */
 static void verify_cursor_cells(
-    uint64_t* rng,
-    const Buffer* buf,
+    u64* rng,
+    const Buffer* buffer,
     const ByteBuffer* text,
     Arena* arena
 ) {
     ByteSlice all = byte_buffer_slice(text);
-    for (uint32_t q = 0; q < 3; q += 1) {
-        uint64_t pos = rng_range(rng, all.len + 1U);
-        uint64_t floor_b = grapheme_snap_floor(all, pos);
-        uint64_t snapped = 0;
-        TEST_ASSERT(sel_snap_grapheme(buf, arena, pos, &snapped) == STATUS_OK);
+    for (u32 query = 0U; query < 3U; query += 1U) {
+        u64 offset = rng_range(rng, all.len + 1U);
+        u64 floor_b = grapheme_snap_floor(all, offset);
+        u64 snapped = 0U;
+        TEST_ASSERT(sel_snap_grapheme(buffer, arena, offset, &snapped) == STATUS_OK);
         TEST_ASSERT(snapped == floor_b);
         CursorCell cell = { 0 };
-        Selection fwd = sel_from_range(0, pos, true);
-        if (pos > 0) {
-            TEST_ASSERT(sel_cursor_cell(buf, arena, fwd, &cell) == STATUS_OK);
+        Selection forward = sel_from_range(0U, offset, true);
+        if (offset > 0U) {
+            TEST_ASSERT(sel_cursor_cell(buffer, arena, forward, &cell) == STATUS_OK);
             TEST_ASSERT(cell.end == floor_b);
             TEST_ASSERT(cell.start == grapheme_prev_break(all, floor_b));
             TEST_ASSERT(!cell.is_eof);
         }
-        Selection back = sel_from_range(pos, all.len, false);
-        TEST_ASSERT(sel_cursor_cell(buf, arena, back, &cell) == STATUS_OK);
+        Selection backward = sel_from_range(offset, all.len, false);
+        TEST_ASSERT(sel_cursor_cell(buffer, arena, backward, &cell) == STATUS_OK);
         if (floor_b >= all.len) {
             TEST_ASSERT(cell.is_eof && cell.start == all.len && cell.end == all.len);
         } else {
@@ -362,6 +552,15 @@ static void verify_cursor_cells(
     }
 }
 
+/**
+ * append a snapshot record storing text and pre/post selections for an undo node.
+ *
+ * @param snaps byte buffer holding Snapshot entries
+ * @param id undo node identifier
+ * @param text flat reference buffer to clone
+ * @param pre pre-edit reference selection set
+ * @param post post-edit reference selection set
+ */
 static void snapshot_add(
     ByteBuffer* snaps,
     UndoId id,
@@ -369,262 +568,385 @@ static void snapshot_add(
     const RefSet* pre,
     const RefSet* post
 ) {
-    Snapshot s = { .id = id, .pre = *pre, .post = *post };
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &s.text) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(s.text, byte_buffer_slice(text)) == STATUS_OK);
-    TEST_ASSERT(
-        byte_buffer_append(snaps, slice_from_parts((const u8*)&s, (uint64_t)sizeof(Snapshot)))
-        == STATUS_OK
-    );
+    Snapshot snap = { .id = id, .pre = *pre, .post = *post };
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &snap.text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(snap.text, byte_buffer_slice(text)) == STATUS_OK);
+    ByteSlice raw =
+        slice_from_parts(reinterpret_cast(const u8*, &snap), static_cast(u64, sizeof(Snapshot)));
+    TEST_ASSERT(byte_buffer_append(snaps, raw) == STATUS_OK);
 }
 
+/**
+ * look up the snapshot associated with undo node id.
+ *
+ * @param snaps byte buffer holding Snapshot entries
+ * @param id undo node identifier to find
+ * @return matching snapshot pointer, or null if absent
+ */
 static const Snapshot* snapshot_find(const ByteBuffer* snaps, UndoId id) {
-    uint64_t count = byte_buffer_length(snaps) / (uint64_t)sizeof(Snapshot);
-    const Snapshot* all = (const Snapshot*)byte_buffer_data(snaps);
-    for (uint64_t i = 0; i < count; i += 1) {
-        if (undo_id_eq(all[i].id, id)) {
-            return &all[i];
+    u64 count = byte_buffer_length(snaps) / static_cast(u64, sizeof(Snapshot));
+    const Snapshot* all = reinterpret_cast(const Snapshot*, byte_buffer_data(snaps));
+    for (u64 index = 0U; index < count; index += 1U) {
+        if (undo_id_eq(all[index].id, id)) {
+            return &all[index];
         }
     }
     return nullptr;
 }
 
+/**
+ * verify buffer text and decoded selection snapshot after an undo, redo, or checkout.
+ *
+ * @param buffer target text buffer
+ * @param snaps byte buffer holding Snapshot entries
+ * @param steps undo steps emitted by the navigation call
+ * @param ref_text flat reference buffer updated to the restored snapshot
+ * @param live live reference selection set updated from decoded blob
+ */
 static void verify_navigation(
-    Buffer* buf,
+    Buffer* buffer,
     const ByteBuffer* snaps,
     const ByteBuffer* steps,
     ByteBuffer* ref_text,
     RefSet* live
 ) {
-    const Snapshot* snap = snapshot_find(snaps, undo_tree_current(buffer_undo_tree(buf)));
+    const Snapshot* snap = snapshot_find(snaps, undo_tree_current(buffer_undo_tree(buffer)));
     if (snap != nullptr) {
         byte_buffer_clear(ref_text);
         TEST_ASSERT(byte_buffer_append(ref_text, byte_buffer_slice(snap->text)) == STATUS_OK);
     } else {
         TEST_ASSERT(undo_id_eq(
-            undo_tree_current(buffer_undo_tree(buf)), undo_tree_root(buffer_undo_tree(buf))
+            undo_tree_current(buffer_undo_tree(buffer)), undo_tree_root(buffer_undo_tree(buffer))
         ));
         byte_buffer_clear(ref_text);
     }
-    verify_text(buf, ref_text);
-    uint64_t count = byte_buffer_length(steps) / (uint64_t)sizeof(UndoStep);
-    if (count == 0) {
+    verify_text(buffer, ref_text);
+    u64 count = byte_buffer_length(steps) / static_cast(u64, sizeof(UndoStep));
+    if (count == 0U) {
         return;
     }
-    const UndoStep* last = &((const UndoStep*)byte_buffer_data(steps))[count - 1];
+    const UndoStep* all_steps = reinterpret_cast(const UndoStep*, byte_buffer_data(steps));
+    const UndoStep* last = &all_steps[count - 1U];
     const Snapshot* node_snap = snapshot_find(snaps, last->node_id);
     TEST_ASSERT(node_snap != nullptr);
-    const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buf), last->node_id);
-    ByteSlice blob =
-        last->is_inverse ? undo_node_pre_selection(node) : undo_node_post_selection(node);
+    const UndoNode* node = undo_tree_get_const(buffer_undo_tree(buffer), last->node_id);
+    ByteSlice blob = undo_node_post_selection(node);
+    const RefSet* want = &node_snap->post;
+    if (last->is_inverse) {
+        blob = undo_node_pre_selection(node);
+        want = &node_snap->pre;
+    }
     SelectionSet* restored = nullptr;
     TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
     TEST_ASSERT(sel_set_decode(restored, blob) == STATUS_OK);
-    const RefSet* want = last->is_inverse ? &node_snap->pre : &node_snap->post;
     TEST_ASSERT(set_matches_ref(restored, want));
     set_to_ref(restored, live);
     sel_set_destroy(restored);
 }
 
-static void run_edit(
-    uint64_t* rng,
-    Buffer* buf,
-    ByteBuffer* snaps,
-    ByteBuffer* ref_text,
-    RefSet* live,
-    Arena* arena
+typedef struct {
+    u64* rng;
+    Buffer* buffer;
+    ByteBuffer* snaps;
+    ByteBuffer* ref_text;
+    RefSet* live;
+    Arena* arena;
+} SelFuzzCtx;
+
+typedef struct {
+    SelectionSet* set;
+    SelEditSpec spec;
+    SelEditTexts texts;
+    bool manual;
+    ChangeSet* sweep_changes;
+    UndoId* out_id;
+} FuzzEditCall;
+
+/**
+ * apply a multi-selection edit using either sel_edit_apply or manual begin/sweep/commit.
+ *
+ * @param context selection fuzzing context
+ * @param call edit parameters and outputs
+ */
+static void apply_fuzz_edit(SelFuzzCtx* context, FuzzEditCall* call) {
+    if (!call->manual) {
+        TEST_ASSERT(
+            sel_edit_apply(context->buffer, call->set, call->spec, call->texts, call->out_id)
+            == STATUS_OK
+        );
+        return;
+    }
+    ByteBuffer* pre_blob = nullptr;
+    ByteBuffer* post_blob = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &pre_blob) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &post_blob) == STATUS_OK);
+    TEST_ASSERT(sel_set_encode(call->set, pre_blob) == STATUS_OK);
+    TEST_ASSERT(buffer_begin_edit(context->buffer, byte_buffer_slice(pre_blob)) == STATUS_OK);
+    TEST_ASSERT(
+        sel_edit_sweep(context->buffer, call->set, call->spec, call->texts, call->sweep_changes)
+        == STATUS_OK
+    );
+    TEST_ASSERT(sel_set_encode(call->set, post_blob) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_commit_edit(context->buffer, byte_buffer_slice(post_blob), call->out_id) == STATUS_OK
+    );
+    byte_buffer_destroy(pre_blob);
+    byte_buffer_destroy(post_blob);
+}
+
+/**
+ * populate randomized replacement text slices for a selection edit.
+ *
+ * @param context selection fuzzing context
+ * @param spec edit specification adjusted when text exceeds the soft cap
+ * @param pre pre-edit reference selection set
+ * @param texts output slice array of length MAX_SELS
+ * @return number of populated text slices
+ */
+static u64 pick_edit_texts(
+    SelFuzzCtx* context,
+    SelEditSpec* spec,
+    const RefSet* pre,
+    ByteSlice* texts
 ) {
+    u64 mode = rng_range(context->rng, 4U);
+    if (byte_buffer_length(context->ref_text) > TEXT_SOFT_CAP) {
+        spec->kind = SEL_EDIT_REPLACE;
+        mode = 0U;
+    }
+    if (mode == 1U) {
+        texts[0] = pick_payload(context->rng);
+        return 1U;
+    }
+    if (mode >= 2U) {
+        for (u64 index = 0U; index < pre->count; index += 1U) {
+            texts[index] = pick_payload(context->rng);
+        }
+        return pre->count;
+    }
+    return 0U;
+}
+
+/**
+ * execute one randomized multi-selection edit and verify text, mapping, and cursor cells.
+ *
+ * @param context selection fuzzing context
+ */
+static void run_edit(SelFuzzCtx* context) {
     SelectionSet* set = nullptr;
-    gen_set(rng, ref_text, &set);
+    gen_set(context->rng, context->ref_text, &set);
     RefSet pre = { 0 };
     set_to_ref(set, &pre);
-
-    uint64_t kind_raw = rng_range(rng, 3);
-    uint64_t landing_raw = rng_range(rng, 4);
+    u64 kind_raw = rng_range(context->rng, 3U);
+    u64 landing_raw = rng_range(context->rng, 4U);
     SelEditSpec spec = {
-        .kind = (SelEditKind)kind_raw,
-        .landing = (SelLanding)landing_raw,
+        .kind = static_cast(SelEditKind, kind_raw),
+        .landing = static_cast(SelLanding, landing_raw),
     };
     ByteSlice texts[MAX_SELS];
-    uint64_t text_count = 0;
-    uint64_t mode = rng_range(rng, 4);
-    if (byte_buffer_length(ref_text) > TEXT_SOFT_CAP) {
-        spec.kind = SEL_EDIT_REPLACE;
-        mode = 0;
-    }
-    if (mode == 1) {
-        text_count = 1;
-        texts[0] = pick_payload(rng);
-    } else if (mode >= 2) {
-        text_count = pre.count;
-        for (uint64_t i = 0; i < pre.count; i += 1) {
-            texts[i] = pick_payload(rng);
-        }
-    }
-
+    u64 text_count = pick_edit_texts(context, &spec, &pre, texts);
     ByteBuffer* text_before = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text_before) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_append(text_before, byte_buffer_slice(ref_text)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text_before) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(text_before, byte_buffer_slice(context->ref_text)) == STATUS_OK);
     RefSet expected = { 0 };
     expected_edit(&pre, spec, texts, text_count, &expected);
-    expected_text(ref_text, &pre, spec, texts, text_count);
+    expected_text(context->ref_text, &pre, spec, texts, text_count);
 
-    UndoId before_id = undo_tree_current(buffer_undo_tree(buf));
+    UndoId before_id = undo_tree_current(buffer_undo_tree(context->buffer));
     UndoId id = UNDO_NULL;
     ChangeSet* sweep_changes = nullptr;
     TEST_ASSERT(change_set_create(allocator_heap(), &sweep_changes) == STATUS_OK);
-    bool manual = rng_range(rng, 2) == 0;
-    if (manual) {
-        ByteBuffer* pre_blob = nullptr;
-        ByteBuffer* post_blob = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &pre_blob) == STATUS_OK);
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &post_blob) == STATUS_OK);
-        TEST_ASSERT(sel_set_encode(set, pre_blob) == STATUS_OK);
-        TEST_ASSERT(buffer_begin_edit(buf, byte_buffer_slice(pre_blob)) == STATUS_OK);
-        TEST_ASSERT(
-            sel_edit_sweep(buf, set, spec, (SelEditTexts){ texts, text_count }, sweep_changes)
-            == STATUS_OK
-        );
-        TEST_ASSERT(sel_set_encode(set, post_blob) == STATUS_OK);
-        TEST_ASSERT(buffer_commit_edit(buf, byte_buffer_slice(post_blob), &id) == STATUS_OK);
-        byte_buffer_destroy(pre_blob);
-        byte_buffer_destroy(post_blob);
-    } else {
-        TEST_ASSERT(
-            sel_edit_apply(buf, set, spec, (SelEditTexts){ texts, text_count }, &id) == STATUS_OK
-        );
-    }
-
-    verify_text(buf, ref_text);
+    bool manual = rng_range(context->rng, 2U) == 0U;
+    FuzzEditCall call = {
+        .set = set,
+        .spec = spec,
+        .texts = { texts, text_count },
+        .manual = manual,
+        .sweep_changes = sweep_changes,
+        .out_id = &id,
+    };
+    apply_fuzz_edit(context, &call);
+    verify_text(context->buffer, context->ref_text);
     TEST_ASSERT(sel_set_is_normalized(set));
     TEST_ASSERT(set_matches_ref(set, &expected));
-    set_to_ref(set, live);
+    set_to_ref(set, context->live);
 
-    bool changed = !undo_id_eq(id, before_id);
-    uint64_t ref_len = byte_buffer_length(ref_text);
-    uint64_t before_len = byte_buffer_length(text_before);
-    if (changed) {
+    u64 ref_len = byte_buffer_length(context->ref_text);
+    u64 before_len = byte_buffer_length(text_before);
+    if (!undo_id_eq(id, before_id)) {
         const ChangeSet* node_changes =
-            undo_node_changes(undo_tree_get_const(buffer_undo_tree(buf), id));
+            undo_node_changes(undo_tree_get_const(buffer_undo_tree(context->buffer), id));
         if (manual) {
             TEST_ASSERT(change_set_count(node_changes) == change_set_count(sweep_changes));
-            for (uint64_t i = 0; i < change_set_count(node_changes); i += 1) {
-                Change a = change_set_items(node_changes)[i];
-                Change b = change_set_items(sweep_changes)[i];
-                TEST_ASSERT(a.pos == b.pos && a.deleted_len == b.deleted_len);
-                TEST_ASSERT(a.inserted_len == b.inserted_len);
+            for (u64 index = 0U; index < change_set_count(node_changes); index += 1U) {
+                Change first = change_set_items(node_changes)[index];
+                Change second = change_set_items(sweep_changes)[index];
+                TEST_ASSERT(first.pos == second.pos && first.deleted_len == second.deleted_len);
+                TEST_ASSERT(first.inserted_len == second.inserted_len);
             }
         }
-        check_other_view_mapping(rng, text_before, node_changes, false, ref_len);
-        check_other_view_mapping(rng, ref_text, node_changes, true, before_len);
-        snapshot_add(snaps, id, ref_text, &pre, &expected);
+        check_other_view_mapping(context->rng, text_before, node_changes, false, ref_len);
+        check_other_view_mapping(context->rng, context->ref_text, node_changes, true, before_len);
+        snapshot_add(context->snaps, id, context->ref_text, &pre, &expected);
     } else {
         TEST_ASSERT(before_len == ref_len);
     }
-    verify_cursor_cells(rng, buf, ref_text, arena);
+    verify_cursor_cells(context->rng, context->buffer, context->ref_text, context->arena);
     change_set_destroy(sweep_changes);
     byte_buffer_destroy(text_before);
     sel_set_destroy(set);
 }
 
-static void run_seed(uint64_t seed) {
-    uint64_t rng = seed;
-    Buffer* buf = nullptr;
-    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buf) == STATUS_OK);
+/**
+ * run one edit, undo, redo, or checkout step during a selection fuzzing seed.
+ *
+ * @param context selection fuzzing context
+ * @param steps reusable byte buffer receiving undo navigation steps
+ */
+static void run_seed_step(SelFuzzCtx* context, ByteBuffer* steps) {
+    u64 action = rng_range(context->rng, 100U);
+    if (action < 62U || byte_buffer_length(context->ref_text) == 0U) {
+        run_edit(context);
+        return;
+    }
+    if (action < 76U) {
+        ExecStatus status = buffer_undo(context->buffer, steps);
+        if (status == STATUS_OK) {
+            verify_navigation(
+                context->buffer, context->snaps, steps, context->ref_text, context->live
+            );
+        } else {
+            TEST_ASSERT(status == STATUS_ERR_NOT_FOUND);
+        }
+        return;
+    }
+    if (action < 88U) {
+        u32 children = undo_tree_child_count(
+            buffer_undo_tree(context->buffer), undo_tree_current(buffer_undo_tree(context->buffer))
+        );
+        if (children > 1U) {
+            u32 branch = u32_from_u64(rng_range(context->rng, children));
+            TEST_ASSERT(buffer_select_branch(context->buffer, branch) == STATUS_OK);
+        }
+        ExecStatus status = buffer_redo(context->buffer, steps);
+        if (status == STATUS_OK) {
+            verify_navigation(
+                context->buffer, context->snaps, steps, context->ref_text, context->live
+            );
+        } else {
+            TEST_ASSERT(status == STATUS_ERR_NOT_FOUND);
+        }
+        return;
+    }
+    u64 count = byte_buffer_length(context->snaps) / static_cast(u64, sizeof(Snapshot));
+    if (count > 0U) {
+        const Snapshot* all = reinterpret_cast(const Snapshot*, byte_buffer_data(context->snaps));
+        UndoId target = all[rng_range(context->rng, count)].id;
+        TEST_ASSERT(buffer_checkout_undo(context->buffer, target, steps) == STATUS_OK);
+        verify_navigation(context->buffer, context->snaps, steps, context->ref_text, context->live);
+    }
+}
+
+/**
+ * run a randomized selection edit, undo, redo, and checkout sequence for one seed.
+ *
+ * @param seed initial PRNG seed
+ */
+static void run_seed(u64 seed) {
+    u64 rng = seed;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(allocator_heap(), &buffer) == STATUS_OK);
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1ULL << 16, &arena) == STATUS_OK);
     ByteBuffer* ref_text = nullptr;
     ByteBuffer* snaps = nullptr;
     ByteBuffer* steps = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &ref_text) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &snaps) == STATUS_OK);
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
-    RefSet live = { .count = 1, .primary = 0 };
-    live.items[0] = sel_point(0);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &ref_text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &snaps) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &steps) == STATUS_OK);
+    RefSet live = { .count = 1U, .primary = 0U };
+    live.items[0] = sel_point(0U);
+    SelFuzzCtx context = {
+        .rng = &rng,
+        .buffer = buffer,
+        .snaps = snaps,
+        .ref_text = ref_text,
+        .live = &live,
+        .arena = arena,
+    };
 
-    for (uint32_t op = 0; op < FUZZ_OPS_PER_SEED; op += 1) {
-        uint64_t action = rng_range(&rng, 100);
-        if (action < 62 || byte_buffer_length(ref_text) == 0) {
-            run_edit(&rng, buf, snaps, ref_text, &live, arena);
-        } else if (action < 76) {
-            ExecStatus st = buffer_undo(buf, steps);
-            if (st == STATUS_OK) {
-                verify_navigation(buf, snaps, steps, ref_text, &live);
-            } else {
-                TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
-            }
-        } else if (action < 88) {
-            uint32_t children = undo_tree_child_count(
-                buffer_undo_tree(buf), undo_tree_current(buffer_undo_tree(buf))
-            );
-            if (children > 1U) {
-                uint32_t branch = u32_from_u64(rng_range(&rng, children));
-                TEST_ASSERT(buffer_select_branch(buf, branch) == STATUS_OK);
-            }
-            ExecStatus st = buffer_redo(buf, steps);
-            if (st == STATUS_OK) {
-                verify_navigation(buf, snaps, steps, ref_text, &live);
-            } else {
-                TEST_ASSERT(st == STATUS_ERR_NOT_FOUND);
-            }
-        } else {
-            uint64_t count = byte_buffer_length(snaps) / (uint64_t)sizeof(Snapshot);
-            if (count > 0) {
-                const Snapshot* all = (const Snapshot*)byte_buffer_data(snaps);
-                UndoId target = all[rng_range(&rng, count)].id;
-                TEST_ASSERT(buffer_checkout_undo(buf, target, steps) == STATUS_OK);
-                verify_navigation(buf, snaps, steps, ref_text, &live);
-            }
-        }
+    for (u32 op = 0U; op < FUZZ_OPS_PER_SEED; op += 1U) {
+        run_seed_step(&context, steps);
     }
 
-    uint64_t count = byte_buffer_length(snaps) / (uint64_t)sizeof(Snapshot);
-    Snapshot* all = (Snapshot*)byte_buffer_mutable_data(snaps);
-    for (uint64_t i = 0; i < count; i += 1) {
-        byte_buffer_destroy(all[i].text);
-        all[i].text = nullptr;
+    u64 count = byte_buffer_length(snaps) / static_cast(u64, sizeof(Snapshot));
+    Snapshot* all = reinterpret_cast(Snapshot*, byte_buffer_mutable_data(snaps));
+    for (u64 index = 0U; index < count; index += 1U) {
+        byte_buffer_destroy(all[index].text);
+        all[index].text = nullptr;
     }
     byte_buffer_destroy(steps);
     byte_buffer_destroy(snaps);
     byte_buffer_destroy(ref_text);
     arena_destroy(arena);
-    buffer_destroy(buf);
+    buffer_destroy(buffer);
 }
 
-static void test_fuzz_selection_edits_and_undo(void) {
-    for (uint32_t i = 0; i < FUZZ_SEEDS; i += 1) {
-        run_seed(0x5E1EC7ULL + (uint64_t)i * 104729ULL);
+/**
+ * execute multi-selection edit and undo fuzzing across all configured seeds.
+ */
+static void test_selection_edits(void) {
+    for (u32 index = 0U; index < FUZZ_SEEDS; index += 1U) {
+        run_seed(0x5E1EC7ULL + static_cast(u64, index) * 104729ULL);
     }
 }
 
-static void gen_raw_set(uint64_t* rng, SelectionSet** out_set) {
-    uint64_t k = 1 + rng_range(rng, MAX_SELS);
+/**
+ * generate an unnormalized random selection set within the fixed universe.
+ *
+ * @param rng non-null generator state
+ * @param out_set output receiving the newly allocated set
+ */
+static void gen_raw_set(u64* rng, SelectionSet** out_set) {
+    u64 count = 1U + rng_range(rng, MAX_SELS);
     SelectionSet* set = nullptr;
     TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
-    for (uint64_t i = 0; i < k; i += 1) {
-        uint64_t a = rng_range(rng, UNIVERSE);
-        uint64_t b = rng_range(rng, 3) == 0 ? a : rng_range(rng, UNIVERSE);
-        TEST_ASSERT(sel_set_push(set, (Selection){ .anchor = a, .head = b }) == STATUS_OK);
+    for (u64 index = 0U; index < count; index += 1U) {
+        u64 anchor = rng_range(rng, UNIVERSE);
+        u64 head = anchor;
+        if (rng_range(rng, 3U) != 0U) {
+            head = rng_range(rng, UNIVERSE);
+        }
+        TEST_ASSERT(sel_set_push(set, (Selection){ .anchor = anchor, .head = head }) == STATUS_OK);
     }
-    sel_set_set_primary(set, rng_range(rng, k));
+    sel_set_set_primary(set, rng_range(rng, count));
     *out_set = set;
 }
 
-static void coverage(const SelectionSet* set, uint8_t* bytes) {
-    for (uint64_t i = 0; i < UNIVERSE + 1U; i += 1) {
-        bytes[i] = 0;
+/**
+ * mark every byte offset covered by selections in set inside the bytes bitmap.
+ *
+ * @param set selection set to rasterize
+ * @param bytes bitmap of length UNIVERSE + 1
+ */
+static void coverage(const SelectionSet* set, u8* bytes) {
+    for (u64 index = 0U; index < UNIVERSE + 1U; index += 1U) {
+        bytes[index] = 0U;
     }
     const Selection* items = sel_set_items(set);
-    for (uint64_t i = 0; i < sel_set_count(set); i += 1) {
-        for (uint64_t p = sel_start(items[i]); p < sel_end(items[i]); p += 1) {
-            bytes[p] = 1;
+    for (u64 index = 0U; index < sel_set_count(set); index += 1U) {
+        for (u64 offset = sel_start(items[index]); offset < sel_end(items[index]); offset += 1U) {
+            bytes[offset] = 1U;
         }
     }
 }
 
+/**
+ * verify normalization invariants, coverage preservation, and encode/decode roundtrips.
+ */
 static void test_fuzz_normalize(void) {
-    uint64_t rng = 0xA11CE5ULL;
-    for (uint32_t round = 0; round < NORMALIZE_ROUNDS; round += 1) {
+    u64 rng = 0xA11CE5ULL;
+    for (u32 round = 0U; round < NORMALIZE_ROUNDS; round += 1U) {
         SelectionSet* set = nullptr;
         gen_raw_set(&rng, &set);
         SelectionSet* original = nullptr;
@@ -633,15 +955,15 @@ static void test_fuzz_normalize(void) {
 
         TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
         TEST_ASSERT(sel_set_is_normalized(set));
-        TEST_ASSERT(sel_set_count(set) >= 1);
+        TEST_ASSERT(sel_set_count(set) >= 1U);
         TEST_ASSERT(sel_set_count(set) <= sel_set_count(original));
 
-        uint8_t cov_before[UNIVERSE + 1U];
-        uint8_t cov_after[UNIVERSE + 1U];
+        u8 cov_before[UNIVERSE + 1U];
+        u8 cov_after[UNIVERSE + 1U];
         coverage(original, cov_before);
         coverage(set, cov_after);
-        for (uint64_t p = 0; p < UNIVERSE + 1U; p += 1) {
-            TEST_ASSERT(cov_before[p] == cov_after[p]);
+        for (u64 offset = 0U; offset < UNIVERSE + 1U; offset += 1U) {
+            TEST_ASSERT(cov_before[offset] == cov_after[offset]);
         }
 
         Selection primary_after = sel_set_primary(set);
@@ -653,11 +975,11 @@ static void test_fuzz_normalize(void) {
 
         const Selection* orig_items = sel_set_items(original);
         const Selection* items = sel_set_items(set);
-        for (uint64_t i = 0; i < sel_set_count(original); i += 1) {
+        for (u64 outer = 0U; outer < sel_set_count(original); outer += 1U) {
             bool contained = false;
-            for (uint64_t j = 0; j < sel_set_count(set); j += 1) {
-                bool inside = sel_start(items[j]) <= sel_start(orig_items[i])
-                              && sel_end(items[j]) >= sel_end(orig_items[i]);
+            for (u64 inner = 0U; inner < sel_set_count(set); inner += 1U) {
+                bool inside = sel_start(items[inner]) <= sel_start(orig_items[outer])
+                              && sel_end(items[inner]) >= sel_end(orig_items[outer]);
                 contained = contained || inside;
             }
             TEST_ASSERT(contained);
@@ -671,7 +993,7 @@ static void test_fuzz_normalize(void) {
         }
 
         ByteBuffer* blob = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &blob) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &blob) == STATUS_OK);
         TEST_ASSERT(sel_set_encode(set, blob) == STATUS_OK);
         SelectionSet* back = nullptr;
         TEST_ASSERT(sel_set_create(allocator_heap(), &back) == STATUS_OK);
@@ -684,68 +1006,82 @@ static void test_fuzz_normalize(void) {
     }
 }
 
-static void test_fuzz_map_random_change_sets(void) {
-    uint64_t rng = 0xBEEF5ULL;
-    for (uint32_t round = 0; round < MAP_ROUNDS; round += 1) {
-        ChangeSet* cs = nullptr;
-        TEST_ASSERT(change_set_create(allocator_heap(), &cs) == STATUS_OK);
-        uint64_t len = UNIVERSE;
-        uint64_t edits = 1 + rng_range(&rng, 5);
-        for (uint64_t e = 0; e < edits; e += 1) {
-            uint64_t pos = rng_range(&rng, len + 1U);
-            uint64_t max_del = min_u64(6, len - pos);
-            uint64_t del = rng_range(&rng, 3) == 0 ? rng_range(&rng, max_del + 1U) : 0;
-            uint64_t ins = rng_range(&rng, 3) == 0 ? 0 : rng_range(&rng, 5);
-            TEST_ASSERT(change_set_record_open(cs, pos, del, ins) == STATUS_OK);
-            len = len - del + ins;
+/**
+ * cross-check selection mapping against the reference mapper over random change sets.
+ */
+static void test_map_change_sets(void) {
+    u64 rng = 0xBEEF5ULL;
+    for (u32 round = 0U; round < MAP_ROUNDS; round += 1U) {
+        ChangeSet* changes = nullptr;
+        TEST_ASSERT(change_set_create(allocator_heap(), &changes) == STATUS_OK);
+        u64 length = UNIVERSE;
+        u64 edits = 1U + rng_range(&rng, 5U);
+        for (u64 edit_idx = 0U; edit_idx < edits; edit_idx += 1U) {
+            u64 offset = rng_range(&rng, length + 1U);
+            u64 max_del = min_u64(6U, length - offset);
+            u64 del = 0U;
+            if (rng_range(&rng, 3U) == 0U) {
+                del = rng_range(&rng, max_del + 1U);
+            }
+            u64 ins = rng_range(&rng, 5U);
+            if (rng_range(&rng, 3U) == 0U) {
+                ins = 0U;
+            }
+            TEST_ASSERT(change_set_record_open(changes, offset, del, ins) == STATUS_OK);
+            length = length - del + ins;
         }
         SelectionSet* set = nullptr;
         gen_raw_set(&rng, &set);
         TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
         RefSet before = { 0 };
         set_to_ref(set, &before);
-        bool inverse = rng_range(&rng, 2) == 0;
-        PosAssoc assoc = point_assoc_for(rng_range(&rng, 2));
+        bool inverse = rng_range(&rng, 2U) == 0U;
+        PosAssoc assoc = point_assoc_for(rng_range(&rng, 2U));
         RefSet expected = { 0 };
-        bool exact = ref_expected_map(&before, cs, inverse, assoc, &expected);
-        TEST_ASSERT(
-            sel_set_map(set, cs, inverse ? SEL_MAP_INVERSE : SEL_MAP_FORWARD, assoc) == STATUS_OK
-        );
+        bool exact = ref_expected_map(&before, changes, inverse, assoc, &expected);
+        SelMapDir direction = SEL_MAP_FORWARD;
+        if (inverse) {
+            direction = SEL_MAP_INVERSE;
+        }
+        TEST_ASSERT(sel_set_map(set, changes, direction, assoc) == STATUS_OK);
         TEST_ASSERT(sel_set_is_normalized(set));
         if (exact) {
             TEST_ASSERT(set_matches_ref(set, &expected));
         }
         sel_set_destroy(set);
-        change_set_destroy(cs);
+        change_set_destroy(changes);
     }
 }
 
+/**
+ * verify that decoding corrupted or truncated selection blobs fails cleanly or normalizes.
+ */
 static void test_fuzz_decode_garbage(void) {
-    uint64_t rng = 0xDEC0DEULL;
-    for (uint32_t round = 0; round < BLOB_ROUNDS; round += 1) {
+    u64 rng = 0xDEC0DEULL;
+    for (u32 round = 0U; round < BLOB_ROUNDS; round += 1U) {
         SelectionSet* set = nullptr;
         gen_raw_set(&rng, &set);
         TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
         ByteBuffer* blob = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &blob) == STATUS_OK);
+        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &blob) == STATUS_OK);
         TEST_ASSERT(sel_set_encode(set, blob) == STATUS_OK);
         u64 blob_len = byte_buffer_length(blob);
         u8* blob_data = byte_buffer_mutable_data(blob);
-        uint64_t flips = rng_range(&rng, 4);
-        for (uint64_t f = 0; f < flips; f += 1) {
-            blob_data[rng_range(&rng, blob_len)] = u8_from_u64(rng_range(&rng, 256));
+        u64 flips = rng_range(&rng, 4U);
+        for (u64 flip = 0U; flip < flips; flip += 1U) {
+            blob_data[rng_range(&rng, blob_len)] = u8_from_u64(rng_range(&rng, 256U));
         }
-        if (rng_range(&rng, 4) == 0) {
+        if (rng_range(&rng, 4U) == 0U) {
             blob_len = rng_range(&rng, blob_len + 1U);
         }
         SelectionSet* out = nullptr;
         TEST_ASSERT(sel_set_create(allocator_heap(), &out) == STATUS_OK);
-        ExecStatus st = sel_set_decode(out, slice_from_parts(blob_data, blob_len));
-        if (st == STATUS_OK) {
+        ExecStatus status = sel_set_decode(out, slice_from_parts(blob_data, blob_len));
+        if (status == STATUS_OK) {
             TEST_ASSERT(sel_set_is_normalized(out));
         } else {
-            TEST_ASSERT(st == STATUS_ERR_INVALID);
-            TEST_ASSERT(sel_set_count(out) == 0);
+            TEST_ASSERT(status == STATUS_ERR_INVALID);
+            TEST_ASSERT(sel_set_count(out) == 0U);
         }
         sel_set_destroy(out);
         byte_buffer_destroy(blob);
@@ -753,13 +1089,18 @@ static void test_fuzz_decode_garbage(void) {
     }
 }
 
+/**
+ * run the selection fuzz test suite.
+ *
+ * @return exit status code
+ */
 int main(void) {
     const TestCase cases[] = {
         { "fuzz_normalize", test_fuzz_normalize },
-        { "fuzz_map_random_change_sets", test_fuzz_map_random_change_sets },
+        { "fuzz_map_random_change_sets", test_map_change_sets },
         { "fuzz_decode_garbage", test_fuzz_decode_garbage },
-        { "fuzz_selection_edits_and_undo", test_fuzz_selection_edits_and_undo },
+        { "fuzz_selection_edits_and_undo", test_selection_edits },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

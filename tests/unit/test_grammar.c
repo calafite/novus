@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-23
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "buffer_test_internal.h"
@@ -744,7 +744,7 @@ static void test_highlight_provider_contract(const GrammarArgs* args) {
     GFx fx = { 0 };
     gfx_init(&fx, args, "{\"a\": 1, \"b\": [true, null, \"hi\"]}\n");
     grammar_parse_bind(fx.parse, fx.reg, fx.buf);
-    verify_highlight_provider_contract(grammar_parse_as_provider(fx.parse), fx.buf);
+    verify_highlight_contract(grammar_parse_as_provider(fx.parse), fx.buf);
     BufferObserver observer = grammar_parse_as_observer(fx.parse);
     TEST_ASSERT(buffer_attach_observer(fx.buf, observer) == STATUS_OK);
     TEST_ASSERT(

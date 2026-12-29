@@ -1,3 +1,7 @@
+# author: Walter Linhares
+# created: 2026-09-04
+# modified: 2026-12-29
+
 project(
     'novus',
     'c',
@@ -939,7 +943,7 @@ if yy_dep.found()
     fake_lsp = executable(
         'fake_lsp',
         ['tests/fixtures/fake_lsp.c'],
-        dependencies: [yy_dep],
+        dependencies: [novus_core_base_dep, yy_dep],
     )
 
     test_lsp = executable(
@@ -992,6 +996,7 @@ if ts_dep.found()
     abi_fixture = shared_module(
         'abi_fixture',
         ['tests/fixtures/abi_fixture.c'],
+        include_directories: inc_core_public,
         name_prefix: '',
     )
 

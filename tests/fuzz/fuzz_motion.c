@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-12
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "../unit/selection_test_util.h"
 #include "../unit/test_harness.h"
@@ -20,11 +20,9 @@
 #include "selection/textobj.h"
 #include "text/grapheme.h"
 
-#include <stdint.h>
-
-constexpr uint32_t FUZZ_SEEDS = 12;
-constexpr uint32_t FUZZ_OPS_PER_SEED = 2000;
-constexpr uint64_t TEXT_SOFT_CAP = 300;
+constexpr u32 FUZZ_SEEDS = 12;
+constexpr u32 FUZZ_OPS_PER_SEED = 2000;
+constexpr u64 TEXT_SOFT_CAP = 300;
 
 static const char* const TOKENS[] = {
     "a",
@@ -58,103 +56,175 @@ static const char* const TOKENS[] = {
     "e\xCC\x81",
     "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8",
 };
-constexpr uint64_t TOKEN_COUNT = sizeof(TOKENS) / sizeof(TOKENS[0]);
+constexpr u64 TOKEN_COUNT = sizeof(TOKENS) / sizeof(TOKENS[0]);
 
 static const char* const TARGETS[] = { "a", ",", "\xC3\xA9", "\xE6\x97\xA5", " ", "(", "o" };
-constexpr uint64_t TARGET_COUNT = sizeof(TARGETS) / sizeof(TARGETS[0]);
+constexpr u64 TARGET_COUNT = sizeof(TARGETS) / sizeof(TARGETS[0]);
 
-static uint64_t splitmix64(uint64_t* state) {
-    uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
+/**
+ * advance a splitmix64 PRNG state and return the next pseudo-random word.
+ *
+ * @param state non-null generator state
+ * @return next 64-bit pseudo-random value
+ */
+static u64 splitmix64(u64* state) {
+    u64 value = (*state += 0x9E3779B97F4A7C15ULL);
+    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
+    return value ^ (value >> 31);
 }
 
-static uint64_t rng_range(uint64_t* rng, uint64_t bound) {
-    return bound == 0 ? 0 : splitmix64(rng) % bound;
+/**
+ * sample a uniform pseudo-random integer strictly below bound.
+ *
+ * @param rng non-null generator state
+ * @param bound exclusive upper bound, or zero to return zero
+ * @return sampled integer in [0, bound)
+ */
+static u64 rng_range(u64* rng, u64 bound) {
+    if (bound == 0U) {
+        return 0U;
+    }
+    return splitmix64(rng) % bound;
 }
 
-static void random_text(uint64_t* rng, ByteBuffer* out) {
-    uint64_t tokens = 1 + rng_range(rng, 60);
-    for (uint64_t i = 0; i < tokens; i += 1) {
-        const char* t = TOKENS[rng_range(rng, TOKEN_COUNT)];
-        TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(t)) == STATUS_OK);
+/**
+ * append a random sequence of text tokens into out.
+ *
+ * @param rng non-null generator state
+ * @param out destination byte buffer
+ */
+static void random_text(u64* rng, ByteBuffer* out) {
+    u64 tokens = 1U + rng_range(rng, 60U);
+    for (u64 index = 0U; index < tokens; index += 1U) {
+        const char* token = TOKENS[rng_range(rng, TOKEN_COUNT)];
+        TEST_ASSERT(byte_buffer_append(out, slice_from_cstr(token)) == STATUS_OK);
     }
 }
 
-static void random_set(uint64_t* rng, uint64_t total, SelectionSet** out_set) {
+/**
+ * generate a normalized random selection set bounded by total.
+ *
+ * @param rng non-null generator state
+ * @param total buffer length in bytes
+ * @param out_set output receiving the allocated selection set
+ */
+static void random_set(u64* rng, u64 total, SelectionSet** out_set) {
     SelectionSet* set = nullptr;
     TEST_ASSERT(sel_set_create(allocator_heap(), &set) == STATUS_OK);
-    uint64_t count = 1 + rng_range(rng, 4);
-    for (uint64_t i = 0; i < count; i += 1) {
-        uint64_t a = rng_range(rng, total + 1);
-        uint64_t h = rng_range(rng, 3) == 0 ? a : rng_range(rng, total + 1);
-        TEST_ASSERT(sel_set_push(set, (Selection){ .anchor = a, .head = h }) == STATUS_OK);
+    u64 count = 1U + rng_range(rng, 4U);
+    for (u64 index = 0U; index < count; index += 1U) {
+        u64 anchor = rng_range(rng, total + 1U);
+        u64 head = anchor;
+        if (rng_range(rng, 3U) != 0U) {
+            head = rng_range(rng, total + 1U);
+        }
+        TEST_ASSERT(sel_set_push(set, (Selection){ .anchor = anchor, .head = head }) == STATUS_OK);
     }
     sel_set_set_primary(set, rng_range(rng, count));
     TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
     *out_set = set;
 }
 
-static void check_set(const Buffer* buf, const SelectionSet* set, bool boundaries) {
-    uint64_t total = buffer_total_bytes(buf);
-    TEST_ASSERT(sel_set_count(set) >= 1);
+/**
+ * verify normalization, bounds, primary index, and optional grapheme boundary alignment.
+ *
+ * @param buffer target text buffer
+ * @param set selection set under check
+ * @param boundaries true to assert every endpoint lies on a grapheme cluster boundary
+ */
+static void check_set(const Buffer* buffer, const SelectionSet* set, bool boundaries) {
+    u64 total = buffer_total_bytes(buffer);
+    TEST_ASSERT(sel_set_count(set) >= 1U);
     TEST_ASSERT(sel_set_is_normalized(set));
     TEST_ASSERT(sel_set_primary_index(set) < sel_set_count(set));
     Arena* arena = nullptr;
     TEST_ASSERT(arena_create(1ULL << 16, &arena) == STATUS_OK);
-    for (uint64_t i = 0; i < sel_set_count(set); i += 1) {
-        Selection s = sel_set_items(set)[i];
-        TEST_ASSERT(s.anchor <= total && s.head <= total);
+    for (u64 index = 0U; index < sel_set_count(set); index += 1U) {
+        Selection selection = sel_set_items(set)[index];
+        TEST_ASSERT(selection.anchor <= total && selection.head <= total);
         if (boundaries) {
-            uint64_t snapped = 0;
-            TEST_ASSERT(sel_snap_grapheme(buf, arena, s.anchor, &snapped) == STATUS_OK);
-            TEST_ASSERT(snapped == s.anchor);
-            TEST_ASSERT(sel_snap_grapheme(buf, arena, s.head, &snapped) == STATUS_OK);
-            TEST_ASSERT(snapped == s.head);
+            u64 snapped = 0U;
+            TEST_ASSERT(sel_snap_grapheme(buffer, arena, selection.anchor, &snapped) == STATUS_OK);
+            TEST_ASSERT(snapped == selection.anchor);
+            TEST_ASSERT(sel_snap_grapheme(buffer, arena, selection.head, &snapped) == STATUS_OK);
+            TEST_ASSERT(snapped == selection.head);
         }
     }
     arena_destroy(arena);
 }
 
-static void read_all(const Buffer* buf, ByteBuffer* out) {
-    u64 total = buffer_total_bytes(buf);
+/**
+ * copy all bytes from buffer into out, resizing out to match.
+ *
+ * @param buffer source text buffer
+ * @param out destination byte buffer
+ */
+static void read_all(const Buffer* buffer, ByteBuffer* out) {
+    u64 total = buffer_total_bytes(buffer);
     TEST_ASSERT(byte_buffer_resize(out, total) == STATUS_OK);
-    if (total > 0) {
-        TEST_ASSERT(buffer_read(buf, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
+    if (total > 0U) {
+        TEST_ASSERT(buffer_read(buffer, 0U, total, byte_buffer_mutable_data(out)) == STATUS_OK);
     }
 }
 
+/**
+ * cross-check a single-step horizontal motion against direct grapheme navigation.
+ *
+ * @param buffer source text buffer
+ * @param before selection prior to motion
+ * @param kind horizontal motion kind
+ * @param after selection after motion
+ */
 static void differential_horizontal(
-    const Buffer* buf,
+    const Buffer* buffer,
     Selection before,
     MotionKind kind,
     Selection after
 ) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
-    read_all(buf, text);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text) == STATUS_OK);
+    read_all(buffer, text);
     ByteSlice all = byte_buffer_slice(text);
-    uint64_t anchor = grapheme_snap_floor(all, before.anchor);
-    uint64_t head = grapheme_snap_floor(all, before.head);
-    uint64_t c = head > anchor ? grapheme_prev_break(all, head) : head;
-    c = kind == MOTION_RIGHT ? grapheme_next_break(all, c) : grapheme_prev_break(all, c);
-    Selection want = { .anchor = c, .head = grapheme_next_break(all, c) };
+    u64 anchor = grapheme_snap_floor(all, before.anchor);
+    u64 head = grapheme_snap_floor(all, before.head);
+    u64 cursor = head;
+    if (head > anchor) {
+        cursor = grapheme_prev_break(all, head);
+    }
+    if (kind == MOTION_RIGHT) {
+        cursor = grapheme_next_break(all, cursor);
+    } else {
+        cursor = grapheme_prev_break(all, cursor);
+    }
+    Selection want = { .anchor = cursor, .head = grapheme_next_break(all, cursor) };
     TEST_ASSERT(after.anchor == want.anchor && after.head == want.head);
     byte_buffer_destroy(text);
 }
 
-static MotionSpec random_motion(uint64_t* rng) {
-    uint64_t kind_raw = rng_range(rng, MOTION_GOTO_FIRST_NONBLANK + 1);
+/**
+ * generate a random motion specification.
+ *
+ * @param rng non-null generator state
+ * @return randomized motion specification
+ */
+static MotionSpec random_motion(u64* rng) {
+    u64 kind_raw = rng_range(rng, MOTION_GOTO_FIRST_NONBLANK + 1U);
     MotionSpec spec = {
-        .kind = (MotionKind)kind_raw,
-        .count = (uint32_t)(1 + rng_range(rng, 3)),
-        .extend = rng_range(rng, 2) == 0,
+        .kind = static_cast(MotionKind, kind_raw),
+        .count = static_cast(u32, 1U + rng_range(rng, 3U)),
+        .extend = rng_range(rng, 2U) == 0U,
         .target = slice_from_cstr(TARGETS[rng_range(rng, TARGET_COUNT)]),
     };
     return spec;
 }
 
+/**
+ * report whether a non-extending motion always produces a non-empty selection before EOF.
+ *
+ * @param kind motion kind to classify
+ * @return true when the motion always rewrites selections
+ */
 static bool always_rewrites(MotionKind kind) {
     switch (kind) {
     case MOTION_LEFT:
@@ -183,34 +253,56 @@ static bool always_rewrites(MotionKind kind) {
     return false;
 }
 
-static void do_motion(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* goals) {
-    MotionCtx ctx = make_ctx(buf);
+/**
+ * apply a random motion and verify post-conditions and horizontal differential parity.
+ *
+ * @param rng non-null generator state
+ * @param buffer target text buffer
+ * @param set selection set mutated by the motion
+ * @param goals goal columns tracker
+ */
+static void do_motion(u64* rng, Buffer* buffer, SelectionSet* set, GoalCols* goals) {
+    MotionCtx context = make_ctx(buffer);
     MotionSpec spec = random_motion(rng);
     SelectionSet* before = nullptr;
     TEST_ASSERT(sel_set_clone(allocator_heap(), set, &before) == STATUS_OK);
-    TEST_ASSERT(motion_apply(&ctx, set, goals, spec) == STATUS_OK);
-    check_set(buf, set, true);
-    TEST_ASSERT(byte_buffer_length(goals->cols) == sel_set_count(set) * sizeof(uint32_t));
+    TEST_ASSERT(motion_apply(&context, set, goals, spec) == STATUS_OK);
+    check_set(buffer, set, true);
+    TEST_ASSERT(byte_buffer_length(goals->cols) == sel_set_count(set) * sizeof(u32));
     if (!spec.extend && always_rewrites(spec.kind)) {
-        for (uint64_t i = 0; i < sel_set_count(set); i += 1) {
-            Selection s = sel_set_items(set)[i];
-            TEST_ASSERT(s.anchor != s.head || s.head == buffer_total_bytes(buf));
+        for (u64 index = 0U; index < sel_set_count(set); index += 1U) {
+            Selection selection = sel_set_items(set)[index];
+            bool non_empty = selection.anchor != selection.head;
+            TEST_ASSERT(non_empty || selection.head == buffer_total_bytes(buffer));
         }
     }
     bool horizontal = spec.kind == MOTION_LEFT || spec.kind == MOTION_RIGHT;
-    if (horizontal && !spec.extend && spec.count == 1 && sel_set_count(before) == 1
-        && sel_set_count(set) == 1) {
-        differential_horizontal(buf, sel_set_items(before)[0], spec.kind, sel_set_items(set)[0]);
+    bool single_step = !spec.extend && spec.count == 1U;
+    bool single_sel = sel_set_count(before) == 1U && sel_set_count(set) == 1U;
+    if (horizontal && single_step) {
+        if (single_sel) {
+            differential_horizontal(
+                buffer, sel_set_items(before)[0], spec.kind, sel_set_items(set)[0]
+            );
+        }
     }
     sel_set_destroy(before);
 }
 
-static void do_geometry(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* goals) {
-    MotionCtx ctx = make_ctx(buf);
-    switch (rng_range(rng, 5)) {
+/**
+ * apply a random selection geometry operation and verify invariants.
+ *
+ * @param rng non-null generator state
+ * @param buffer target text buffer
+ * @param set selection set mutated by the operation
+ * @param goals goal columns tracker
+ */
+static void do_geometry(u64* rng, Buffer* buffer, SelectionSet* set, GoalCols* goals) {
+    MotionCtx context = make_ctx(buffer);
+    switch (rng_range(rng, 5U)) {
     case 0:
-        TEST_ASSERT(sel_collapse_cursor(buf, set) == STATUS_OK);
-        check_set(buf, set, true);
+        TEST_ASSERT(sel_collapse_cursor(buffer, set) == STATUS_OK);
+        check_set(buffer, set, true);
         break;
     case 1:
         TEST_ASSERT(sel_set_flip(set) == STATUS_OK);
@@ -219,176 +311,249 @@ static void do_geometry(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols*
         TEST_ASSERT(sel_keep_primary(set) == STATUS_OK);
         break;
     case 3:
-        TEST_ASSERT(sel_select_all(buf, set) == STATUS_OK);
+        TEST_ASSERT(sel_select_all(buffer, set) == STATUS_OK);
         break;
     default:
-        if (sel_set_count(set) < 40) {
-            SelCopyDir dir = rng_range(rng, 2) == 0 ? SEL_COPY_DOWN : SEL_COPY_UP;
-            TEST_ASSERT(
-                sel_copy_line(&ctx, set, dir, (uint32_t)(1 + rng_range(rng, 3))) == STATUS_OK
-            );
+        if (sel_set_count(set) < 40U) {
+            SelCopyDir direction = SEL_COPY_UP;
+            if (rng_range(rng, 2U) == 0U) {
+                direction = SEL_COPY_DOWN;
+            }
+            u32 count = static_cast(u32, 1U + rng_range(rng, 3U));
+            TEST_ASSERT(sel_copy_line(&context, set, direction, count) == STATUS_OK);
         }
         break;
     }
-    check_set(buf, set, false);
+    check_set(buffer, set, false);
     TEST_ASSERT(goal_cols_reset(goals, sel_set_count(set)) == STATUS_OK);
 }
 
-static void do_textobj(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* goals) {
-    static const uint32_t keys[] = { 'w', 'W', 'p', '(', ')', '[', '{', '<', '"', '\'', '`' };
+/**
+ * apply a random text-object or matching-bracket selection and verify invariants.
+ *
+ * @param rng non-null generator state
+ * @param buffer target text buffer
+ * @param set selection set mutated by the operation
+ * @param goals goal columns tracker
+ */
+static void do_textobj(u64* rng, Buffer* buffer, SelectionSet* set, GoalCols* goals) {
+    static const u32 keys[] = { 'w', 'W', 'p', '(', ')', '[', '{', '<', '"', '\'', '`' };
     TextObjSpec spec = { 0 };
-    uint32_t key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
+    u32 key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
     TEST_ASSERT(textobj_from_char(key, &spec));
-    spec.around = rng_range(rng, 2) == 0;
-    spec.count = (uint32_t)(1 + rng_range(rng, 3));
-    if (rng_range(rng, 5) == 0) {
-        TEST_ASSERT(textobj_match_bracket(buf, set, rng_range(rng, 2) == 0) == STATUS_OK);
+    spec.around = rng_range(rng, 2U) == 0U;
+    spec.count = static_cast(u32, 1U + rng_range(rng, 3U));
+    if (rng_range(rng, 5U) == 0U) {
+        TEST_ASSERT(textobj_match_bracket(buffer, set, rng_range(rng, 2U) == 0U) == STATUS_OK);
     } else {
-        TEST_ASSERT(textobj_select(buf, set, spec) == STATUS_OK);
+        TEST_ASSERT(textobj_select(buffer, set, spec) == STATUS_OK);
     }
-    check_set(buf, set, false);
+    check_set(buffer, set, false);
     TEST_ASSERT(goal_cols_reset(goals, sel_set_count(set)) == STATUS_OK);
 }
 
-static void do_surround(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* goals) {
-    static const uint32_t keys[] = { '(', ')', '[', '{', '<', '"', '\'', '*', 0xAB };
-    uint32_t key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
-    uint32_t to_key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
-    uint64_t op = rng_range(rng, 3);
+/**
+ * assert that buffer contents match expected byte buffer verbatim.
+ *
+ * @param buffer target text buffer
+ * @param expected expected byte buffer contents
+ */
+static void assert_text_match(const Buffer* buffer, const ByteBuffer* expected) {
+    ByteBuffer* now = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &now) == STATUS_OK);
+    read_all(buffer, now);
+    TEST_ASSERT(byte_buffer_length(now) == byte_buffer_length(expected));
+    TEST_ASSERT(
+        byte_buffer_length(now) == 0U
+        || slice_eq(byte_buffer_slice(now), byte_buffer_slice(expected))
+    );
+    byte_buffer_destroy(now);
+}
+
+/**
+ * verify that undoing and redoing a surround edit restores both text and selections.
+ *
+ * @param buffer target text buffer
+ * @param set selection set after surround edit
+ * @param pre selection set before surround edit
+ * @param text_before text before surround edit
+ */
+static void verify_surround_undo(
+    Buffer* buffer,
+    const SelectionSet* set,
+    const SelectionSet* pre,
+    const ByteBuffer* text_before
+) {
+    check_set(buffer, set, false);
+    SelectionSet* post = nullptr;
+    TEST_ASSERT(sel_set_clone(allocator_heap(), set, &post) == STATUS_OK);
+    ByteBuffer* text_after = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text_after) == STATUS_OK);
+    read_all(buffer, text_after);
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &steps) == STATUS_OK);
+    SelectionSet* restored = nullptr;
+    TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
+
+    TEST_ASSERT(buffer_undo(buffer, steps) == STATUS_OK);
+    assert_text_match(buffer, text_before);
+    TEST_ASSERT(restored_set(buffer, steps, restored));
+    TEST_ASSERT(sel_set_equal(restored, pre));
+
+    TEST_ASSERT(buffer_redo(buffer, steps) == STATUS_OK);
+    assert_text_match(buffer, text_after);
+    TEST_ASSERT(restored_set(buffer, steps, restored));
+    TEST_ASSERT(sel_set_equal(restored, post));
+
+    sel_set_destroy(restored);
+    byte_buffer_destroy(steps);
+    byte_buffer_destroy(text_after);
+    sel_set_destroy(post);
+}
+
+/**
+ * apply a random surround add, delete, or replace operation and verify undo roundtrips.
+ *
+ * @param rng non-null generator state
+ * @param buffer target text buffer
+ * @param set selection set mutated by the operation
+ * @param goals goal columns tracker
+ */
+static void do_surround(u64* rng, Buffer* buffer, SelectionSet* set, GoalCols* goals) {
+    static const u32 keys[] = { '(', ')', '[', '{', '<', '"', '\'', '*', 0xAB };
+    u32 key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
+    u32 to_key = keys[rng_range(rng, sizeof(keys) / sizeof(keys[0]))];
+    u64 op = rng_range(rng, 3U);
     ByteBuffer* text_before = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text_before) == STATUS_OK);
-    read_all(buf, text_before);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text_before) == STATUS_OK);
+    read_all(buffer, text_before);
     SelectionSet* pre = nullptr;
     TEST_ASSERT(sel_set_clone(allocator_heap(), set, &pre) == STATUS_OK);
-    UndoId undo_before = undo_tree_current(buffer_undo_tree(buf));
+    UndoId undo_before = undo_tree_current(buffer_undo_tree(buffer));
     UndoId id = UNDO_NULL;
-    ExecStatus st = STATUS_OK;
-    if (op == 0) {
-        st = surround_add(buf, set, key, &id);
-    } else if (op == 1) {
-        st = surround_delete(buf, set, key < 0x80 ? key : '(', &id);
+    ExecStatus status = STATUS_OK;
+    if (op == 0U) {
+        status = surround_add(buffer, set, key, &id);
+    } else if (op == 1U) {
+        u32 del_key = '(';
+        if (key < 0x80U) {
+            del_key = key;
+        }
+        status = surround_delete(buffer, set, del_key, &id);
     } else {
-        st = surround_replace(buf, set, key < 0x80 ? key : ')', to_key, &id);
+        u32 from_key = ')';
+        if (key < 0x80U) {
+            from_key = key;
+        }
+        status = surround_replace(buffer, set, from_key, to_key, &id);
     }
-    TEST_ASSERT(st == STATUS_OK || st == STATUS_ERR_NOT_FOUND);
-    TEST_ASSERT(buffer_open_gen(buf) == 0);
-    if (st == STATUS_ERR_NOT_FOUND) {
-        TEST_ASSERT(undo_id_eq(undo_tree_current(buffer_undo_tree(buf)), undo_before));
+    TEST_ASSERT(status == STATUS_OK || status == STATUS_ERR_NOT_FOUND);
+    TEST_ASSERT(buffer_open_gen(buffer) == 0U);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        TEST_ASSERT(undo_id_eq(undo_tree_current(buffer_undo_tree(buffer)), undo_before));
     } else {
-        check_set(buf, set, false);
-        SelectionSet* post = nullptr;
-        TEST_ASSERT(sel_set_clone(allocator_heap(), set, &post) == STATUS_OK);
-        ByteBuffer* text_after = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text_after) == STATUS_OK);
-        read_all(buf, text_after);
-        ByteBuffer* steps = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &steps) == STATUS_OK);
-        SelectionSet* restored = nullptr;
-        TEST_ASSERT(sel_set_create(allocator_heap(), &restored) == STATUS_OK);
-        TEST_ASSERT(buffer_undo(buf, steps) == STATUS_OK);
-        ByteBuffer* now = nullptr;
-        TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &now) == STATUS_OK);
-        read_all(buf, now);
-        TEST_ASSERT(byte_buffer_length(now) == byte_buffer_length(text_before));
-        TEST_ASSERT(
-            byte_buffer_length(now) == 0
-            || slice_eq(byte_buffer_slice(now), byte_buffer_slice(text_before))
-        );
-        TEST_ASSERT(restored_set(buf, steps, restored));
-        TEST_ASSERT(sel_set_equal(restored, pre));
-        TEST_ASSERT(buffer_redo(buf, steps) == STATUS_OK);
-        read_all(buf, now);
-        TEST_ASSERT(byte_buffer_length(now) == byte_buffer_length(text_after));
-        TEST_ASSERT(
-            byte_buffer_length(now) == 0
-            || slice_eq(byte_buffer_slice(now), byte_buffer_slice(text_after))
-        );
-        TEST_ASSERT(restored_set(buf, steps, restored));
-        TEST_ASSERT(sel_set_equal(restored, post));
-        byte_buffer_destroy(now);
-        sel_set_destroy(restored);
-        byte_buffer_destroy(steps);
-        byte_buffer_destroy(text_after);
-        sel_set_destroy(post);
+        verify_surround_undo(buffer, set, pre, text_before);
     }
     sel_set_destroy(pre);
     byte_buffer_destroy(text_before);
     TEST_ASSERT(goal_cols_reset(goals, sel_set_count(set)) == STATUS_OK);
 }
 
-static void do_edit(uint64_t* rng, Buffer* buf, SelectionSet* set, GoalCols* goals) {
-    TEST_ASSERT(sel_collapse_cursor(buf, set) == STATUS_OK);
+/**
+ * insert a random token or clear the selection when the buffer exceeds the soft cap.
+ *
+ * @param rng non-null generator state
+ * @param buffer target text buffer
+ * @param set selection set mutated by the edit
+ * @param goals goal columns tracker
+ */
+static void do_edit(u64* rng, Buffer* buffer, SelectionSet* set, GoalCols* goals) {
+    TEST_ASSERT(sel_collapse_cursor(buffer, set) == STATUS_OK);
     ByteSlice text = slice_from_cstr(TOKENS[rng_range(rng, TOKEN_COUNT)]);
     SelEditKind kind = SEL_EDIT_INSERT_AFTER;
-    if (buffer_total_bytes(buf) > TEXT_SOFT_CAP) {
+    if (buffer_total_bytes(buffer) > TEXT_SOFT_CAP) {
         kind = SEL_EDIT_REPLACE;
         text = slice_empty();
     }
     TEST_ASSERT(
         sel_edit_apply(
-            buf, set, (SelEditSpec){ kind, SEL_LAND_AFTER }, (SelEditTexts){ &text, 1 }, nullptr
+            buffer, set, (SelEditSpec){ kind, SEL_LAND_AFTER }, (SelEditTexts){ &text, 1U }, nullptr
         )
         == STATUS_OK
     );
-    check_set(buf, set, false);
+    check_set(buffer, set, false);
     TEST_ASSERT(goal_cols_reset(goals, sel_set_count(set)) == STATUS_OK);
 }
 
-static void run_seed(uint64_t seed) {
-    uint64_t rng = seed * 0x1234567ULL + 99;
+/**
+ * execute a randomized sequence of motions, geometry, text objects, surrounds, and edits.
+ *
+ * @param seed seed identifier
+ */
+static void run_seed(u64 seed) {
+    u64 rng = seed * 0x1234567ULL + 99U;
     ByteBuffer* initial = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &initial) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &initial) == STATUS_OK);
     random_text(&rng, initial);
-    Buffer* buf = nullptr;
-    buf_from_bytes(&buf, byte_buffer_slice(initial));
+    Buffer* buffer = nullptr;
+    buf_from_bytes(&buffer, byte_buffer_slice(initial));
     byte_buffer_destroy(initial);
     SelectionSet* set = nullptr;
-    random_set(&rng, buffer_total_bytes(buf), &set);
+    random_set(&rng, buffer_total_bytes(buffer), &set);
     GoalCols goals = { 0 };
     goal_cols_init(&goals, allocator_heap());
     TEST_ASSERT(goal_cols_reset(&goals, sel_set_count(set)) == STATUS_OK);
 
-    for (uint32_t op = 0; op < FUZZ_OPS_PER_SEED; op += 1) {
-        uint64_t pick = rng_range(&rng, 100);
-        if (pick < 70) {
-            do_motion(&rng, buf, set, &goals);
-        } else if (pick < 80) {
-            do_geometry(&rng, buf, set, &goals);
-        } else if (pick < 90) {
-            do_textobj(&rng, buf, set, &goals);
-        } else if (pick < 96) {
-            do_surround(&rng, buf, set, &goals);
+    for (u32 op = 0U; op < FUZZ_OPS_PER_SEED; op += 1U) {
+        u64 pick = rng_range(&rng, 100U);
+        if (pick < 70U) {
+            do_motion(&rng, buffer, set, &goals);
+        } else if (pick < 80U) {
+            do_geometry(&rng, buffer, set, &goals);
+        } else if (pick < 90U) {
+            do_textobj(&rng, buffer, set, &goals);
+        } else if (pick < 96U) {
+            do_surround(&rng, buffer, set, &goals);
         } else {
-            do_edit(&rng, buf, set, &goals);
+            do_edit(&rng, buffer, set, &goals);
         }
-        if (sel_set_count(set) > 60) {
+        if (sel_set_count(set) > 60U) {
             TEST_ASSERT(sel_keep_primary(set) == STATUS_OK);
-            TEST_ASSERT(goal_cols_reset(&goals, 1) == STATUS_OK);
+            TEST_ASSERT(goal_cols_reset(&goals, 1U) == STATUS_OK);
         }
-        if (buffer_total_bytes(buf) > 4 * TEXT_SOFT_CAP) {
-            TEST_ASSERT(sel_select_all(buf, set) == STATUS_OK);
+        if (buffer_total_bytes(buffer) > 4U * TEXT_SOFT_CAP) {
+            TEST_ASSERT(sel_select_all(buffer, set) == STATUS_OK);
             SelEditSpec spec = { SEL_EDIT_REPLACE, SEL_LAND_AFTER };
             TEST_ASSERT(
-                sel_edit_apply(buf, set, spec, (SelEditTexts){ nullptr, 0 }, nullptr) == STATUS_OK
+                sel_edit_apply(buffer, set, spec, (SelEditTexts){ nullptr, 0U }, nullptr)
+                == STATUS_OK
             );
             TEST_ASSERT(goal_cols_reset(&goals, sel_set_count(set)) == STATUS_OK);
         }
     }
     goal_cols_destroy(&goals);
     sel_set_destroy(set);
-    buffer_destroy(buf);
+    buffer_destroy(buffer);
 }
 
+/**
+ * execute the motion fuzzer across all configured seeds.
+ */
 static void test_random_motion_sequences(void) {
-    for (uint64_t seed = 1; seed <= FUZZ_SEEDS; seed += 1) {
+    for (u64 seed = 1U; seed <= FUZZ_SEEDS; seed += 1U) {
         run_seed(seed);
     }
 }
 
+/**
+ * run the motion fuzz test suite.
+ *
+ * @return exit status code
+ */
 int main(void) {
     const TestCase cases[] = {
         { "random_motion_sequences", test_random_motion_sequences },
     };
-    test_run_all(cases, (uint32_t)(sizeof(cases) / sizeof(cases[0])));
+    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
 }

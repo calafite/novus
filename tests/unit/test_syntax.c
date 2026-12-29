@@ -980,7 +980,7 @@ static void test_open_detects_lexer_and_save_as_redetects(void) {
 static void test_highlight_provider_contract(void) {
     SynFx fx = { 0 };
     syn_fx_init(&fx, LEXER_C, "int a = 1;\n/* block\ncomment */\nconst char* s = \"hi\";\n");
-    verify_highlight_provider_contract(syntax_cache_as_provider(fx.cache), fx.buf);
+    verify_highlight_contract(syntax_cache_as_provider(fx.cache), fx.buf);
     syn_fx_destroy(&fx);
 }
 

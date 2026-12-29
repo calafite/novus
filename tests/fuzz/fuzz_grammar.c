@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-23
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "../unit/grammar_test_util.h"
 #include "../unit/test_harness.h"
@@ -13,15 +13,14 @@
 #include "grammar/grammar.h"
 #include "grammar/parse.h"
 
-#include <stdint.h>
 #include <stdio.h>
 
-constexpr uint32_t VALID_SEEDS = 6;
-constexpr uint32_t GARBAGE_SEEDS = 4;
-constexpr uint32_t ITEMS_MAX = 128;
-constexpr uint32_t FUZZ_OPS = 400;
-constexpr uint32_t FULL_CHECK_EVERY = 7;
-constexpr uint64_t TEXT_SOFT_CAP = 20000;
+constexpr u32 VALID_SEEDS = 6;
+constexpr u32 GARBAGE_SEEDS = 4;
+constexpr u32 ITEMS_MAX = 128;
+constexpr u32 FUZZ_OPS = 400;
+constexpr u32 FULL_CHECK_EVERY = 7;
+constexpr u64 TEXT_SOFT_CAP = 20000;
 
 static const char* const SNIPPETS[] = {
     "{",
@@ -58,31 +57,65 @@ static const char* const SNIPPETS[] = {
     "\r\n",
 };
 
-constexpr uint32_t SNIPPET_COUNT = (uint32_t)(sizeof(SNIPPETS) / sizeof(SNIPPETS[0]));
+constexpr u32 SNIPPET_COUNT = static_cast(u32, sizeof(SNIPPETS) / sizeof(SNIPPETS[0]));
 
 typedef struct {
-    uint64_t state;
+    u64 state;
 } Rng;
 
-static uint64_t rng_next(Rng* rng) {
+/**
+ * advance an xorshift64 PRNG state and return the next pseudo-random word.
+ *
+ * @param rng non-null generator state
+ * @return next 64-bit pseudo-random value
+ */
+static u64 rng_next(Rng* rng) {
     rng->state ^= rng->state << 13;
     rng->state ^= rng->state >> 7;
     rng->state ^= rng->state << 17;
     return rng->state;
 }
 
-static uint64_t rng_below(Rng* rng, uint64_t bound) {
-    return bound == 0 ? 0 : (rng_next(rng) >> 11) % bound;
+/**
+ * sample a pseudo-random integer strictly below bound.
+ *
+ * @param rng non-null generator state
+ * @param bound exclusive upper bound, or zero to return zero
+ * @return sampled integer in [0, bound)
+ */
+static u64 rng_below(Rng* rng, u64 bound) {
+    if (bound == 0U) {
+        return 0U;
+    }
+    return (rng_next(rng) >> 11) % bound;
 }
 
+/**
+ * synthesize a random edit operation against the current grammar fixture buffer.
+ *
+ * @param rng non-null generator state
+ * @param fx grammar fixture supplying the current buffer length
+ * @return generated edit descriptor
+ */
 static GEdit random_edit(Rng* rng, const GFx* fx) {
-    uint64_t total = buffer_total_bytes(fx->buf);
-    uint64_t pos = rng_below(rng, total + 1U);
-    uint64_t del = rng_below(rng, 4U) == 0 ? rng_below(rng, min_u64(total - pos, 12U) + 1U) : 0;
-    bool insert = total < TEXT_SOFT_CAP && (del == 0 || rng_below(rng, 3U) != 0);
+    u64 total = buffer_total_bytes(fx->buf);
+    u64 offset = rng_below(rng, total + 1U);
+    u64 del = 0U;
+    if (rng_below(rng, 4U) == 0U) {
+        del = rng_below(rng, min_u64(total - offset, 12U) + 1U);
+    }
+    bool insert = total < TEXT_SOFT_CAP;
+    if (insert && del != 0U) {
+        if (rng_below(rng, 3U) == 0U) {
+            insert = false;
+        }
+    }
     const char* snippet = SNIPPETS[rng_below(rng, SNIPPET_COUNT)];
-    ByteSlice ins = insert ? slice_from_cstr(snippet) : slice_empty();
-    return (GEdit){ .pos = pos, .del = del, .ins = ins };
+    ByteSlice ins = slice_empty();
+    if (insert) {
+        ins = slice_from_cstr(snippet);
+    }
+    return (GEdit){ .pos = offset, .del = del, .ins = ins };
 }
 
 static const char* const ITEMS[] = {
@@ -112,211 +145,309 @@ static const char* const ITEMS[] = {
     "[\n    1,\n    2\n    ]",
 };
 
-constexpr uint32_t ITEM_COUNT = (uint32_t)(sizeof(ITEMS) / sizeof(ITEMS[0]));
+constexpr u32 ITEM_COUNT = static_cast(u32, sizeof(ITEMS) / sizeof(ITEMS[0]));
 
 typedef struct {
-    uint64_t line_start;
-    uint64_t value_start;
-    uint64_t comma;
-    uint64_t line_end;
+    u64 line_start;
+    u64 value_start;
+    u64 comma;
+    u64 line_end;
 } Item;
 
 typedef struct {
     Item items[ITEMS_MAX];
-    uint32_t count;
-    uint64_t terminator;
+    u32 count;
+    u64 terminator;
 } Layout;
 
 typedef struct {
-    uint64_t pos;
-    uint64_t del;
-    uint64_t off;
-    uint64_t len;
+    u64 pos;
+    u64 del;
+    u64 off;
+    u64 len;
 } PendingEdit;
 
+/**
+ * parse top-level indented JSON array element ranges from the fixture buffer.
+ *
+ * @param fx grammar fixture supplying the current buffer
+ * @param out output layout structure receiving item spans
+ */
 static void scan_layout(const GFx* fx, Layout* out) {
     ByteBuffer* text = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &text) == STATUS_OK);
     gfx_flat(fx, text);
     const u8* data = byte_buffer_data(text);
-    uint64_t len = byte_buffer_length(text);
-    out->count = 0;
-    out->terminator = len;
-    uint64_t pos = 0;
-    while (pos < len) {
-        uint64_t end = pos;
-        while (end < len && data[end] != '\n') {
+    u64 length = byte_buffer_length(text);
+    out->count = 0U;
+    out->terminator = length;
+    u64 offset = 0U;
+    while (offset < length) {
+        u64 end = offset;
+        while (end < length && data[end] != '\n') {
             end += 1U;
         }
-        uint64_t next = end < len ? end + 1U : end;
-        bool head =
-            end - pos >= 3U && data[pos] == ' ' && data[pos + 1U] == ' ' && data[pos + 2U] != ' ';
-        bool indented = end > pos && data[pos] == ' ';
+        u64 next = end;
+        if (end < length) {
+            next = end + 1U;
+        }
+        bool head = end - offset >= 3U && data[offset] == ' ';
+        if (head) {
+            head = data[offset + 1U] == ' ' && data[offset + 2U] != ' ';
+        }
+        bool indented = end > offset && data[offset] == ' ';
         if (head && out->count < ITEMS_MAX) {
-            out->items[out->count] = (Item){ .line_start = pos, .value_start = pos + 2U };
+            out->items[out->count] = (Item){ .line_start = offset, .value_start = offset + 2U };
             out->count += 1U;
-        } else if (!indented && pos > 0) {
-            out->terminator = pos;
+        } else if (!indented && offset > 0U) {
+            out->terminator = offset;
             break;
         }
-        if (out->count > 0) {
-            Item* cur = &out->items[out->count - 1U];
-            cur->line_end = next;
-            cur->comma = end - 1U;
+        if (out->count > 0U) {
+            Item* current = &out->items[out->count - 1U];
+            current->line_end = next;
+            current->comma = end - 1U;
         }
-        pos = next;
+        offset = next;
     }
     byte_buffer_destroy(text);
 }
 
+/**
+ * construct one valid insert, delete, or replace edit against a scanned array layout.
+ *
+ * @param rng non-null generator state
+ * @param layout current scanned JSON array layout
+ * @param kind edit kind: 0 insert, 1 delete, 2 replace
+ * @param index target element index within layout
+ * @param store byte buffer storing generated replacement text
+ * @return pending edit record referencing store
+ */
 static PendingEdit pending_edit(
     Rng* rng,
-    const Layout* lay,
-    uint32_t kind,
-    uint32_t idx,
+    const Layout* layout,
+    u32 kind,
+    u32 index,
     ByteBuffer* store
 ) {
     const char* tmpl = ITEMS[rng_below(rng, ITEM_COUNT)];
     PendingEdit edit = { .off = byte_buffer_length(store) };
-    if (kind == 0) {
-        edit.pos = idx < lay->count ? lay->items[idx].line_start : lay->terminator;
+    if (kind == 0U) {
+        if (index < layout->count) {
+            edit.pos = layout->items[index].line_start;
+        } else {
+            edit.pos = layout->terminator;
+        }
         TEST_ASSERT(byte_buffer_append(store, SLICE_LIT("  ")) == STATUS_OK);
         TEST_ASSERT(byte_buffer_append(store, slice_from_cstr(tmpl)) == STATUS_OK);
         TEST_ASSERT(byte_buffer_append(store, SLICE_LIT(",\n")) == STATUS_OK);
-    } else if (kind == 1) {
-        edit.pos = lay->items[idx].line_start;
-        edit.del = lay->items[idx].line_end - lay->items[idx].line_start;
+    } else if (kind == 1U) {
+        edit.pos = layout->items[index].line_start;
+        edit.del = layout->items[index].line_end - layout->items[index].line_start;
     } else {
-        edit.pos = lay->items[idx].value_start;
-        edit.del = lay->items[idx].comma - lay->items[idx].value_start;
+        edit.pos = layout->items[index].value_start;
+        edit.del = layout->items[index].comma - layout->items[index].value_start;
         TEST_ASSERT(byte_buffer_append(store, slice_from_cstr(tmpl)) == STATUS_OK);
     }
     edit.len = byte_buffer_length(store) - edit.off;
     return edit;
 }
 
-static void sort_descending(PendingEdit* edits, uint64_t count) {
-    for (uint64_t i = 0; i < count; i += 1U) {
-        for (uint64_t j = i + 1U; j < count; j += 1U) {
-            if (edits[j].pos > edits[i].pos) {
-                PendingEdit tmp = edits[i];
-                edits[i] = edits[j];
-                edits[j] = tmp;
+/**
+ * sort pending edits in descending byte offset order.
+ *
+ * @param edits array of pending edits to reorder in place
+ * @param count number of elements in edits
+ */
+static void sort_descending(PendingEdit* edits, u64 count) {
+    for (u64 outer = 0U; outer < count; outer += 1U) {
+        for (u64 inner = outer + 1U; inner < count; inner += 1U) {
+            if (edits[inner].pos > edits[outer].pos) {
+                PendingEdit temp = edits[outer];
+                edits[outer] = edits[inner];
+                edits[inner] = temp;
             }
         }
     }
 }
 
+/**
+ * choose a valid edit kind and element index respecting layout bounds.
+ *
+ * @param rng non-null generator state
+ * @param layout current scanned JSON array layout
+ * @param out_kind output receiving chosen edit kind
+ * @return chosen element index
+ */
+static u32 pick_valid_target(Rng* rng, const Layout* layout, u32* out_kind) {
+    u32 kind = static_cast(u32, rng_below(rng, 3U));
+    if (layout->count == 0U) {
+        kind = 0U;
+    } else if (layout->count > 90U && kind == 0U) {
+        kind = 1U;
+    }
+    *out_kind = kind;
+    u64 limit = layout->count;
+    if (kind == 0U) {
+        limit = layout->count + 1U;
+    }
+    return static_cast(u32, rng_below(rng, limit));
+}
+
+/**
+ * apply one or more syntactically valid edits to the grammar fixture.
+ *
+ * @param rng non-null generator state
+ * @param fx grammar fixture under test
+ */
 static void valid_op(Rng* rng, GFx* fx) {
-    Layout lay = { 0 };
-    scan_layout(fx, &lay);
+    Layout layout = { 0 };
+    scan_layout(fx, &layout);
     ByteBuffer* store = nullptr;
-    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0, &store) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &store) == STATUS_OK);
     PendingEdit pending[4];
-    uint32_t picked[4];
-    uint64_t made = 0;
-    uint64_t count = rng_below(rng, 3U) == 0 ? 2U + rng_below(rng, 3U) : 1U;
-    for (uint64_t i = 0; i < count; i += 1U) {
-        uint32_t kind = (uint32_t)rng_below(rng, 3U);
-        if (lay.count == 0 || (lay.count > 90U && kind == 0)) {
-            kind = lay.count == 0 ? 0U : 1U;
-        }
-        uint32_t idx = (uint32_t)rng_below(rng, kind == 0 ? lay.count + 1U : lay.count);
+    u32 picked[4];
+    u64 made = 0U;
+    u64 count = 1U;
+    if (rng_below(rng, 3U) == 0U) {
+        count = 2U + rng_below(rng, 3U);
+    }
+    for (u64 index = 0U; index < count; index += 1U) {
+        u32 kind = 0U;
+        u32 target = pick_valid_target(rng, &layout, &kind);
         bool clash = false;
-        for (uint64_t j = 0; j < made; j += 1U) {
-            clash = clash || picked[j] == idx;
+        for (u64 seen = 0U; seen < made; seen += 1U) {
+            clash = clash || picked[seen] == target;
         }
         if (!clash) {
-            picked[made] = idx;
-            pending[made] = pending_edit(rng, &lay, kind, idx, store);
+            picked[made] = target;
+            pending[made] = pending_edit(rng, &layout, kind, target, store);
             made += 1U;
         }
     }
     sort_descending(pending, made);
-    bool ascending = rng_below(rng, 2U) == 0;
+    bool ascending = rng_below(rng, 2U) == 0U;
     GEdit edits[4];
-    uint64_t grown = 0;
-    uint64_t shrunk = 0;
+    u64 grown = 0U;
+    u64 shrunk = 0U;
     const u8* store_data = byte_buffer_data(store);
-    for (uint64_t i = 0; i < made; i += 1U) {
-        const PendingEdit* src = &pending[ascending ? made - 1U - i : i];
-        uint64_t pos = ascending ? src->pos + grown - shrunk : src->pos;
-        edits[i] = (GEdit){ .pos = pos,
-                            .del = src->del,
-                            .ins = slice_from_parts(store_data + src->off, src->len) };
-        grown += src->len;
-        shrunk += src->del;
+    for (u64 index = 0U; index < made; index += 1U) {
+        u64 slot = index;
+        if (ascending) {
+            slot = made - 1U - index;
+        }
+        const PendingEdit* source = &pending[slot];
+        u64 offset = source->pos;
+        if (ascending) {
+            offset = source->pos + grown - shrunk;
+        }
+        edits[index] = (GEdit){
+            .pos = offset,
+            .del = source->del,
+            .ins = slice_from_parts(store_data + source->off, source->len),
+        };
+        grown += source->len;
+        shrunk += source->del;
     }
-    if (made > 0) {
+    if (made > 0U) {
         gfx_edit(fx, edits, made);
     }
     byte_buffer_destroy(store);
 }
 
+/**
+ * apply a random arbitrary edit, history step, or incremental parse advance.
+ *
+ * @param rng non-null generator state
+ * @param fx grammar fixture under test
+ */
 static void garbage_op(Rng* rng, GFx* fx) {
-    uint64_t kind = rng_below(rng, 10U);
+    u64 kind = rng_below(rng, 10U);
     if (kind < 4U) {
         GEdit edit = random_edit(rng, fx);
-        gfx_edit(fx, &edit, 1);
+        gfx_edit(fx, &edit, 1U);
     } else if (kind < 6U) {
         GEdit edits[6];
-        uint64_t count = 2U + rng_below(rng, 5U);
-        for (uint64_t i = 0; i < count; i += 1U) {
-            edits[i] = random_edit(rng, fx);
+        u64 count = 2U + rng_below(rng, 5U);
+        for (u64 index = 0U; index < count; index += 1U) {
+            edits[index] = random_edit(rng, fx);
         }
-        uint64_t total = buffer_total_bytes(fx->buf);
-        for (uint64_t i = 0; i < count; i += 1U) {
-            edits[i].pos = min_u64(edits[i].pos, total);
-            edits[i].del = min_u64(edits[i].del, total - edits[i].pos);
+        u64 total = buffer_total_bytes(fx->buf);
+        for (u64 index = 0U; index < count; index += 1U) {
+            edits[index].pos = min_u64(edits[index].pos, total);
+            edits[index].del = min_u64(edits[index].del, total - edits[index].pos);
         }
         gfx_edit(fx, edits, count);
     } else if (kind < 8U) {
-        uint64_t times = 1U + rng_below(rng, 3U);
-        for (uint64_t i = 0; i < times; i += 1U) {
-            (void)gfx_history(fx, rng_below(rng, 2U) == 0);
+        u64 times = 1U + rng_below(rng, 3U);
+        for (u64 index = 0U; index < times; index += 1U) {
+            static_cast(void, gfx_history(fx, rng_below(rng, 2U) == 0U));
         }
     } else {
-        uint64_t steps = rng_below(rng, 4U);
-        for (uint64_t i = 0; i < steps; i += 1U) {
-            TEST_ASSERT(grammar_parse_advance(fx->parse, fx->buf, 1) == STATUS_OK);
+        u64 steps = rng_below(rng, 4U);
+        for (u64 index = 0U; index < steps; index += 1U) {
+            TEST_ASSERT(grammar_parse_advance(fx->parse, fx->buf, 1U) == STATUS_OK);
         }
     }
 }
 
-static void spans_equal(GFx* fx, GrammarParse* other, uint64_t top, uint64_t bound) {
-    GrammarSpanList a = { 0 };
-    GrammarSpanList b = { 0 };
+/**
+ * assert that incremental and fresh parses emit identical highlight spans for a byte range.
+ *
+ * @param fx grammar fixture holding the incremental parse
+ * @param other fresh full parse of the same buffer
+ * @param top inclusive range start offset
+ * @param bound exclusive range end offset
+ */
+static void spans_equal(GFx* fx, GrammarParse* other, u64 top, u64 bound) {
+    GrammarSpanList first = { 0 };
+    GrammarSpanList second = { 0 };
     ByteRange range = range_new(byte_offset(top), byte_offset(bound));
-    TEST_ASSERT(grammar_parse_collect(fx->parse, fx->reg, fx->buf, range, &a) == STATUS_OK);
-    TEST_ASSERT(grammar_parse_collect(other, fx->reg, fx->buf, range, &b) == STATUS_OK);
-    TEST_ASSERT(a.count == b.count);
-    for (uint64_t i = 0; i < a.count; i += 1U) {
+    TEST_ASSERT(grammar_parse_collect(fx->parse, fx->reg, fx->buf, range, &first) == STATUS_OK);
+    TEST_ASSERT(grammar_parse_collect(other, fx->reg, fx->buf, range, &second) == STATUS_OK);
+    TEST_ASSERT(first.count == second.count);
+    for (u64 index = 0U; index < first.count; index += 1U) {
         TEST_ASSERT(
-            a.spans[i].start == b.spans[i].start && a.spans[i].end == b.spans[i].end
-            && a.spans[i].kind == b.spans[i].kind
+            first.spans[index].start == second.spans[index].start
+            && first.spans[index].end == second.spans[index].end
+            && first.spans[index].kind == second.spans[index].kind
         );
     }
 }
 
+/**
+ * compare incremental highlight output against a fresh parse when the tree is error-free.
+ *
+ * @param fx grammar fixture under test
+ * @param rng non-null generator state
+ */
 static void check_spans(GFx* fx, Rng* rng) {
     GrammarParse* other = nullptr;
     TEST_ASSERT(grammar_parse_create(allocator_heap(), &other) == STATUS_OK);
     TEST_ASSERT(grammar_parse_attach(other, fx->reg, fx->lang) == STATUS_OK);
     while (grammar_parse_has_work(other)) {
-        TEST_ASSERT(grammar_parse_advance(other, fx->buf, 0) == STATUS_OK);
+        TEST_ASSERT(grammar_parse_advance(other, fx->buf, 0U) == STATUS_OK);
     }
     if (!ts_node_has_error(ts_tree_root_node(other->tree))) {
-        uint64_t total = buffer_total_bytes(fx->buf);
-        spans_equal(fx, other, 0, total);
-        for (uint32_t i = 0; i < 4U; i += 1U) {
-            uint64_t top = rng_below(rng, total + 1U);
-            uint64_t bound = top + rng_below(rng, total - top + 1U);
+        u64 total = buffer_total_bytes(fx->buf);
+        spans_equal(fx, other, 0U, total);
+        for (u32 index = 0U; index < 4U; index += 1U) {
+            u64 top = rng_below(rng, total + 1U);
+            u64 bound = top + rng_below(rng, total - top + 1U);
             spans_equal(fx, other, top, bound);
         }
     }
     grammar_parse_destroy(other);
 }
 
+/**
+ * navigate undo or redo without moving before the base snapshot.
+ *
+ * @param fx grammar fixture under test
+ * @param base earliest undo node allowed for undo traversal
+ * @param redo true to redo, false to undo
+ * @return true when history navigation succeeded
+ */
 static bool guarded_history(GFx* fx, UndoId base, bool redo) {
     if (!redo && undo_id_eq(undo_tree_current(buffer_undo_tree(fx->buf)), base)) {
         return false;
@@ -324,30 +455,50 @@ static bool guarded_history(GFx* fx, UndoId base, bool redo) {
     return gfx_history(fx, redo);
 }
 
+/**
+ * execute a valid edit, guarded history step, or incremental parse advance.
+ *
+ * @param rng non-null generator state
+ * @param fx grammar fixture under test
+ * @param base earliest undo node allowed for undo traversal
+ */
 static void valid_op_or_history(Rng* rng, GFx* fx, UndoId base) {
-    uint64_t kind = rng_below(rng, 10U);
+    u64 kind = rng_below(rng, 10U);
     if (kind < 6U) {
         valid_op(rng, fx);
     } else if (kind < 8U) {
-        uint64_t times = 1U + rng_below(rng, 3U);
-        for (uint64_t i = 0; i < times; i += 1U) {
-            (void)guarded_history(fx, base, rng_below(rng, 2U) == 0);
+        u64 times = 1U + rng_below(rng, 3U);
+        for (u64 index = 0U; index < times; index += 1U) {
+            static_cast(void, guarded_history(fx, base, rng_below(rng, 2U) == 0U));
         }
     } else {
-        uint64_t steps = rng_below(rng, 4U);
-        for (uint64_t i = 0; i < steps; i += 1U) {
-            TEST_ASSERT(grammar_parse_advance(fx->parse, fx->buf, 1) == STATUS_OK);
+        u64 steps = rng_below(rng, 4U);
+        for (u64 index = 0U; index < steps; index += 1U) {
+            TEST_ASSERT(grammar_parse_advance(fx->parse, fx->buf, 1U) == STATUS_OK);
         }
     }
 }
 
-static void run_seed(const GrammarArgs* args, uint64_t seed, bool valid_mode) {
+/**
+ * run one grammar fuzzing seed in valid or garbage input mode.
+ *
+ * @param args grammar module and highlights query paths
+ * @param seed seed identifier
+ * @param valid_mode true to emit valid JSON array edits, false for arbitrary snippets
+ */
+static void run_seed(const GrammarArgs* args, u64 seed, bool valid_mode) {
     Rng rng = { .state = seed * 0x9E3779B97F4A7C15ULL + 1U };
     GFx fx = { 0 };
     gfx_init(&fx, args, "[\n  1,\n  \"a\",\n  {\"k\": null},\n0\n]\n");
-    TreeCheck mode = valid_mode ? TREE_CHECK_VALID : TREE_CHECK_LENIENT;
-    UndoId base = valid_mode ? undo_tree_current(buffer_undo_tree(fx.buf)) : UNDO_NULL;
-    for (uint32_t op = 0; op < FUZZ_OPS; op += 1U) {
+    TreeCheck mode = TREE_CHECK_LENIENT;
+    if (valid_mode) {
+        mode = TREE_CHECK_VALID;
+    }
+    UndoId base = UNDO_NULL;
+    if (valid_mode) {
+        base = undo_tree_current(buffer_undo_tree(fx.buf));
+    }
+    for (u32 op = 0U; op < FUZZ_OPS; op += 1U) {
         if (valid_mode) {
             valid_op_or_history(&rng, &fx, base);
         } else {
@@ -357,28 +508,35 @@ static void run_seed(const GrammarArgs* args, uint64_t seed, bool valid_mode) {
             TEST_ASSERT(fx.parse->mirror_valid);
             gfx_check_edited_points(&fx);
         }
-        if (op % FULL_CHECK_EVERY == 0) {
-            (void)gfx_check_tree(&fx, mode);
+        if (op % FULL_CHECK_EVERY == 0U) {
+            static_cast(void, gfx_check_tree(&fx, mode));
             check_spans(&fx, &rng);
         }
     }
-    (void)gfx_check_tree(&fx, mode);
+    static_cast(void, gfx_check_tree(&fx, mode));
     check_spans(&fx, &rng);
     while (guarded_history(&fx, base, false)) {
-        if (rng_below(&rng, 8U) == 0) {
-            (void)gfx_check_tree(&fx, mode);
+        if (rng_below(&rng, 8U) == 0U) {
+            static_cast(void, gfx_check_tree(&fx, mode));
         }
     }
-    (void)gfx_check_tree(&fx, mode);
+    static_cast(void, gfx_check_tree(&fx, mode));
     while (gfx_history(&fx, true)) {
-        if (rng_below(&rng, 8U) == 0) {
-            (void)gfx_check_tree(&fx, mode);
+        if (rng_below(&rng, 8U) == 0U) {
+            static_cast(void, gfx_check_tree(&fx, mode));
         }
     }
-    (void)gfx_check_tree(&fx, mode);
+    static_cast(void, gfx_check_tree(&fx, mode));
     gfx_destroy(&fx);
 }
 
+/**
+ * load grammar test arguments and run all valid and garbage fuzz seeds.
+ *
+ * @param argc argument count
+ * @param argv argument vector containing grammar module and highlights query paths
+ * @return exit status code
+ */
 int main(int argc, char** argv) {
     if (argc != 3) {
         fprintf(stderr, "usage: fuzz_grammar <grammar module> <highlights.scm>\n");
@@ -386,10 +544,14 @@ int main(int argc, char** argv) {
     }
     grammar_runtime_init();
     GrammarArgs args = { .module_path = argv[1], .highlights_path = argv[2] };
-    for (uint32_t seed = 1; seed <= VALID_SEEDS + GARBAGE_SEEDS; seed += 1U) {
+    for (u32 seed = 1U; seed <= VALID_SEEDS + GARBAGE_SEEDS; seed += 1U) {
         bool valid_mode = seed <= VALID_SEEDS;
         run_seed(&args, seed, valid_mode);
-        fprintf(stdout, "PASS %s seed %u\n", valid_mode ? "valid" : "garbage", seed);
+        const char* label = "garbage";
+        if (valid_mode) {
+            label = "valid";
+        }
+        fprintf(stdout, "PASS %s seed %u\n", label, seed);
     }
     return 0;
 }

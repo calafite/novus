@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -181,7 +181,10 @@ static inline void verify_source_lines(TextSource source, ByteSlice expected) {
             end += 1U;
         }
         TEST_ASSERT(range_res.end.raw == end);
-        u64 limit = end < expected.len ? end + 1U : end;
+        u64 limit = end;
+        if (end < expected.len) {
+            limit = end + 1U;
+        }
         for (u64 offset = cursor; offset <= limit; offset += 1U) {
             if (offset == end + 1U && end < expected.len) {
                 continue;
@@ -190,7 +193,11 @@ static inline void verify_source_lines(TextSource source, ByteSlice expected) {
             TEST_ASSERT(lookup.status == STATUS_OK);
             TEST_ASSERT(lookup.line.raw == line && lookup.line_start.raw == cursor);
         }
-        cursor = end < expected.len ? end + 1U : expected.len;
+        if (end < expected.len) {
+            cursor = end + 1U;
+        } else {
+            cursor = expected.len;
+        }
     }
 }
 
@@ -214,13 +221,13 @@ static inline void verify_source_reads(TextSource source, ByteSlice expected) {
         return;
     }
     u8* buffer = nullptr;
-    TEST_ASSERT(allocator_array(allocator_heap(), u8, expected.len, &buffer) == STATUS_OK);
+    TEST_ASSERT(allocator_array(test_allocator(), u8, expected.len, &buffer) == STATUS_OK);
     TEST_ASSERT(text_source_read_bytes(source, byte_offset(0), expected.len, buffer) == STATUS_OK);
     TEST_ASSERT(slice_eq(slice_from_parts(buffer, expected.len), expected));
     TEST_ASSERT(
         text_source_read_bytes(source, byte_offset(expected.len), 1U, buffer) == STATUS_ERR_INVALID
     );
-    allocator_free(allocator_heap(), buffer, expected.len);
+    allocator_free(test_allocator(), buffer, expected.len);
 }
 
 /**
@@ -243,7 +250,7 @@ static inline void verify_source_chunks(TextSource source, ByteSlice expected) {
     }
 
     u8* rebuilt = nullptr;
-    TEST_ASSERT(allocator_array(allocator_heap(), u8, expected.len, &rebuilt) == STATUS_OK);
+    TEST_ASSERT(allocator_array(test_allocator(), u8, expected.len, &rebuilt) == STATUS_OK);
     u64 forward_pos = 0;
     while (forward_pos < expected.len) {
         ByteOffset chunk_start = byte_offset(0);
@@ -269,7 +276,7 @@ static inline void verify_source_chunks(TextSource source, ByteSlice expected) {
         backward_pos = chunk_start.raw;
     }
     TEST_ASSERT(slice_eq(slice_from_parts(rebuilt, expected.len), expected));
-    allocator_free(allocator_heap(), rebuilt, expected.len);
+    allocator_free(test_allocator(), rebuilt, expected.len);
 }
 
 /**
@@ -322,10 +329,7 @@ static inline void verify_text_source_contract(TextSource source, ByteSlice expe
  * @param provider valid highlight provider handle under test
  * @param buffer non-null buffer supplying source bytes for the provider
  */
-static inline void verify_highlight_provider_contract(
-    HighlightProvider provider,
-    const Buffer* buffer
-) {
+static inline void verify_highlight_contract(HighlightProvider provider, const Buffer* buffer) {
     TEST_ASSERT(highlight_provider_is_valid(provider));
     TEST_ASSERT(buffer != nullptr);
     u64 total = buffer_total_bytes(buffer);

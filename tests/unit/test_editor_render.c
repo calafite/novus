@@ -784,14 +784,14 @@ static void test_highlight_composite_contract(void) {
     );
 
     HighlightProvider provider = highlight_composite_provider(composite);
-    verify_highlight_provider_contract(provider, buffer);
+    verify_highlight_contract(provider, buffer);
     ByteRange full = range_new(byte_offset(0U), byte_offset(buffer_total_bytes(buffer)));
     HighlightCollectResult primary_spans = highlight_provider_collect(provider, buffer, full);
     TEST_ASSERT(primary_spans.status == STATUS_OK);
     TEST_ASSERT(primary_spans.count > 0U);
 
     highlight_composite_primary(composite, invalid);
-    verify_highlight_provider_contract(provider, buffer);
+    verify_highlight_contract(provider, buffer);
     HighlightCollectResult fallback_spans = highlight_provider_collect(provider, buffer, full);
     TEST_ASSERT(fallback_spans.status == STATUS_OK);
     TEST_ASSERT(fallback_spans.count == 0U);
@@ -824,7 +824,7 @@ static void test_highlight_composite_fallback_spans(void) {
     );
 
     HighlightProvider provider = highlight_composite_provider(composite);
-    verify_highlight_provider_contract(provider, buffer);
+    verify_highlight_contract(provider, buffer);
     ByteRange full = range_new(byte_offset(0U), byte_offset(buffer_total_bytes(buffer)));
     HighlightCollectResult spans = highlight_provider_collect(provider, buffer, full);
     TEST_ASSERT(spans.status == STATUS_OK);

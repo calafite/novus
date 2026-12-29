@@ -1,12 +1,13 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
 #include "core/allocator.h"
 #include "core/types.h"
+#include "test_harness.h"
 
 #include <assert.h>
 
@@ -135,14 +136,14 @@ static inline void* fault_realloc_cb(void* context, void* memory, AllocResize re
  * asserts that fault is non-null and that the resolved backing allocator is valid.
  *
  * @param fault non-null fault allocator state to initialize
- * @param backing optional backing allocator pointer, or null to wrap allocator_heap()
+ * @param backing optional backing allocator pointer, or null to wrap test_allocator()
  */
 static inline void fault_allocator_init(FaultAllocator* fault, const Allocator* backing) {
     assert(fault != nullptr);
     if (backing != nullptr) {
         fault->backing = *backing;
     } else {
-        fault->backing = allocator_heap();
+        fault->backing = test_allocator();
     }
     assert(allocator_is_valid(fault->backing));
     fault->live_allocs = 0;
