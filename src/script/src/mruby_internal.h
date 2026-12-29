@@ -102,3 +102,10 @@ static inline mrb_value raise_host_error(mrb_state* mrb, const char* message) {
  * @param vm active scripting runtime under initialization.
  */
 void script_init_api(ScriptVm* vm);
+
+/**
+ * register command, event, keymap, and picker host methods on the Novus module.
+ *
+ * @param vm active scripting runtime under initialization.
+ */
+void script_init_host_api(ScriptVm* vm);

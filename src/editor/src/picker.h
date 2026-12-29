@@ -24,6 +24,7 @@ typedef enum : u8 {
     PICKER_KEYHELP,
     PICKER_GRAMMARS,
     PICKER_GREP,
+    PICKER_SCRIPT,
 } PickerKind;
 
 typedef struct {
@@ -31,6 +32,8 @@ typedef struct {
     u32 label_len;
     u32 path_off;
     u32 path_len;
+    u32 value_off;
+    u32 value_len;
     u32 buffer_id;
     u64 pos;
     u32 line;
@@ -52,6 +55,7 @@ typedef struct {
     ByteBuffer* matches;
     u32 selected;
     u32 scroll_top;
+    u32 script_cb;
     PickerPreviewCache* preview;
 } PickerState;
 
@@ -61,8 +65,10 @@ typedef struct {
 typedef struct {
     ByteSlice label;
     ByteSlice path;
+    ByteSlice value;
     u32 buffer_id;
     u64 position;
+    u32 line;
 } PickerItemSpec;
 
 /**
@@ -144,6 +150,25 @@ void picker_close(Workspace* workspace);
     PickerKind kind,
     ByteBuffer** strings,
     ByteBuffer** items
+);
+
+/**
+ * open a script-backed picker transferring ownership of strings and items to workspace.
+ *
+ * on accept, closes the picker first and invokes the script callback with value (or label
+ * when empty). on cancel or close, releases the callback GC root cleanly.
+ *
+ * @param workspace active workspace to switch into picker mode, must not be null.
+ * @param strings byte buffer holding label, path, and value bytes, cleared to null on transfer.
+ * @param items byte buffer holding PickerItem records, cleared to null on transfer.
+ * @param callback_id nonzero script VM callback identifier owned by the picker on success.
+ * @return success on completion, or an allocation error during initial filtering.
+ */
+[[nodiscard]] ExecStatus picker_open_script(
+    Workspace* workspace,
+    ByteBuffer** strings,
+    ByteBuffer** items,
+    u32 callback_id
 );
 
 /**
@@ -281,6 +306,15 @@ ByteSlice picker_item_label(const PickerState* picker, const PickerItem* item);
  * @return byte slice referencing item's path bytes.
  */
 ByteSlice picker_item_path(const PickerState* picker, const PickerItem* item);
+
+/**
+ * return a byte slice viewing the optional value text of item inside picker's string buffer.
+ *
+ * @param picker picker state owning the string buffer, must not be null.
+ * @param item item record belonging to picker, must not be null.
+ * @return byte slice referencing item's value bytes, or empty when absent.
+ */
+ByteSlice picker_item_value(const PickerState* picker, const PickerItem* item);
 
 /**
  * compute how many list rows fit inside the picker box for the terminal size.

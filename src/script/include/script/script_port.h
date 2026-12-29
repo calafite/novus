@@ -48,6 +48,26 @@ typedef struct {
 } ScriptTextEdit;
 
 /**
+ * specification for binding a mode and key chord to an ex command or Ruby callback.
+ */
+typedef struct {
+    ByteSlice mode;
+    ByteSlice key;
+    ByteSlice command;
+    u32 callback_id;
+} ScriptKeySpec;
+
+/**
+ * single candidate item passed from Ruby into the host fuzzy picker.
+ */
+typedef struct {
+    ByteSlice label;
+    ByteSlice value;
+    ByteSlice path;
+    u32 line;
+} ScriptPickItem;
+
+/**
  * buffer inspection and editing callbacks exposed to the scripting runtime.
  *
  * passing buffer_id zero targets the currently focused buffer.
@@ -90,15 +110,23 @@ typedef struct {
     ExecStatus (*run_ex)(void* context, ByteSlice command);
     ExecStatus (*register_command)(void* context, ByteSlice name, u32 callback_id);
     ExecStatus (*subscribe_event)(void* context, ByteSlice event_name, u32 callback_id);
+    ExecStatus (*map_key)(void* context, const ScriptKeySpec* spec, u32* out_map_id);
+    void (*unmap_key)(void* context, u32 map_id);
 } ScriptHostPort;
 
 /**
- * message reporting and scratch buffer presentation callbacks.
+ * message reporting, scratch buffer, and picker presentation callbacks.
  */
 typedef struct {
     void (*post_message)(void* context, ByteSlice text);
     void (*post_error)(void* context, ByteSlice text);
     ExecStatus (*open_scratch)(void* context, ByteSlice title, ByteSlice text, u32* out_buf_id);
+    ExecStatus (*open_picker)(
+        void* context,
+        const ScriptPickItem* items,
+        u32 count,
+        u32 callback_id
+    );
 } ScriptUiPort;
 
 /**
@@ -151,7 +179,10 @@ typedef struct {
     if (port.run_ex == nullptr || port.register_command == nullptr) {
         return false;
     }
-    return port.subscribe_event != nullptr;
+    if (port.subscribe_event == nullptr || port.map_key == nullptr) {
+        return false;
+    }
+    return port.unmap_key != nullptr;
 }
 
 /**
@@ -161,7 +192,7 @@ typedef struct {
     if (port.post_message == nullptr || port.post_error == nullptr) {
         return false;
     }
-    return port.open_scratch != nullptr;
+    return port.open_scratch != nullptr && port.open_picker != nullptr;
 }
 
 /**

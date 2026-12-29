@@ -260,6 +260,61 @@ static void test_replace_rules(void) {
 }
 
 /**
+ * verify remove deletes dynamic commands, rejects builtins, and ignores alias-only matches.
+ */
+static void test_remove_rules(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    CommandRegistry* reg = nullptr;
+    TEST_ASSERT(cmd_reg_create(fault_allocator_iface(&fault), &reg) == STATUS_OK);
+
+    CmdSpec builtin = {
+        .name = SLICE_LIT("w"),
+        .alias = SLICE_LIT("write"),
+        .run = noop_cmd,
+        .is_dynamic = false,
+    };
+    CmdSpec first = {
+        .name = SLICE_LIT("alpha"),
+        .alias = SLICE_LIT("al"),
+        .usage = SLICE_LIT("usage: :alpha"),
+        .run = noop_cmd,
+        .is_dynamic = true,
+    };
+    CmdSpec second = {
+        .name = SLICE_LIT("beta"),
+        .alias = SLICE_LIT("be"),
+        .run = noop_cmd,
+        .is_dynamic = true,
+    };
+    TEST_ASSERT(cmd_reg_add(reg, &builtin) == STATUS_OK);
+    TEST_ASSERT(cmd_reg_add(reg, &first) == STATUS_OK);
+    TEST_ASSERT(cmd_reg_add(reg, &second) == STATUS_OK);
+
+    TEST_ASSERT(cmd_reg_remove(nullptr, SLICE_LIT("alpha")) == STATUS_ERR_INVALID);
+    TEST_ASSERT(cmd_reg_remove(reg, slice_empty()) == STATUS_ERR_INVALID);
+    TEST_ASSERT(cmd_reg_remove(reg, SLICE_LIT("missing")) == STATUS_ERR_NOT_FOUND);
+    TEST_ASSERT(cmd_reg_remove(reg, SLICE_LIT("al")) == STATUS_ERR_NOT_FOUND);
+    TEST_ASSERT(cmd_reg_remove(reg, SLICE_LIT("w")) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(cmd_reg_remove(reg, SLICE_LIT("write")) == STATUS_ERR_NOT_FOUND);
+    TEST_ASSERT(cmd_reg_count(reg) == 3U);
+
+    TEST_ASSERT(cmd_reg_remove(reg, SLICE_LIT("alpha")) == STATUS_OK);
+    TEST_ASSERT(cmd_reg_count(reg) == 2U);
+    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("alpha")) == nullptr);
+    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("al")) == nullptr);
+    TEST_ASSERT(cmd_reg_find(reg, SLICE_LIT("beta")) != nullptr);
+    TEST_ASSERT(slice_eq(cmd_reg_at(reg, 1U)->name, SLICE_LIT("beta")));
+
+    TEST_ASSERT(cmd_reg_add(reg, &first) == STATUS_OK);
+    TEST_ASSERT(cmd_reg_count(reg) == 3U);
+    TEST_ASSERT(cmd_reg_remove(reg, SLICE_LIT("alpha")) == STATUS_OK);
+
+    cmd_reg_destroy(reg);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * verify prefix matching returns sorted names and aliases and respects cap.
  */
 static void test_match_prefix(void) {
@@ -489,6 +544,7 @@ int main(void) {
         { "add_and_find", test_add_and_find },
         { "conflicts_and_invalid", test_conflicts_and_invalid },
         { "replace_rules", test_replace_rules },
+        { "remove_rules", test_remove_rules },
         { "match_prefix", test_match_prefix },
         { "workspace_dispatch_and_complete", test_workspace_dispatch_and_complete },
         { "oom_sweeps", test_oom_sweeps },

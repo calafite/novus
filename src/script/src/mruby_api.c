@@ -55,28 +55,6 @@ static mrb_value wrap_id(mrb_state* mrb, struct RClass* klass, u32 id) {
 }
 
 /**
- * extract a byte slice from a Ruby Symbol or String event name.
- *
- * @param mrb active mruby interpreter state.
- * @param event_value symbol or string object.
- * @param out_name non-null output receiving the borrowed name slice.
- * @return true when event_value is a Symbol or String.
- */
-static bool event_name_slice(mrb_state* mrb, mrb_value event_value, ByteSlice* out_name) {
-    if (mrb_symbol_p(event_value)) {
-        mrb_int length = 0;
-        const char* raw = mrb_sym_name_len(mrb, mrb_symbol(event_value), &length);
-        *out_name = slice_from_mrb(raw, length);
-        return true;
-    }
-    if (mrb_string_p(event_value)) {
-        *out_name = slice_from_mrb(RSTRING_PTR(event_value), RSTRING_LEN(event_value));
-        return true;
-    }
-    return false;
-}
-
-/**
  * convert a temporary ByteBuffer to an mruby String and release the buffer.
  *
  * @param mrb active mruby interpreter state.
@@ -431,68 +409,6 @@ static mrb_value rb_cursor_offset(mrb_state* mrb, mrb_value self) {
     ScriptVm* vm = vm_from_mrb(mrb);
     u64 offset = vm->port.view.cursor_offset(vm->port.context, 0U);
     return mrb_int_value(mrb, static_cast(mrb_int, offset));
-}
-
-/**
- * implement Novus.command(name, &block) registering a custom ex command.
- *
- * @param mrb active mruby interpreter state.
- * @param self receiver module object.
- * @return nil.
- */
-static mrb_value rb_command(mrb_state* mrb, mrb_value self) {
-    static_cast(void, self);
-    const char* raw = nullptr;
-    mrb_int length = 0;
-    mrb_value block = mrb_nil_value();
-    mrb_get_args(mrb, "s&", &raw, &length, &block);
-    if (mrb_nil_p(block)) {
-        return raise_host_error(mrb, "Novus.command requires a block");
-    }
-    ScriptVm* vm = vm_from_mrb(mrb);
-    u32 callback_id = 0U;
-    if (script_store_cb(vm, block, &callback_id) != STATUS_OK) {
-        return raise_host_error(mrb, "failed to store command callback");
-    }
-    ExecStatus status =
-        vm->port.host.register_command(vm->port.context, slice_from_mrb(raw, length), callback_id);
-    if (status != STATUS_OK) {
-        script_vm_release_callback(vm, callback_id);
-        return raise_host_error(mrb, "failed to register command");
-    }
-    return mrb_nil_value();
-}
-
-/**
- * implement Novus.on(event_sym, &block) subscribing to a workspace lifecycle event.
- *
- * @param mrb active mruby interpreter state.
- * @param self receiver module object.
- * @return nil.
- */
-static mrb_value rb_on(mrb_state* mrb, mrb_value self) {
-    static_cast(void, self);
-    mrb_value event_value = mrb_nil_value();
-    mrb_value block = mrb_nil_value();
-    mrb_get_args(mrb, "o&", &event_value, &block);
-    ByteSlice event_name = slice_empty();
-    if (!event_name_slice(mrb, event_value, &event_name)) {
-        return raise_host_error(mrb, "Novus.on expects a symbol or string event name");
-    }
-    if (mrb_nil_p(block)) {
-        return raise_host_error(mrb, "Novus.on requires a block");
-    }
-    ScriptVm* vm = vm_from_mrb(mrb);
-    u32 callback_id = 0U;
-    if (script_store_cb(vm, block, &callback_id) != STATUS_OK) {
-        return raise_host_error(mrb, "failed to store event callback");
-    }
-    ExecStatus status = vm->port.host.subscribe_event(vm->port.context, event_name, callback_id);
-    if (status != STATUS_OK) {
-        script_vm_release_callback(vm, callback_id);
-        return raise_host_error(mrb, "failed to subscribe to event");
-    }
-    return mrb_nil_value();
 }
 
 /**
@@ -919,8 +835,6 @@ static void define_mod_fns(mrb_state* mrb, struct RClass* mod) {
     mrb_define_module_function(mrb, mod, "buffer_insert", rb_buffer_insert, MRB_ARGS_REQ(2));
     mrb_define_module_function(mrb, mod, "buffer_delete", rb_buffer_delete, MRB_ARGS_REQ(2));
     mrb_define_module_function(mrb, mod, "cursor_offset", rb_cursor_offset, MRB_ARGS_NONE());
-    mrb_define_module_function(mrb, mod, "command", rb_command, MRB_ARGS_REQ(1) | MRB_ARGS_BLOCK());
-    mrb_define_module_function(mrb, mod, "on", rb_on, MRB_ARGS_REQ(1) | MRB_ARGS_BLOCK());
     mrb_define_module_function(mrb, mod, "open_scratch", rb_open_scratch, MRB_ARGS_REQ(2));
 }
 
@@ -944,6 +858,7 @@ void script_init_api(ScriptVm* vm) {
     vm->event_cls = event_cls;
 
     define_mod_fns(mrb, mod);
+    script_init_host_api(vm);
 
     mrb_define_method(mrb, buf_cls, "path", rb_buf_path, MRB_ARGS_NONE());
     mrb_define_method(mrb, buf_cls, "text", rb_buf_text, MRB_ARGS_NONE());

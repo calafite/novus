@@ -20,6 +20,7 @@
 #include "lsp/feature.h"
 #include "picker_internal.h"
 #include "picker_preview.h"
+#include "script_bridge.h"
 #include "term/input.h"
 #include "text/grapheme.h"
 #include "text/utf8.h"
@@ -124,12 +125,27 @@ void picker_destroy(PickerState* picker) {
 }
 
 /**
+ * clear and cancel any pending script picker callback without re-entering close.
+ *
+ * @param workspace active workspace owning the picker, must not be null.
+ */
+static void cancel_script_cb(Workspace* workspace) {
+    u32 cb = workspace->picker.script_cb;
+    if (cb == 0U) {
+        return;
+    }
+    workspace->picker.script_cb = 0U;
+    script_bridge_pick_cancel(workspace, cb);
+}
+
+/**
  * clear picker contents and return the workspace to normal mode.
  *
  * @param workspace active workspace owning the picker, must not be null.
  */
 void picker_close(Workspace* workspace) {
     assert(workspace != nullptr);
+    cancel_script_cb(workspace);
     grep_cancel(workspace);
     picker_preview_destroy(workspace->picker.preview);
     workspace->picker.preview = nullptr;
@@ -222,6 +238,22 @@ ByteSlice picker_item_path(const PickerState* picker, const PickerItem* item) {
 }
 
 /**
+ * return a byte slice viewing the optional value text of item inside picker's string buffer.
+ *
+ * @param picker picker state owning the string buffer, must not be null.
+ * @param item item record belonging to picker, must not be null.
+ * @return byte slice referencing item's value bytes, or empty when absent.
+ */
+ByteSlice picker_item_value(const PickerState* picker, const PickerItem* item) {
+    assert(picker != nullptr);
+    assert(item != nullptr);
+    if (item->value_len == 0U) {
+        return slice_empty();
+    }
+    return slice_from_parts(byte_buffer_data(picker->strings) + item->value_off, item->value_len);
+}
+
+/**
  * compute how many list rows fit inside the picker box for the terminal size.
  *
  * @param term_rows terminal height in rows.
@@ -258,23 +290,35 @@ u32 picker_visible_rows(u16 term_rows, u16 term_cols) {
     if (spec->label.len > UINT32_MAX || spec->path.len > UINT32_MAX) {
         return STATUS_ERR_OVERFLOW;
     }
+    if (spec->value.len > UINT32_MAX) {
+        return STATUS_ERR_OVERFLOW;
+    }
     u64 strings_len = byte_buffer_length(strings);
     if (strings_len > static_cast(u64, UINT32_MAX) - spec->label.len) {
         return STATUS_ERR_OVERFLOW;
     }
-    if (strings_len + spec->label.len > static_cast(u64, UINT32_MAX) - spec->path.len) {
+    u64 after_label = strings_len + spec->label.len;
+    if (after_label > static_cast(u64, UINT32_MAX) - spec->path.len) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    u64 after_path = after_label + spec->path.len;
+    if (after_path > static_cast(u64, UINT32_MAX) - spec->value.len) {
         return STATUS_ERR_OVERFLOW;
     }
     PickerItem item = {
         .label_off = narrow_u32(strings_len),
         .label_len = narrow_u32(spec->label.len),
-        .path_off = narrow_u32(strings_len + spec->label.len),
+        .path_off = narrow_u32(after_label),
         .path_len = narrow_u32(spec->path.len),
+        .value_off = narrow_u32(after_path),
+        .value_len = narrow_u32(spec->value.len),
         .buffer_id = spec->buffer_id,
         .pos = spec->position,
+        .line = spec->line,
     };
     TRY(byte_buffer_append(strings, spec->label));
     TRY(byte_buffer_append(strings, spec->path));
+    TRY(byte_buffer_append(strings, spec->value));
     return picker_append_raw(items, &item, static_cast(u64, sizeof(item)));
 }
 
@@ -298,6 +342,7 @@ u32 picker_visible_rows(u16 term_rows, u16 term_cols) {
     assert(workspace != nullptr);
     assert(strings != nullptr);
     assert(items != nullptr);
+    cancel_script_cb(workspace);
     picker_reset_contents(&workspace->picker);
     byte_buffer_destroy(workspace->picker.strings);
     byte_buffer_destroy(workspace->picker.items);
@@ -312,6 +357,27 @@ u32 picker_visible_rows(u16 term_rows, u16 term_cols) {
         picker_close(workspace);
     }
     return status;
+}
+
+/**
+ * open a script-backed picker transferring ownership of strings and items to workspace.
+ *
+ * @param workspace active workspace to switch into picker mode, must not be null.
+ * @param strings byte buffer holding label, path, and value bytes, cleared to null on transfer.
+ * @param items byte buffer holding PickerItem records, cleared to null on transfer.
+ * @param callback_id nonzero script VM callback identifier owned by the picker on success.
+ * @return success on completion, or an allocation error during initial filtering.
+ */
+[[nodiscard]] ExecStatus picker_open_script(
+    Workspace* workspace,
+    ByteBuffer** strings,
+    ByteBuffer** items,
+    u32 callback_id
+) {
+    assert(workspace != nullptr);
+    TRY(picker_open_list(workspace, PICKER_SCRIPT, strings, items));
+    workspace->picker.script_cb = callback_id;
+    return STATUS_OK;
 }
 
 /**
@@ -658,6 +724,36 @@ static ExecStatus accept_file(
 }
 
 /**
+ * accept a script picker item by closing the picker first, then invoking the callback.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param frame per-frame arena used to copy the selected value across picker teardown.
+ * @param item selected script picker item, must not be null.
+ * @return status returned by the script accept callback, or an arena copy error.
+ */
+static ExecStatus accept_script(Workspace* workspace, Arena* frame, const PickerItem* item) {
+    PickerState* picker = &workspace->picker;
+    u32 callback_id = picker->script_cb;
+    picker->script_cb = 0U;
+    ByteSlice value = picker_item_value(picker, item);
+    if (value.len == 0U) {
+        value = picker_item_label(picker, item);
+    }
+    ArenaMark mark = arena_mark(frame);
+    ByteSlice value_copy = slice_empty();
+    ExecStatus copy_status = arena_copy_slice(frame, value, &value_copy);
+    picker_close(workspace);
+    if (copy_status != STATUS_OK) {
+        script_bridge_pick_cancel(workspace, callback_id);
+        arena_rewind(frame, mark);
+        return copy_status;
+    }
+    ExecStatus status = script_bridge_pick_accept(workspace, callback_id, value_copy);
+    arena_rewind(frame, mark);
+    return status;
+}
+
+/**
  * dispatch the currently selected picker item according to the active picker kind.
  *
  * @param workspace active workspace owning the picker, must not be null.
@@ -711,6 +807,8 @@ static ExecStatus accept_selection(
         return accept_grep(workspace, frame, item, open_split, kind);
     case PICKER_FILES:
         return accept_file(workspace, frame, item, open_split, kind);
+    case PICKER_SCRIPT:
+        return accept_script(workspace, frame, item);
     }
     return STATUS_OK;
 }

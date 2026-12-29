@@ -13,10 +13,15 @@
 #include "editor.h"
 #include "ex.h"
 #include "fault_allocator.h"
+#include "picker.h"
+#include "picker_preview.h"
+#include "render.h"
 #include "script/script.h"
 #include "script/script_port.h"
+#include "term/grid.h"
 #include "term/input.h"
 #include "test_harness.h"
+#include "ui/theme.h"
 #include "workspace_internal.h"
 
 #include <string.h>
@@ -68,6 +73,66 @@ static void send_key_char(Workspace* workspace, Arena* frame, u32 codepoint) {
         },
     };
     TEST_ASSERT(editor_handle_event(workspace, &ev, 0U, frame) == STATUS_OK);
+}
+
+/**
+ * send a non-printable control key such as enter or escape.
+ *
+ * @param workspace active workspace handle.
+ * @param frame scratch arena for event dispatch.
+ * @param code special key code to dispatch.
+ */
+static void send_key_code(Workspace* workspace, Arena* frame, KeyCode code) {
+    InputEvent ev = {
+        .kind = INPUT_EVENT_KEY,
+        .as.key = {
+            .code = code,
+            .mods = 0U,
+            .codepoint = 0U,
+        },
+    };
+    TEST_ASSERT(editor_handle_event(workspace, &ev, 0U, frame) == STATUS_OK);
+}
+
+/**
+ * check whether a row range in grid contains needle as contiguous single-cell ASCII text.
+ *
+ * @param grid rendered terminal cell grid.
+ * @param row row index to inspect.
+ * @param from_col inclusive starting column.
+ * @param to_col exclusive ending column.
+ * @param needle null-terminated ASCII substring to find.
+ * @return true when needle appears inside the requested span.
+ */
+static bool row_span_has(
+    const CellGrid* grid,
+    u16 row,
+    u16 from_col,
+    u16 to_col,
+    const char* needle
+) {
+    u64 nlen = strlen(needle);
+    if (nlen == 0U || to_col <= from_col) {
+        return false;
+    }
+    if (static_cast(u64, to_col - from_col) < nlen) {
+        return false;
+    }
+    for (u16 col = from_col; col + nlen <= to_col; col += 1U) {
+        bool matched = true;
+        for (u64 idx = 0U; idx < nlen; idx += 1U) {
+            const Cell* cell = cell_grid_at(grid, row, static_cast(u16, col + idx));
+            ByteSlice slice = cell_grid_cell_bytes(grid, cell);
+            if (!slice_eq(slice, slice_from_parts(reinterpret_cast(const u8*, &needle[idx]), 1U))) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -696,6 +761,258 @@ static ExecStatus stub_scratch(void* context, ByteSlice title, ByteSlice text, u
 }
 
 /**
+ * no-op keymap bind callback for the leak-check unit test.
+ */
+static ExecStatus stub_map_key(void* context, const ScriptKeySpec* spec, u32* out_map_id) {
+    static_cast(void, context);
+    static_cast(void, spec);
+    if (out_map_id != nullptr) {
+        *out_map_id = 1U;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * no-op keymap unbind callback for the leak-check unit test.
+ */
+static void stub_unmap_key(void* context, u32 map_id) {
+    static_cast(void, context);
+    static_cast(void, map_id);
+}
+
+/**
+ * no-op picker callback for the leak-check unit test.
+ */
+static ExecStatus stub_open_picker(
+    void* context,
+    const ScriptPickItem* items,
+    u32 count,
+    u32 callback_id
+) {
+    static_cast(void, context);
+    static_cast(void, items);
+    static_cast(void, count);
+    static_cast(void, callback_id);
+    return STATUS_OK;
+}
+
+/**
+ * verify Novus.map dispatches Ruby blocks and Novus.unmap restores prior key behavior.
+ */
+static void test_keymap_map_unmap(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(
+            fault_allocator_iface(&fault), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace
+        )
+        == STATUS_OK
+    );
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT("eval $mid = Novus.map(:space, 'z') { Novus.message('mapped!') }")
+        )
+        == STATUS_OK
+    );
+    send_key_char(workspace, frame, ' ');
+    send_key_char(workspace, frame, 'z');
+    TEST_ASSERT(message_is(workspace, "mapped!"));
+
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.unmap($mid)")) == STATUS_OK);
+    KeyChord z_chord = { .code = KEY_CODEPOINT, .mods = 0U, .codepoint = 'z' };
+    TEST_ASSERT(keymap_lookup(&workspace->keymap, KEYMAP_SPACE, z_chord) == ACT_NONE);
+
+    KeyChord f_chord = { .code = KEY_CODEPOINT, .mods = 0U, .codepoint = 'f' };
+    Action prior = keymap_lookup(&workspace->keymap, KEYMAP_SPACE, f_chord);
+    TEST_ASSERT(prior == ACT_PICKER_FILES);
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT("eval $mid2 = Novus.map(:space, 'f', 'eval Novus.message(\"over\")')")
+        )
+        == STATUS_OK
+    );
+    send_key_char(workspace, frame, ' ');
+    send_key_char(workspace, frame, 'f');
+    TEST_ASSERT(message_is(workspace, "over"));
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.unmap($mid2)")) == STATUS_OK);
+    TEST_ASSERT(keymap_lookup(&workspace->keymap, KEYMAP_SPACE, f_chord) == prior);
+
+    ws_destroy(workspace);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * verify Novus.pick filters, selects, closes before callback, and supports nested pickers.
+ */
+static void test_pick_filter_and_select(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(allocator_heap(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.pick(['a'])")) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(workspace->msg_log->message_is_error);
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT("eval Novus.pick(['alpha', 'beta']) { |v| Novus.message('picked:' + v) }")
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(workspace->modal.mode == MODE_PICKER);
+    TEST_ASSERT(workspace->picker.kind == PICKER_SCRIPT);
+    send_key_char(workspace, frame, 'b');
+    send_key_char(workspace, frame, 'e');
+    send_key_code(workspace, frame, KEY_ENTER);
+    TEST_ASSERT(workspace->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(message_is(workspace, "picked:beta"));
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT(
+                "eval Novus.pick([{ label: 'item', value: 'v1' }]) { |v| "
+                "Novus.pick([{ 'label' => 'nested', 'value' => v + ':2' }]) { |w| "
+                "Novus.message(w) } }"
+            )
+        )
+        == STATUS_OK
+    );
+    send_key_code(workspace, frame, KEY_ENTER);
+    TEST_ASSERT(workspace->modal.mode == MODE_PICKER);
+    TEST_ASSERT(workspace->picker.kind == PICKER_SCRIPT);
+    send_key_code(workspace, frame, KEY_ENTER);
+    TEST_ASSERT(workspace->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(message_is(workspace, "v1:2"));
+
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/**
+ * verify cancelling Novus.pick with Escape leaks zero allocations or GC roots.
+ */
+static void test_pick_cancel_clean(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(
+            fault_allocator_iface(&fault), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace
+        )
+        == STATUS_OK
+    );
+
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame, SLICE_LIT("eval Novus.pick(['one', 'two']) { |v| Novus.message(v) }")
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(workspace->modal.mode == MODE_PICKER);
+    send_key_code(workspace, frame, KEY_ESC);
+    TEST_ASSERT(workspace->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(workspace->picker.script_cb == 0U);
+
+    ws_destroy(workspace);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * verify Novus.pick items with path and line render a highlighted preview pane on wide grids.
+ */
+static void test_pick_preview_pane(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Allocator alloc = fault_allocator_iface(&fault);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(alloc, frame, (WsOpenSpec){ .rows = 24U, .cols = 100U }, &workspace) == STATUS_OK
+    );
+
+    ByteBuffer* temp_dir = nullptr;
+    ByteBuffer* file_path = nullptr;
+    make_temp_file(frame, "pick_prev.c", &temp_dir, &file_path);
+    i32 fd = -1;
+    TEST_ASSERT(fs_open_inplace(frame, byte_buffer_slice(file_path), 0644U, &fd) == STATUS_OK);
+    TEST_ASSERT(
+        fs_write_all(fd, SLICE_LIT("int first = 1;\nint target = 42;\nreturn target;\n"))
+        == STATUS_OK
+    );
+    fs_close(fd);
+
+    ByteBuffer* cmd = nullptr;
+    TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &cmd) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(cmd, SLICE_LIT("eval Novus.pick([{ label: 'hit', value: 'v1', path: '"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(byte_buffer_append(cmd, byte_buffer_slice(file_path)) == STATUS_OK);
+    TEST_ASSERT(
+        byte_buffer_append(cmd, SLICE_LIT("', line: 2 }]) { |v| Novus.message(v) }")) == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, byte_buffer_slice(cmd)) == STATUS_OK);
+    TEST_ASSERT(picker_preview_has_target(workspace));
+
+    CellGrid* grid = nullptr;
+    TEST_ASSERT(cell_grid_create(alloc, 24U, 100U, &grid) == STATUS_OK);
+    RenderCursor cursor = { 0 };
+    TEST_ASSERT(render_workspace(workspace, grid, frame, &cursor) == STATUS_OK);
+
+    bool saw_header = false;
+    bool saw_code = false;
+    bool saw_highlight = false;
+    CellColor cur_bg = theme_role_color(workspace->theme, THEME_ROLE_CURSORLINE_BG);
+    if (color_is_default(cur_bg)) {
+        cur_bg = theme_role_color(workspace->theme, THEME_ROLE_PICKER_SEL_BG);
+    }
+    for (u16 row = 5U; row < 20U; row += 1U) {
+        if (row_span_has(grid, row, 50U, 90U, "pick_prev.c:2")) {
+            saw_header = true;
+        }
+        if (row_span_has(grid, row, 50U, 90U, "int target = 42;")) {
+            saw_code = true;
+            const Cell* cell = cell_grid_at(grid, row, 55U);
+            if (color_eq(cell->bg, cur_bg)) {
+                saw_highlight = true;
+            }
+        }
+    }
+    TEST_ASSERT(saw_header);
+    TEST_ASSERT(saw_code);
+    TEST_ASSERT(saw_highlight);
+
+    send_key_code(workspace, frame, KEY_ESC);
+    cell_grid_destroy(grid);
+    byte_buffer_destroy(cmd);
+    static_cast(void, fs_unlink(frame, byte_buffer_slice(file_path)));
+    static_cast(void, fs_remove_dir(frame, byte_buffer_slice(temp_dir)));
+    byte_buffer_destroy(file_path);
+    byte_buffer_destroy(temp_dir);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * verify FaultAllocator observes zero live allocations after create, eval, and destroy.
  */
 static void test_fault_allocator_clean(void) {
@@ -727,11 +1044,14 @@ static void test_fault_allocator_clean(void) {
             .run_ex = stub_exec,
             .register_command = stub_reg_cmd,
             .subscribe_event = stub_sub_evt,
+            .map_key = stub_map_key,
+            .unmap_key = stub_unmap_key,
         },
         .ui = {
             .post_message = stub_msg,
             .post_error = stub_msg,
             .open_scratch = stub_scratch,
+            .open_picker = stub_open_picker,
         },
     };
     ScriptVm* vm = nullptr;
@@ -780,6 +1100,10 @@ int main(void) {
         { "view_selections", test_view_selections },
         { "custom_command", test_custom_command },
         { "event_buf_saved", test_event_buf_saved },
+        { "keymap_map_unmap", test_keymap_map_unmap },
+        { "pick_filter_and_select", test_pick_filter_and_select },
+        { "pick_cancel_clean", test_pick_cancel_clean },
+        { "pick_preview_pane", test_pick_preview_pane },
         { "exception_recovery", test_exception_recovery },
         { "fault_allocator_clean", test_fault_allocator_clean },
     };

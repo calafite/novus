@@ -538,6 +538,8 @@ typedef struct {
         return slice_from_cstr(" Grammars (");
     case PICKER_GREP:
         return slice_from_cstr(" Grep (");
+    case PICKER_SCRIPT:
+        return slice_from_cstr(" Picker (");
     }
     return slice_empty();
 }

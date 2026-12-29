@@ -445,6 +445,7 @@ if mruby_dep.found()
     script_sources += [
         'src/script/src/mruby_vm.c',
         'src/script/src/mruby_api.c',
+        'src/script/src/mruby_host.c',
     ]
 else
     script_sources += ['src/script/src/stub.c']
@@ -490,6 +491,7 @@ novus_editor = static_library(
         'src/editor/src/lsp_bridge.c',
         'src/editor/src/lsp_cmd.c',
         'src/editor/src/script_bridge.c',
+        'src/editor/src/script_hooks.c',
         'src/editor/src/githunk.c',
         'src/editor/src/gitsigns.c',
         'src/editor/src/jump.c',

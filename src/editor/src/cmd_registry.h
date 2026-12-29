@@ -126,6 +126,18 @@ void cmd_reg_destroy(CommandRegistry* registry);
 [[nodiscard]] ExecStatus cmd_reg_replace(CommandRegistry* registry, const CmdSpec* spec);
 
 /**
+ * remove a dynamic command matching primary name and release its owned string storage.
+ *
+ * returns STATUS_ERR_CONFLICT when matching a built-in command and STATUS_ERR_NOT_FOUND
+ * when absent or matched only by alias.
+ *
+ * @param registry non-null command registry handle.
+ * @param name non-empty primary command name to remove.
+ * @return success status STATUS_OK, or an invalid, conflict, or not-found error.
+ */
+[[nodiscard]] ExecStatus cmd_reg_remove(CommandRegistry* registry, ByteSlice name);
+
+/**
  * look up a registered command by primary name or alias.
  *
  * @param registry command registry handle, or null.

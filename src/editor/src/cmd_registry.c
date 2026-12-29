@@ -366,6 +366,44 @@ void cmd_reg_destroy(CommandRegistry* registry) {
 }
 
 /**
+ * remove a dynamic command matching primary name and release its owned string storage.
+ *
+ * returns STATUS_ERR_CONFLICT when matching a built-in command and STATUS_ERR_NOT_FOUND
+ * when absent or matched only by alias.
+ *
+ * @param registry non-null command registry handle.
+ * @param name non-empty primary command name to remove.
+ * @return success status STATUS_OK, or an invalid, conflict, or not-found error.
+ */
+[[nodiscard]] ExecStatus cmd_reg_remove(CommandRegistry* registry, ByteSlice name) {
+    if (registry == nullptr || name.len == 0U) {
+        return STATUS_ERR_INVALID;
+    }
+    if (name.ptr == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    u32 slot = find_slot(registry, name);
+    if (slot == UINT32_MAX) {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    CmdEntry* entry = &registry->entries[slot];
+    if (!slice_eq(entry->view.name, name)) {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    if (!entry->view.is_dynamic) {
+        return STATUS_ERR_CONFLICT;
+    }
+    allocator_free(registry->allocator, entry->text, entry->text_len);
+    u32 tail = registry->count - slot - 1U;
+    if (tail > 0U) {
+        u64 tail_bytes = static_cast(u64, tail) * static_cast(u64, sizeof(CmdEntry));
+        core_memmove(&registry->entries[slot], &registry->entries[slot + 1U], tail_bytes);
+    }
+    registry->count -= 1U;
+    return STATUS_OK;
+}
+
+/**
  * look up a registered command by primary name or alias.
  *
  * @param registry command registry handle, or null.

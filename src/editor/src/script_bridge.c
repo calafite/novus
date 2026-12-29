@@ -4,6 +4,7 @@
  * modified: 2026-12-28
  */
 #include "script_bridge.h"
+#include "script_internal.h"
 
 #include "buffer/buffer.h"
 #include "cmd_registry.h"
@@ -26,27 +27,6 @@
 #include <assert.h>
 
 static constexpr u64 EX_SCRATCH_BLOCK = 1ULL << 14;
-
-typedef struct ScriptCmdNode {
-    struct ScriptCmdNode* next;
-    ByteBuffer* name;
-    u32 callback_id;
-} ScriptCmdNode;
-
-typedef struct ScriptEvtNode {
-    struct ScriptEvtNode* next;
-    Workspace* workspace;
-    WsEventKind kind;
-    u32 sub_id;
-    u32 callback_id;
-} ScriptEvtNode;
-
-typedef struct ScriptBridge {
-    Allocator allocator;
-    ScriptVm* vm;
-    ScriptCmdNode* cmds;
-    ScriptEvtNode* events;
-} ScriptBridge;
 
 typedef struct {
     const char* name;
@@ -790,11 +770,14 @@ static ScriptPort build_script_port(Workspace* workspace) {
             .run_ex = bridge_run_ex,
             .register_command = bridge_reg_cmd,
             .subscribe_event = bridge_sub_event,
+            .map_key = script_bridge_map_key,
+            .unmap_key = script_bridge_unmap_key,
         },
         .ui = {
             .post_message = bridge_post_msg,
             .post_error = bridge_post_err,
             .open_scratch = bridge_open_scratch,
+            .open_picker = script_bridge_open_picker,
         },
     };
 }
@@ -812,6 +795,7 @@ static ExecStatus ensure_bridge(Workspace* workspace) {
     ScriptBridge* bridge = nullptr;
     TRY(allocator_new(workspace->allocator, ScriptBridge, &bridge));
     bridge->allocator = workspace->allocator;
+    bridge->next_map_id = 1U;
     workspace->script = bridge;
     ExecStatus status =
         script_vm_create(workspace->allocator, build_script_port(workspace), &bridge->vm);
@@ -897,6 +881,7 @@ void script_bridge_destroy(Workspace* workspace) {
     }
     ScriptBridge* bridge = workspace->script;
     workspace->script = nullptr;
+    workspace->picker.script_cb = 0U;
 
     ScriptEvtNode* event_node = bridge->events;
     while (event_node != nullptr) {
@@ -916,6 +901,7 @@ void script_bridge_destroy(Workspace* workspace) {
         cmd_node = next;
     }
 
+    script_maps_destroy(bridge);
     script_vm_destroy(bridge->vm);
     bridge->vm = nullptr;
     allocator_delete(bridge->allocator, ScriptBridge, bridge);
