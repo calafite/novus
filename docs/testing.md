@@ -10,13 +10,13 @@ How Novus is tested and how to run the tests. For the rules a new test must foll
 | OOM sweep suite | Allocation-failure and leak checks via `FaultAllocator` (`tests/unit/fault_allocator.h`) | `tests/unit/test_oom.c` |
 | Headless app loop | Full event loop driven through `AppHostPort` (`src/editor/src/app_port.h`) without a real TTY | `tests/unit/test_app_loop.c` |
 | Liskov contract suites | Shared substitutability checks for `Allocator`, `TextSource`, and `HighlightProvider` | `tests/unit/contract_test_util.h` |
-| Randomized fuzzers | Seeded property tests that compare an implementation with a simple reference (for example the piece table with a flat byte array) | `tests/fuzz/fuzz_*.c` |
+| Randomized fuzzers | Seeded property tests that compare an implementation with a simpler reference (for example the piece table with a flat byte array), or check invariants and undo round trips | `tests/fuzz/fuzz_*.c` |
 | Scripted-server tests | The LSP client against a fake language server | `tests/unit/test_lsp*.c` with `tests/fixtures/fake_lsp.c` |
 | Architecture gates | Coding conventions, acyclic module DAG, and 71 public-header encapsulation probes (`gates` suite) | `tools/check_conventions.py`, `tools/check_encapsulation.py` |
 | Fixtures | Helpers built only for tests, such as the `abi_fixture` and JSON grammar shared modules | `tests/fixtures/` |
 | Build matrix (CI) | Sanitizers, two compilers, release mode, every optional feature switched off, gates, and `clang-tidy` | `.github/workflows/ci.yml` |
 
-The fuzzers compare against a flat reference because it is simple enough to be obviously correct, so any difference points to a bug in the optimized structure. The invariants they protect are described in [DESIGN.md](../DESIGN.md).
+Where a fuzzer has a reference, it is a simpler way to get the same answer, so a difference usually points to a bug in the optimized code. `fuzz_buffer` and `fuzz_selection` use flat arrays, `fuzz_regex` a small separate matcher, `fuzz_syntax` a full lex, and `fuzz_grammar` a fresh parse. `fuzz_motion`, `fuzz_editor` and `fuzz_workspace` mainly check invariants and that undo restores the original text. The design behind these structures is described in [DESIGN.md](../DESIGN.md).
 
 ## The unit harness
 
