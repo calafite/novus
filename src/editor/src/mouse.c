@@ -175,7 +175,7 @@ void mouse_state_destroy(MouseState* mouse) {
  * @param target view identifier receiving focus.
  * @return success if no transition was needed or escape completed, else an error.
  */
-[[nodiscard]] static ExecStatus leave_insert_for_other_view(Workspace* workspace, ViewId target) {
+[[nodiscard]] static ExecStatus leave_other_insert(Workspace* workspace, ViewId target) {
     assert(workspace != nullptr);
 
     if (workspace->modal.mode != MODE_INSERT) {
@@ -200,7 +200,7 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(workspace != nullptr);
 
     workspace->tree.focused = false;
-    TRY(leave_insert_for_other_view(workspace, target));
+    TRY(leave_other_insert(workspace, target));
     comp_close_popups(workspace);
     if (!view_id_eq(target, session_focus(workspace->session))) {
         ws_focus_view(workspace, target);
@@ -1005,7 +1005,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
 
     workspace->mouse.armed_close = 0;
     workspace->tree.focused = false;
-    TRY(leave_insert_for_other_view(workspace, session_focus(workspace->session)));
+    TRY(leave_other_insert(workspace, session_focus(workspace->session)));
     if (workspace->modal.mode == MODE_INSERT) {
         EditCtx context = editor_focus(workspace);
         TRY(ins_escape(&context));
@@ -1212,7 +1212,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
         .show_chrome = tree_height >= TREE_MIN_ROWS,
     };
     if (tree_view_row_at(&tree_model, column, row, &tree_index)) {
-        TRY(leave_insert_for_other_view(workspace, session_focus(workspace->session)));
+        TRY(leave_other_insert(workspace, session_focus(workspace->session)));
         return tree_click(workspace, frame, tree_index);
     }
 

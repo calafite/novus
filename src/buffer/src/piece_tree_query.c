@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "piece_tree_internal.h"
 
@@ -79,7 +79,7 @@ static void cursor_push_leftmost(PieceCursor* cursor, NodeId start) {
         assert(cursor->depth < AVL_MAX_DEPTH);
         cursor->stack[cursor->depth] = node_id;
         cursor->depth += 1U;
-        node_id = piece_tree_get_node_const(cursor->tree, node_id)->left;
+        node_id = piece_tree_node_const(cursor->tree, node_id)->left;
     }
 }
 
@@ -95,7 +95,7 @@ static void cursor_push_rightmost(PieceCursor* cursor, NodeId start) {
         assert(cursor->depth < AVL_MAX_DEPTH);
         cursor->stack[cursor->depth] = node_id;
         cursor->depth += 1U;
-        node_id = piece_tree_get_node_const(cursor->tree, node_id)->right;
+        node_id = piece_tree_node_const(cursor->tree, node_id)->right;
     }
 }
 
@@ -114,7 +114,7 @@ static void cursor_seek_at_byte(PieceCursor* cursor, u64 offset) {
         assert(cursor->depth < AVL_MAX_DEPTH);
         cursor->stack[cursor->depth] = node_id;
         cursor->depth += 1U;
-        const PieceNode* node = piece_tree_get_node_const(cursor->tree, node_id);
+        const PieceNode* node = piece_tree_node_const(cursor->tree, node_id);
         u64 left_b = piece_tree_node_bytes(cursor->tree, node->left);
         u64 piece_end = left_b + static_cast(u64, node->piece_len);
         if (rem < left_b) {
@@ -139,7 +139,7 @@ static void cursor_seek_at_byte(PieceCursor* cursor, u64 offset) {
 static void cursor_advance_next(PieceCursor* cursor) {
     assert(cursor->depth > 0);
     NodeId top = cursor->stack[cursor->depth - 1U];
-    const PieceNode* node = piece_tree_get_node_const(cursor->tree, top);
+    const PieceNode* node = piece_tree_node_const(cursor->tree, top);
     cursor->piece_start += node->piece_len;
     if (!node_id_is_null(node->right)) {
         cursor_push_leftmost(cursor, node->right);
@@ -149,7 +149,7 @@ static void cursor_advance_next(PieceCursor* cursor) {
         NodeId child = cursor->stack[cursor->depth - 1U];
         NodeId parent = cursor->stack[cursor->depth - 2U];
         cursor->depth = static_cast(u8, cursor->depth - 1U);
-        if (node_id_eq(piece_tree_get_node_const(cursor->tree, parent)->left, child)) {
+        if (node_id_eq(piece_tree_node_const(cursor->tree, parent)->left, child)) {
             return;
         }
     }
@@ -164,11 +164,11 @@ static void cursor_advance_next(PieceCursor* cursor) {
 static void cursor_advance_prev(PieceCursor* cursor) {
     assert(cursor->depth > 0);
     NodeId top = cursor->stack[cursor->depth - 1U];
-    const PieceNode* node = piece_tree_get_node_const(cursor->tree, top);
+    const PieceNode* node = piece_tree_node_const(cursor->tree, top);
     if (!node_id_is_null(node->left)) {
         cursor_push_rightmost(cursor, node->left);
         const PieceNode* prev_node =
-            piece_tree_get_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
+            piece_tree_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
         assert(cursor->piece_start >= prev_node->piece_len);
         cursor->piece_start -= prev_node->piece_len;
         return;
@@ -177,8 +177,8 @@ static void cursor_advance_prev(PieceCursor* cursor) {
         NodeId child = cursor->stack[cursor->depth - 1U];
         NodeId parent = cursor->stack[cursor->depth - 2U];
         cursor->depth = static_cast(u8, cursor->depth - 1U);
-        if (node_id_eq(piece_tree_get_node_const(cursor->tree, parent)->right, child)) {
-            const PieceNode* prev_node = piece_tree_get_node_const(cursor->tree, parent);
+        if (node_id_eq(piece_tree_node_const(cursor->tree, parent)->right, child)) {
+            const PieceNode* prev_node = piece_tree_node_const(cursor->tree, parent);
             assert(cursor->piece_start >= prev_node->piece_len);
             cursor->piece_start -= prev_node->piece_len;
             return;
@@ -239,7 +239,7 @@ u64 piece_tree_line_count(const PieceTree* tree, NodeId root) {
     u64 byte_acc = 0;
     NodeId scan = root;
     while (!node_id_is_null(scan)) {
-        const PieceNode* node = piece_tree_get_node_const(tree, scan);
+        const PieceNode* node = piece_tree_node_const(tree, scan);
         u64 left_l = piece_tree_node_lines(tree, node->left);
         u64 left_b = piece_tree_node_bytes(tree, node->left);
         if (rem_lf < left_l) {
@@ -342,7 +342,7 @@ static u64 scan_prefix_lfs(ByteSlice sub, u64* out_last_lf) {
  * @param out_line_start optional output receiving the line starting byte offset
  * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID when past EOF
  */
-[[nodiscard]] ExecStatus piece_tree_byte_to_line(
+[[nodiscard]] ExecStatus piece_tree_line_of(
     const PieceTree* tree,
     NodeId root,
     u64 byte_offset,
@@ -366,7 +366,7 @@ static u64 scan_prefix_lfs(ByteSlice sub, u64* out_last_lf) {
     u64 piece_base = 0;
     NodeId scan = root;
     while (!node_id_is_null(scan)) {
-        const PieceNode* node = piece_tree_get_node_const(tree, scan);
+        const PieceNode* node = piece_tree_node_const(tree, scan);
         u64 left_b = piece_tree_node_bytes(tree, node->left);
         u64 left_l = piece_tree_node_lines(tree, node->left);
         u64 piece_end = left_b + static_cast(u64, node->piece_len);
@@ -449,7 +449,7 @@ static u64 scan_prefix_lfs(ByteSlice sub, u64* out_last_lf) {
  * @param offset byte offset to snap
  * @return snapped byte offset at or before offset
  */
-u64 piece_tree_snap_codepoint_floor(const PieceTree* tree, NodeId root, u64 offset) {
+u64 piece_tree_snap_floor(const PieceTree* tree, NodeId root, u64 offset) {
     assert(tree != nullptr);
     return snap_codepoint_impl(tree, root, offset, false);
 }
@@ -462,7 +462,7 @@ u64 piece_tree_snap_codepoint_floor(const PieceTree* tree, NodeId root, u64 offs
  * @param offset byte offset to snap
  * @return snapped byte offset at or after offset
  */
-u64 piece_tree_snap_codepoint_ceil(const PieceTree* tree, NodeId root, u64 offset) {
+u64 piece_tree_snap_ceil(const PieceTree* tree, NodeId root, u64 offset) {
     assert(tree != nullptr);
     return snap_codepoint_impl(tree, root, offset, true);
 }
@@ -493,8 +493,7 @@ void piece_cursor_seek(PieceCursor* cursor, const PieceTree* tree, NodeId root, 
     }
     if (clamped == total) {
         cursor_push_rightmost(cursor, root);
-        const PieceNode* last_node =
-            piece_tree_get_node_const(tree, cursor->stack[cursor->depth - 1U]);
+        const PieceNode* last_node = piece_tree_node_const(tree, cursor->stack[cursor->depth - 1U]);
         cursor->piece_start = total - static_cast(u64, last_node->piece_len);
         return;
     }
@@ -517,14 +516,13 @@ bool piece_cursor_next_chunk(PieceCursor* cursor, ByteSlice* out_chunk) {
     if (cursor->depth == 0) {
         cursor_seek_at_byte(cursor, cursor->pos);
     }
-    const PieceNode* node =
-        piece_tree_get_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
+    const PieceNode* node = piece_tree_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
     if (cursor->pos >= cursor->piece_start + static_cast(u64, node->piece_len)) {
         cursor_advance_next(cursor);
         if (cursor->depth == 0) {
             return false;
         }
-        node = piece_tree_get_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
+        node = piece_tree_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
     }
     u32 rel = narrow_u32(cursor->pos - cursor->piece_start);
     *out_chunk = slice_sub(
@@ -556,7 +554,7 @@ bool piece_cursor_prev_chunk(PieceCursor* cursor, ByteSlice* out_chunk) {
         if (cursor->pos == cursor->total_bytes) {
             cursor_push_rightmost(cursor, cursor->root);
             const PieceNode* last_node =
-                piece_tree_get_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
+                piece_tree_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
             cursor->piece_start = cursor->total_bytes - static_cast(u64, last_node->piece_len);
         } else {
             cursor_seek_at_byte(cursor, cursor->pos - 1ULL);
@@ -567,8 +565,7 @@ bool piece_cursor_prev_chunk(PieceCursor* cursor, ByteSlice* out_chunk) {
             return false;
         }
     }
-    const PieceNode* node =
-        piece_tree_get_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
+    const PieceNode* node = piece_tree_node_const(cursor->tree, cursor->stack[cursor->depth - 1U]);
     assert(cursor->pos > cursor->piece_start);
     u32 rel_end = narrow_u32(cursor->pos - cursor->piece_start);
     *out_chunk = slice_sub(piece_tree_node_slice(cursor->tree, node), 0, static_cast(u64, rel_end));

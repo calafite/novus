@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "popup_internal.h"
 
@@ -721,11 +721,7 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
  * @param row_index zero-based interior row index.
  * @return status ok on success, or a grid write error.
  */
-[[nodiscard]] static ExecStatus draw_which_key_row_items(
-    const WhichKeyDrawCtx* draw,
-    u16 row,
-    u32 row_index
-) {
+[[nodiscard]] static ExecStatus draw_key_row(const WhichKeyDrawCtx* draw, u16 row, u32 row_index) {
     const Pen* pen = draw->pen;
     const WhichKeyLayout* layout = draw->layout;
     const WhichKeyContent* content = draw->content;
@@ -803,7 +799,7 @@ static u32 put_text_ellipsis(const Pen* pen, const TextRunSpec* spec, ExecStatus
             };
             static_cast(void, put_text_ellipsis(pen, &hint_run, &status));
         } else if (status == STATUS_OK) {
-            status = draw_which_key_row_items(draw, row, row_index);
+            status = draw_key_row(draw, row, row_index);
         }
         if (status == STATUS_OK) {
             CellPutSpec right_bar = {

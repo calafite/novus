@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -42,13 +42,13 @@ static_assert(sizeof(SyntaxCheckpoint) == 16);
  * @param cache non-null syntax cache handle
  * @return count of checkpoint records
  */
-[[nodiscard]] u64 syntax_cache_checkpoint_count(const SyntaxCache* cache);
+[[nodiscard]] u64 syntax_cache_checkpoints(const SyntaxCache* cache);
 
 /**
  * return the checkpoint stored at index.
  *
  * @param cache non-null syntax cache handle
- * @param index zero-based index less than syntax_cache_checkpoint_count(cache)
+ * @param index zero-based index less than syntax_cache_checkpoints(cache)
  * @return copy of the checkpoint record
  */
 [[nodiscard]] SyntaxCheckpoint syntax_cache_checkpoint_at(const SyntaxCache* cache, u64 index);

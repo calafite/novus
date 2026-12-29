@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "lsp/ui.h"
 
@@ -159,7 +159,7 @@ static ExecStatus ensure_ui_buf(Allocator allocator, ByteBuffer** slot) {
 /**
  * set the vertical scroll offset of the hover popup.
  */
-void lsp_ui_set_hover_scroll(LspUi* ui, u32 scroll) {
+void lsp_ui_hover_scroll(LspUi* ui, u32 scroll) {
     assert(ui != nullptr);
     ui->hover.scroll = scroll;
 }

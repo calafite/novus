@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -743,7 +743,7 @@ static uint64_t line_start_of(const SynFx* fx, uint64_t line) {
 }
 
 static uint64_t checkpoints_with_record(const SynFx* fx, const uint8_t* rec, uint64_t len) {
-    uint64_t count = syntax_cache_checkpoint_count(fx->cache);
+    uint64_t count = syntax_cache_checkpoints(fx->cache);
     uint64_t hits = 0;
     for (uint64_t i = 0; i < count; i += 1U) {
         SyntaxCheckpoint cp = syntax_cache_checkpoint_at(fx->cache, i);

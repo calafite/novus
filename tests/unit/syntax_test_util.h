@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-16
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -234,7 +234,7 @@ static inline const RefLine* ref_find_line(const RefLex* ref, u64 start) {
 }
 
 static inline void syn_check_exact_checkpoints(const SynFx* fx, const RefLex* ref) {
-    u64 count = syntax_cache_checkpoint_count(fx->cache);
+    u64 count = syntax_cache_checkpoints(fx->cache);
     u64 dirty = syntax_cache_dirty(fx->cache);
     const StateTable* states = syntax_cache_state_table(fx->cache);
     for (u64 i = 0; i < count; i += 1U) {

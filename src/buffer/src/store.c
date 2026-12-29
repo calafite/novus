@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "store_internal.h"
 
@@ -64,7 +64,7 @@ void orig_store_init_empty(OrigStore* store, Allocator allocator) {
  * @param store original store to promote
  * @return execution status indicating success or copy failure
  */
-[[nodiscard]] ExecStatus orig_store_promote_to_heap(OrigStore* store) {
+[[nodiscard]] ExecStatus orig_store_promote(OrigStore* store) {
     assert(store != nullptr);
     if (store->backing == nullptr) {
         return STATUS_OK;

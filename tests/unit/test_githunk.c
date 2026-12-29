@@ -280,7 +280,7 @@ static void test_parse_hunk_details(void) {
     ByteBuffer* patch_buf = nullptr;
     TEST_ASSERT(byte_buffer_create(allocator_heap(), 0U, &patch_buf) == STATUS_OK);
     ExecStatus st =
-        git_hunk_build_apply_patch(allocator_heap(), SLICE_LIT("src/a.c"), list, 1U, patch_buf);
+        git_hunk_apply_patch(allocator_heap(), SLICE_LIT("src/a.c"), list, 1U, patch_buf);
     TEST_ASSERT(st == STATUS_OK);
     ByteSlice expected = SLICE_LIT(
         "diff --git a/src/a.c b/src/a.c\n"
@@ -301,7 +301,7 @@ static void test_parse_hunk_details(void) {
         slice_from_parts(reinterpret_cast(const u8*, "a\0b.c"), 5U),
     };
     for (u32 idx = 0U; idx < 4U; idx += 1U) {
-        st = git_hunk_build_apply_patch(allocator_heap(), bad_paths[idx], list, 0U, patch_buf);
+        st = git_hunk_apply_patch(allocator_heap(), bad_paths[idx], list, 0U, patch_buf);
         TEST_ASSERT(st == STATUS_ERR_INVALID);
     }
     byte_buffer_destroy(patch_buf);

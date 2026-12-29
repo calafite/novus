@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -107,7 +107,7 @@ PieceNode* piece_tree_get_node(PieceTree* tree, NodeId id);
  * @param id live node identifier
  * @return const pointer to the piece node
  */
-const PieceNode* piece_tree_get_node_const(const PieceTree* tree, NodeId id);
+const PieceNode* piece_tree_node_const(const PieceTree* tree, NodeId id);
 
 /**
  * return the byte count of a subtree, or zero for NODE_NULL.
@@ -318,7 +318,7 @@ u64 piece_tree_line_count(const PieceTree* tree, NodeId root);
  * @param out_line_start optional output receiving the line starting byte offset
  * @return execution status; STATUS_OK on success or STATUS_ERR_INVALID when past EOF
  */
-[[nodiscard]] ExecStatus piece_tree_byte_to_line(
+[[nodiscard]] ExecStatus piece_tree_line_of(
     const PieceTree* tree,
     NodeId root,
     u64 byte_offset,
@@ -352,7 +352,7 @@ u64 piece_tree_line_count(const PieceTree* tree, NodeId root);
  * @param offset byte offset to snap
  * @return snapped byte offset at or before offset
  */
-u64 piece_tree_snap_codepoint_floor(const PieceTree* tree, NodeId root, u64 offset);
+u64 piece_tree_snap_floor(const PieceTree* tree, NodeId root, u64 offset);
 
 /**
  * snap a byte offset upward to a UTF-8 codepoint boundary.
@@ -362,7 +362,7 @@ u64 piece_tree_snap_codepoint_floor(const PieceTree* tree, NodeId root, u64 offs
  * @param offset byte offset to snap
  * @return snapped byte offset at or after offset
  */
-u64 piece_tree_snap_codepoint_ceil(const PieceTree* tree, NodeId root, u64 offset);
+u64 piece_tree_snap_ceil(const PieceTree* tree, NodeId root, u64 offset);
 
 /**
  * insert UTF-8 text at a snapped byte offset using copy-on-write for the given generation.

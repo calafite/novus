@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "piece_tree_internal.h"
 #include "store_internal.h"
@@ -57,11 +57,9 @@ static void test_empty_tree_and_queries(void) {
 
     uint64_t line_idx = 99;
     uint64_t line_start = 99;
-    TEST_ASSERT(piece_tree_byte_to_line(&tree, root, 0, &line_idx, &line_start) == STATUS_OK);
+    TEST_ASSERT(piece_tree_line_of(&tree, root, 0, &line_idx, &line_start) == STATUS_OK);
     TEST_ASSERT(line_idx == 0 && line_start == 0);
-    TEST_ASSERT(
-        piece_tree_byte_to_line(&tree, root, 1, &line_idx, &line_start) == STATUS_ERR_INVALID
-    );
+    TEST_ASSERT(piece_tree_line_of(&tree, root, 1, &line_idx, &line_start) == STATUS_ERR_INVALID);
     TEST_ASSERT(piece_tree_read(&tree, root, 0, 0, nullptr) == STATUS_OK);
 
     piece_tree_destroy(&tree);
@@ -296,11 +294,11 @@ static void test_lines_and_streaming_cursor(void) {
     }
     uint64_t l_idx = 0;
     uint64_t l_start = 0;
-    TEST_ASSERT(piece_tree_byte_to_line(&tree, root, 24, &l_idx, &l_start) == STATUS_OK);
+    TEST_ASSERT(piece_tree_line_of(&tree, root, 24, &l_idx, &l_start) == STATUS_OK);
     TEST_ASSERT(l_idx == 1 && l_start == 6);
-    TEST_ASSERT(piece_tree_byte_to_line(&tree, root, 25, &l_idx, &l_start) == STATUS_OK);
+    TEST_ASSERT(piece_tree_line_of(&tree, root, 25, &l_idx, &l_start) == STATUS_OK);
     TEST_ASSERT(l_idx == 2 && l_start == 25);
-    TEST_ASSERT(piece_tree_byte_to_line(&tree, root, 31, &l_idx, &l_start) == STATUS_OK);
+    TEST_ASSERT(piece_tree_line_of(&tree, root, 31, &l_idx, &l_start) == STATUS_OK);
     TEST_ASSERT(l_idx == 3 && l_start == 26);
 
     PieceCursor cur = { 0 };

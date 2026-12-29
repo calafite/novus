@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "complete.h"
 
@@ -1173,8 +1173,8 @@ static ExecStatus push_extra_edits(
             *out_fit = false;
             return STATUS_OK;
         }
-        u64 start = lsp_mirror_byte_from_pos(mirror, enc, from);
-        u64 end = lsp_mirror_byte_from_pos(mirror, enc, to);
+        u64 start = lsp_mirror_to_byte(mirror, enc, from);
+        u64 end = lsp_mirror_to_byte(mirror, enc, to);
         ByteSlice text = comp_string(comp, extra->text_off, extra->text_len);
         ExecStatus status = tedit_push(list, start, end, text, 0);
         if (status != STATUS_OK) {

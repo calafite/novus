@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -109,7 +109,7 @@ typedef struct {
     ByteSlice bytes;
 } InputBytesEvent;
 
-/*
+/**
  * discriminated union carrying decoded terminal input and reply payloads. mouse events report
  * zero-based cell column and row at most MOUSE_COORD_MAX; invalid coordinates and untracked
  * buttons are dropped before emission.

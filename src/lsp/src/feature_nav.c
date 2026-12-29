@@ -284,7 +284,7 @@ static bool pos_in_text(const LspMirror* mirror, LspPos point) {
         }
         return STATUS_OK;
     }
-    u64 offset = lsp_mirror_byte_from_pos(loader->mirror, loader->srv->enc, point);
+    u64 offset = lsp_mirror_to_byte(loader->mirror, loader->srv->enc, point);
     return loader->lsp->host.ui.jump_to(
         loader->lsp->host.context, loader->buffer_id, offset, notify, jumped
     );
@@ -341,7 +341,7 @@ static ExecStatus push_location_entry(
         status = byte_buffer_append(path_copy, local_path);
     }
     if (status == STATUS_OK) {
-        u64 offset = lsp_mirror_byte_from_pos(loader->mirror, loader->srv->enc, target->point);
+        u64 offset = lsp_mirror_to_byte(loader->mirror, loader->srv->enc, target->point);
         LspLocation entry = {
             .file_path = byte_buffer_slice(path_copy),
             .buffer_id = loader->buffer_id,
@@ -606,9 +606,9 @@ static ExecStatus try_hint_target(
         return STATUS_OK;
     }
     LspPos requested = { .line = target->line, .character = target->character };
-    u64 offset = lsp_mirror_byte_from_pos(loader->mirror, loader->srv->enc, requested);
+    u64 offset = lsp_mirror_to_byte(loader->mirror, loader->srv->enc, requested);
     LspPos actual = { 0 };
-    if (!lsp_mirror_pos_from_byte(loader->mirror, loader->srv->enc, offset, &actual)) {
+    if (!lsp_mirror_to_pos(loader->mirror, loader->srv->enc, offset, &actual)) {
         return STATUS_OK;
     }
     if (actual.line != requested.line || actual.character != requested.character) {

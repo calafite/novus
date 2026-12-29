@@ -636,7 +636,7 @@ static ExecStatus format_apply_patch(
  * @param out_patch non-null destination byte buffer overwritten on success
  * @return execution status; STATUS_OK on success, invalid, overflow, or OOM
  */
-[[nodiscard]] ExecStatus git_hunk_build_apply_patch(
+[[nodiscard]] ExecStatus git_hunk_apply_patch(
     Allocator allocator,
     ByteSlice rel_path,
     const GitHunkList* list,

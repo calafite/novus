@@ -948,7 +948,7 @@ void buffer_mark_saved(Buffer* buffer) {
     u64* out_line_start
 ) {
     assert(buffer != nullptr);
-    return piece_tree_byte_to_line(
+    return piece_tree_line_of(
         &buffer->pieces, buffer->active_root, byte_offset, out_line_index, out_line_start
     );
 }
@@ -1512,7 +1512,7 @@ static ExecStatus save_atomic(
  * @return execution status; STATUS_OK on success or error status on failure
  */
 static ExecStatus save_inplace(Buffer* buffer, Arena* scratch, const SaveTarget* target) {
-    ExecStatus status = orig_store_promote_to_heap(&buffer->orig);
+    ExecStatus status = orig_store_promote(&buffer->orig);
     if (status != STATUS_OK) {
         return status;
     }
@@ -1702,7 +1702,7 @@ static LineRangeResult buffer_source_line_range(const void* context, LineIndex l
  * @param offset byte offset to map
  * @return status, containing line index, and starting byte offset of that line
  */
-static LineLookupResult buffer_source_byte_to_line(const void* context, ByteOffset offset) {
+static LineLookupResult buffer_source_line_of(const void* context, ByteOffset offset) {
     const Buffer* buffer = reinterpret_cast(const Buffer*, context);
     assert(buffer != nullptr);
     return buffer_lookup_line(buffer, offset);
@@ -1806,9 +1806,7 @@ static ByteSlice buffer_source_chunk_before(
 static ByteOffset buffer_source_snap_floor(const void* context, ByteOffset offset) {
     const Buffer* buffer = reinterpret_cast(const Buffer*, context);
     assert(buffer != nullptr);
-    return byte_offset(
-        piece_tree_snap_codepoint_floor(&buffer->pieces, buffer->active_root, offset.raw)
-    );
+    return byte_offset(piece_tree_snap_floor(&buffer->pieces, buffer->active_root, offset.raw));
 }
 
 /**
@@ -1821,9 +1819,7 @@ static ByteOffset buffer_source_snap_floor(const void* context, ByteOffset offse
 static ByteOffset buffer_source_snap_ceil(const void* context, ByteOffset offset) {
     const Buffer* buffer = reinterpret_cast(const Buffer*, context);
     assert(buffer != nullptr);
-    return byte_offset(
-        piece_tree_snap_codepoint_ceil(&buffer->pieces, buffer->active_root, offset.raw)
-    );
+    return byte_offset(piece_tree_snap_ceil(&buffer->pieces, buffer->active_root, offset.raw));
 }
 
 static const TextSourceVtable BUFFER_TEXT_VTABLE = {
@@ -1831,7 +1827,7 @@ static const TextSourceVtable BUFFER_TEXT_VTABLE = {
     .line_count = buffer_source_line_count,
     .line_start = buffer_source_line_start,
     .line_range = buffer_source_line_range,
-    .byte_to_line = buffer_source_byte_to_line,
+    .byte_to_line = buffer_source_line_of,
     .read_bytes = buffer_source_read_bytes,
     .chunk_at = buffer_source_chunk_at,
     .chunk_before = buffer_source_chunk_before,
@@ -1889,7 +1885,7 @@ void buffer_verify_invariants(const Buffer* buffer) {
  */
 [[nodiscard]] u64 buffer_snap_codepoint_floor(const Buffer* buffer, u64 offset) {
     assert(buffer != nullptr);
-    return piece_tree_snap_codepoint_floor(&buffer->pieces, buffer->active_root, offset);
+    return piece_tree_snap_floor(&buffer->pieces, buffer->active_root, offset);
 }
 
 /**
@@ -1901,7 +1897,7 @@ void buffer_verify_invariants(const Buffer* buffer) {
  */
 [[nodiscard]] u64 buffer_snap_codepoint_ceil(const Buffer* buffer, u64 offset) {
     assert(buffer != nullptr);
-    return piece_tree_snap_codepoint_ceil(&buffer->pieces, buffer->active_root, offset);
+    return piece_tree_snap_ceil(&buffer->pieces, buffer->active_root, offset);
 }
 
 /**

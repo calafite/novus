@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -89,7 +89,7 @@ void lsp_ui_close_all(LspUi* ui);
 /**
  * set the vertical scroll offset of the hover popup.
  */
-void lsp_ui_set_hover_scroll(LspUi* ui, u32 scroll);
+void lsp_ui_hover_scroll(LspUi* ui, u32 scroll);
 
 /**
  * return true when the signature help popup is currently open.

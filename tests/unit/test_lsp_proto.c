@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-27
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
@@ -177,17 +177,17 @@ static void test_mirror_lines_and_crlf(void) {
     TEST_ASSERT(slice_eq(lsp_mirror_line(m, 1), slice_from_cstr("cd")));
     TEST_ASSERT(slice_eq(lsp_mirror_line(m, 2), slice_from_cstr("ef")));
     LspPos pos = { 0 };
-    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 2, &pos));
+    TEST_ASSERT(lsp_mirror_to_pos(m, LSP_ENC_UTF16, 2, &pos));
     TEST_ASSERT(pos.line == 0 && pos.character == 2);
-    TEST_ASSERT(!lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 3, &pos));
-    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 4, &pos));
+    TEST_ASSERT(!lsp_mirror_to_pos(m, LSP_ENC_UTF16, 3, &pos));
+    TEST_ASSERT(lsp_mirror_to_pos(m, LSP_ENC_UTF16, 4, &pos));
     TEST_ASSERT(pos.line == 1 && pos.character == 0);
-    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 9999, &pos));
+    TEST_ASSERT(lsp_mirror_to_pos(m, LSP_ENC_UTF16, 9999, &pos));
     TEST_ASSERT(pos.line == 2 && pos.character == 2);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 0, 99 }) == 2);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 1, 1 }) == 5);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 99, 0 }) == 9);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 2, 99 }) == 9);
+    TEST_ASSERT(lsp_mirror_to_byte(m, LSP_ENC_UTF16, (LspPos){ 0, 99 }) == 2);
+    TEST_ASSERT(lsp_mirror_to_byte(m, LSP_ENC_UTF16, (LspPos){ 1, 1 }) == 5);
+    TEST_ASSERT(lsp_mirror_to_byte(m, LSP_ENC_UTF16, (LspPos){ 99, 0 }) == 9);
+    TEST_ASSERT(lsp_mirror_to_byte(m, LSP_ENC_UTF16, (LspPos){ 2, 99 }) == 9);
     lsp_mirror_destroy(m);
 }
 
@@ -196,9 +196,9 @@ static void test_mirror_astral_positions(void) {
     TEST_ASSERT(lsp_mirror_create(allocator_heap(), &m) == STATUS_OK);
     TEST_ASSERT(lsp_mirror_set_text(m, slice_from_cstr("x\xF0\x9F\x98\x80y\nz")) == STATUS_OK);
     LspPos pos = { 0 };
-    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF16, 5, &pos) && pos.character == 3);
-    TEST_ASSERT(lsp_mirror_pos_from_byte(m, LSP_ENC_UTF8, 5, &pos) && pos.character == 5);
-    TEST_ASSERT(lsp_mirror_byte_from_pos(m, LSP_ENC_UTF16, (LspPos){ 0, 3 }) == 5);
+    TEST_ASSERT(lsp_mirror_to_pos(m, LSP_ENC_UTF16, 5, &pos) && pos.character == 3);
+    TEST_ASSERT(lsp_mirror_to_pos(m, LSP_ENC_UTF8, 5, &pos) && pos.character == 5);
+    TEST_ASSERT(lsp_mirror_to_byte(m, LSP_ENC_UTF16, (LspPos){ 0, 3 }) == 5);
     lsp_mirror_destroy(m);
 }
 

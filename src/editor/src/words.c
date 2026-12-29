@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "words.h"
 
@@ -155,6 +155,38 @@ void words_invalidate(WordIndex* index) {
 }
 
 /**
+ * scans one chunk of bytes and updates the active word run, emitting completed words.
+ *
+ * @param bytes slice of bytes read from the buffer starting at offset.
+ * @param offset absolute buffer byte offset of bytes[0].
+ * @param run mutable active word run state carried across chunks.
+ * @param out destination buffer receiving WordOcc entries.
+ * @return success, overflow, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus scan_chunk(ByteSlice bytes, u64 offset, Run* run, ByteBuffer* out) {
+    for (u64 index = 0; index < bytes.len; index += 1U) {
+        const u8 byte = bytes.ptr[index];
+        if (!word_is_byte(byte)) {
+            if (run->active) {
+                TRY(emit_run(out, run));
+                run->active = false;
+            }
+            continue;
+        }
+        if (!run->active) {
+            run->start = offset + index;
+            run->hash = HASH_SEED;
+            run->first = byte;
+            run->length = 0;
+            run->active = true;
+        }
+        run->hash = (run->hash ^ byte) * HASH_PRIME;
+        run->length += 1U;
+    }
+    return STATUS_OK;
+}
+
+/**
  * scans a word-boundary-aligned byte range and emits all qualifying words.
  *
  * @param buffer source buffer to read from.
@@ -176,23 +208,8 @@ void words_invalidate(WordIndex* index) {
     while (status == STATUS_OK && offset < end) {
         const u64 take = min_u64(SCAN_CHUNK, end - offset);
         status = buffer_read(buffer, offset, take, chunk);
-        for (u64 index = 0; status == STATUS_OK && index < take; index += 1U) {
-            const u8 byte = chunk[index];
-            if (word_is_byte(byte)) {
-                if (!run.active) {
-                    run = (Run){
-                        .start = offset + index,
-                        .hash = HASH_SEED,
-                        .first = byte,
-                        .active = true,
-                    };
-                }
-                run.hash = (run.hash ^ byte) * HASH_PRIME;
-                run.length += 1U;
-            } else if (run.active) {
-                status = emit_run(out, &run);
-                run.active = false;
-            }
+        if (status == STATUS_OK) {
+            status = scan_chunk(slice_from_parts(chunk, take), offset, &run, out);
         }
         offset += take;
     }

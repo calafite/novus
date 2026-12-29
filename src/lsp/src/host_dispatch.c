@@ -338,8 +338,8 @@ static ExecStatus store_diagnostics(Lsp* lsp, u32 index, u32 buffer_id, yyjson_v
         if (!ok_start || !ok_end) {
             continue;
         }
-        u64 from = lsp_mirror_byte_from_pos(&document->mirror, encoding, start);
-        u64 to = lsp_mirror_byte_from_pos(&document->mirror, encoding, end);
+        u64 from = lsp_mirror_to_byte(&document->mirror, encoding, start);
+        u64 to = lsp_mirror_to_byte(&document->mirror, encoding, end);
         TRY(lsp_diags_push(
             &document->diags, from, to, read_severity(lsp_json_get(item, "severity")),
             lsp_json_slice(lsp_json_get(item, "message"))

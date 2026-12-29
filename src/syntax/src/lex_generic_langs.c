@@ -1,18 +1,15 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-29
  */
 #include "lex_generic_spec.h"
 
 #include "syntax/lex.h"
 
-/* shared line comment openers. */
 static const char* const HASH_COMMENT[] = { "#", nullptr };
 static const char* const SLASH_COMMENT[] = { "//", nullptr };
 static const char* const DASH_COMMENT[] = { "--", nullptr };
-
-/* python */
 
 static const char* const PY_KEYWORDS[] = {
     "and",    "as",   "assert", "async",  "await",    "break", "class", "continue", "def",
@@ -64,8 +61,6 @@ static const LangSpec SPEC_PYTHON = {
     .numbers = true,
 };
 
-/* rust */
-
 static const char* const RS_KEYWORDS[] = {
     "as",     "async", "await",  "break",  "const",  "continue",    "crate", "dyn",
     "else",   "enum",  "extern", "fn",     "for",    "if",          "impl",  "in",
@@ -107,8 +102,6 @@ static const LangSpec SPEC_RUST = {
     .numbers = true,
 };
 
-/* go */
-
 static const char* const GO_KEYWORDS[] = {
     "break",  "case",        "chan", "const",   "continue", "default", "defer",
     "else",   "fallthrough", "for",  "func",    "go",       "goto",    "if",
@@ -146,8 +139,6 @@ static const LangSpec SPEC_GO = {
     .calls = true,
     .numbers = true,
 };
-
-/* javascript and typescript */
 
 static const char* const JS_KEYWORDS[] = {
     "async",    "await",    "break",  "case",   "catch",  "class",      "const",   "continue",
@@ -220,8 +211,6 @@ static const LangSpec SPEC_TYPESCRIPT = {
     .ident_dollar = true,
 };
 
-/* yaml */
-
 static const char* const YAML_CONSTANTS[] = {
     "true", "True", "TRUE", "false", "False", "FALSE", "null", "Null", "NULL", nullptr,
 };
@@ -243,8 +232,6 @@ static const LangSpec SPEC_YAML = {
     .comment_after_blank = true,
     .quotes_at_value = true,
 };
-
-/* lua */
 
 static const char* const LUA_KEYWORDS[] = {
     "and", "break", "do",  "else", "elseif", "end",    "for",  "function", "goto",  "if",
@@ -280,8 +267,6 @@ static const LangSpec SPEC_LUA = {
     .numbers = true,
 };
 
-/* makefile */
-
 static const char* const MAKE_DIRECTIVES[] = {
     "define",   "else",     "endef",    "endif",   "export",   "ifdef",
     "ifeq",     "ifndef",   "ifneq",    "include", "override", "private",
@@ -296,8 +281,6 @@ static const LangSpec SPEC_MAKEFILE = {
     .style = LANG_STYLE_MAKE,
     .first_word_only = true,
 };
-
-/* sql */
 
 static const char* const SQL_KEYWORDS[] = {
     "add",       "all",        "alter",    "analyze",   "and",       "as",          "asc",

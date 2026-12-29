@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "lsp/feature.h"
 
@@ -419,7 +419,7 @@ static ExecStatus store_hint_item(LspDoc* document, LspEncoding encoding, yyjson
     if (!lfeat_read_pos(lsp_json_get(item, "position"), &point)) {
         return STATUS_OK;
     }
-    u64 byte_offset = lsp_mirror_byte_from_pos(&document->mirror, encoding, point);
+    u64 byte_offset = lsp_mirror_to_byte(&document->mirror, encoding, point);
     u8 label[HINT_LABEL_CAP];
     u32 length = 0;
     TRY(read_label(item, byte_offset, &document->hints, label, &length));
@@ -524,8 +524,8 @@ void lfeat_on_symbols(Lsp* lsp, u32 server_index, const LspPending* pending, yyj
         LfRange parsed = { 0 };
         ByteSlice name = lsp_json_slice(lsp_json_get(item, "name"));
         if (lfeat_read_range(range, &parsed) && name.len > 0) {
-            u64 start = lsp_mirror_byte_from_pos(&document->mirror, server->enc, parsed.start);
-            u64 end = lsp_mirror_byte_from_pos(&document->mirror, server->enc, parsed.end);
+            u64 start = lsp_mirror_to_byte(&document->mirror, server->enc, parsed.start);
+            u64 end = lsp_mirror_to_byte(&document->mirror, server->enc, parsed.end);
             if (lsp_symbols_push(&document->symbols, start, end, top, name) != STATUS_OK) {
                 break;
             }
@@ -623,8 +623,8 @@ void lfeat_on_semantic_tokens(
         }
         LspPos start_pos = { .line = cur_line, .character = cur_char };
         LspPos end_pos = { .line = cur_line, .character = cur_char + tuple[2] };
-        u64 start_byte = lsp_mirror_byte_from_pos(&document->mirror, server->enc, start_pos);
-        u64 end_byte = lsp_mirror_byte_from_pos(&document->mirror, server->enc, end_pos);
+        u64 start_byte = lsp_mirror_to_byte(&document->mirror, server->enc, start_pos);
+        u64 end_byte = lsp_mirror_to_byte(&document->mirror, server->enc, end_pos);
         if (start_byte < end_byte) {
             if (lsp_sem_push(&document->sem_tokens, start_byte, end_byte, kind) != STATUS_OK) {
                 break;

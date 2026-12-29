@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "piece_tree_internal.h"
 
@@ -62,7 +62,7 @@ PieceNode* piece_tree_get_node(PieceTree* tree, NodeId id) {
  * @param id live node identifier
  * @return const pointer to the piece node
  */
-const PieceNode* piece_tree_get_node_const(const PieceTree* tree, NodeId id) {
+const PieceNode* piece_tree_node_const(const PieceTree* tree, NodeId id) {
     return reinterpret_cast(const PieceNode*, slab_get_const(tree->nodes, id.raw));
 }
 
@@ -77,7 +77,7 @@ static u8 node_height(const PieceTree* tree, NodeId id) {
     if (node_id_is_null(id)) {
         return 0;
     }
-    return piece_tree_get_node_const(tree, id)->height;
+    return piece_tree_node_const(tree, id)->height;
 }
 
 /**
@@ -91,7 +91,7 @@ u64 piece_tree_node_bytes(const PieceTree* tree, NodeId id) {
     if (node_id_is_null(id)) {
         return 0;
     }
-    return piece_tree_get_node_const(tree, id)->subtree_bytes;
+    return piece_tree_node_const(tree, id)->subtree_bytes;
 }
 
 /**
@@ -105,7 +105,7 @@ u64 piece_tree_node_lines(const PieceTree* tree, NodeId id) {
     if (node_id_is_null(id)) {
         return 0;
     }
-    return piece_tree_get_node_const(tree, id)->subtree_lines;
+    return piece_tree_node_const(tree, id)->subtree_lines;
 }
 
 /**
@@ -246,7 +246,7 @@ void piece_tree_refresh_node(PieceTree* tree, NodeId id) {
         *out_id = NODE_NULL;
         return STATUS_OK;
     }
-    const PieceNode* orig_node = piece_tree_get_node_const(tree, id);
+    const PieceNode* orig_node = piece_tree_node_const(tree, id);
     if (orig_node->gen_stamp == generation) {
         *out_id = id;
         return STATUS_OK;
@@ -271,16 +271,16 @@ void piece_tree_refresh_node(PieceTree* tree, NodeId id) {
  * @return execution status; STATUS_OK on success or allocation failure status
  */
 static ExecStatus rebalance_left(PieceTree* tree, NodeId node, u32 generation, NodeId* out_node) {
-    NodeId left_child = piece_tree_get_node_const(tree, node)->left;
+    NodeId left_child = piece_tree_node_const(tree, node)->left;
     NodeId pivot = NODE_NULL;
     TRY(piece_tree_ensure_mutable(tree, left_child, generation, &pivot));
-    NodeId pivot_left = piece_tree_get_node_const(tree, pivot)->left;
-    NodeId pivot_right = piece_tree_get_node_const(tree, pivot)->right;
+    NodeId pivot_left = piece_tree_node_const(tree, pivot)->left;
+    NodeId pivot_right = piece_tree_node_const(tree, pivot)->right;
     if (node_height(tree, pivot_left) < node_height(tree, pivot_right)) {
         NodeId inner = NODE_NULL;
         TRY(piece_tree_ensure_mutable(tree, pivot_right, generation, &inner));
-        NodeId inner_left = piece_tree_get_node_const(tree, inner)->left;
-        NodeId inner_right = piece_tree_get_node_const(tree, inner)->right;
+        NodeId inner_left = piece_tree_node_const(tree, inner)->left;
+        NodeId inner_right = piece_tree_node_const(tree, inner)->right;
         piece_tree_get_node(tree, pivot)->right = inner_left;
         piece_tree_get_node(tree, node)->left = inner_right;
         piece_tree_get_node(tree, inner)->left = pivot;
@@ -309,16 +309,16 @@ static ExecStatus rebalance_left(PieceTree* tree, NodeId node, u32 generation, N
  * @return execution status; STATUS_OK on success or allocation failure status
  */
 static ExecStatus rebalance_right(PieceTree* tree, NodeId node, u32 generation, NodeId* out_node) {
-    NodeId right_child = piece_tree_get_node_const(tree, node)->right;
+    NodeId right_child = piece_tree_node_const(tree, node)->right;
     NodeId pivot = NODE_NULL;
     TRY(piece_tree_ensure_mutable(tree, right_child, generation, &pivot));
-    NodeId pivot_left = piece_tree_get_node_const(tree, pivot)->left;
-    NodeId pivot_right = piece_tree_get_node_const(tree, pivot)->right;
+    NodeId pivot_left = piece_tree_node_const(tree, pivot)->left;
+    NodeId pivot_right = piece_tree_node_const(tree, pivot)->right;
     if (node_height(tree, pivot_right) < node_height(tree, pivot_left)) {
         NodeId inner = NODE_NULL;
         TRY(piece_tree_ensure_mutable(tree, pivot_left, generation, &inner));
-        NodeId inner_left = piece_tree_get_node_const(tree, inner)->left;
-        NodeId inner_right = piece_tree_get_node_const(tree, inner)->right;
+        NodeId inner_left = piece_tree_node_const(tree, inner)->left;
+        NodeId inner_right = piece_tree_node_const(tree, inner)->right;
         piece_tree_get_node(tree, pivot)->left = inner_right;
         piece_tree_get_node(tree, node)->right = inner_left;
         piece_tree_get_node(tree, inner)->right = pivot;
@@ -348,9 +348,9 @@ static ExecStatus rebalance_right(PieceTree* tree, NodeId node, u32 generation, 
  */
 static ExecStatus rebalance_node(PieceTree* tree, NodeId node, u32 generation, NodeId* out_node) {
     assert(!node_id_is_null(node));
-    assert(piece_tree_get_node_const(tree, node)->gen_stamp == generation);
-    NodeId left = piece_tree_get_node_const(tree, node)->left;
-    NodeId right = piece_tree_get_node_const(tree, node)->right;
+    assert(piece_tree_node_const(tree, node)->gen_stamp == generation);
+    NodeId left = piece_tree_node_const(tree, node)->left;
+    NodeId right = piece_tree_node_const(tree, node)->right;
     i32 left_h = static_cast(i32, node_height(tree, left));
     i32 right_h = static_cast(i32, node_height(tree, right));
     if (left_h > right_h + 1) {
@@ -394,9 +394,9 @@ static ExecStatus avl_join_spine(
         path[depth] = scan;
         depth += 1U;
         if (descend_right) {
-            scan = piece_tree_get_node_const(tree, scan)->right;
+            scan = piece_tree_node_const(tree, scan)->right;
         } else {
-            scan = piece_tree_get_node_const(tree, scan)->left;
+            scan = piece_tree_node_const(tree, scan)->left;
         }
     }
     PieceNode* pivot_node = piece_tree_get_node(tree, spec.pivot);
@@ -433,7 +433,7 @@ static ExecStatus avl_join_spine(
  */
 static ExecStatus avl_join_pivot(PieceTree* tree, JoinPivotSpec spec, NodeId* out_root) {
     assert(!node_id_is_null(spec.pivot));
-    assert(piece_tree_get_node_const(tree, spec.pivot)->gen_stamp == spec.generation);
+    assert(piece_tree_node_const(tree, spec.pivot)->gen_stamp == spec.generation);
     u8 left_h = node_height(tree, spec.left);
     u8 right_h = node_height(tree, spec.right);
     if (left_h > narrow_u8(static_cast(u32, right_h) + 1U)) {
@@ -476,14 +476,14 @@ static ExecStatus avl_extract_max(
         TRY(piece_tree_ensure_mutable(tree, scan, generation, &scan));
         path[depth] = scan;
         depth += 1U;
-        NodeId right = piece_tree_get_node_const(tree, scan)->right;
+        NodeId right = piece_tree_node_const(tree, scan)->right;
         if (node_id_is_null(right)) {
             break;
         }
         scan = right;
     }
     NodeId max_node = path[depth - 1U];
-    NodeId sub = piece_tree_get_node_const(tree, max_node)->left;
+    NodeId sub = piece_tree_node_const(tree, max_node)->left;
     PieceNode* max_ptr = piece_tree_get_node(tree, max_node);
     max_ptr->left = NODE_NULL;
     max_ptr->right = NODE_NULL;
@@ -573,7 +573,7 @@ static ExecStatus split_piece_middle(
     u32 split_offset,
     SplitState* state
 ) {
-    const PieceNode* orig_node = piece_tree_get_node_const(tree, target);
+    const PieceNode* orig_node = piece_tree_node_const(tree, target);
     u8 source_kind = orig_node->source_kind;
     u64 src_offset = orig_node->src_offset;
     u32 orig_len = orig_node->piece_len;
@@ -637,7 +637,7 @@ static ExecStatus split_piece_edge(
     bool at_left_edge,
     SplitState* state
 ) {
-    const PieceNode* orig_node = piece_tree_get_node_const(tree, target);
+    const PieceNode* orig_node = piece_tree_node_const(tree, target);
     NodeId orig_left = orig_node->left;
     NodeId orig_right = orig_node->right;
     NodeId mut_target = NODE_NULL;
@@ -673,7 +673,7 @@ static ExecStatus unwind_split_path(PieceTree* tree, SplitState* state) {
     while (state->depth > 0) {
         state->depth -= 1U;
         SplitPathFrame frame = state->frames[state->depth];
-        const PieceNode* orig_frame = piece_tree_get_node_const(tree, frame.id);
+        const PieceNode* orig_frame = piece_tree_node_const(tree, frame.id);
         NodeId orig_left = orig_frame->left;
         NodeId orig_right = orig_frame->right;
         NodeId mut_frame = NODE_NULL;
@@ -728,7 +728,7 @@ static ExecStatus unwind_split_path(PieceTree* tree, SplitState* state) {
     NodeId scan = spec.root;
     u64 rem = spec.offset;
     for (;;) {
-        const PieceNode* node = piece_tree_get_node_const(tree, scan);
+        const PieceNode* node = piece_tree_node_const(tree, scan);
         u64 left_b = piece_tree_node_bytes(tree, node->left);
         u64 piece_end = left_b + static_cast(u64, node->piece_len);
         if (rem < left_b) {
@@ -825,25 +825,25 @@ void piece_tree_release_open(PieceTree* tree, NodeId root, u32 generation) {
     }
     NodeId stack[AVL_MAX_DEPTH] = { 0 };
     u32 sp = 0;
-    if (piece_tree_get_node_const(tree, root)->gen_stamp == generation) {
+    if (piece_tree_node_const(tree, root)->gen_stamp == generation) {
         stack[sp] = root;
         sp += 1U;
     }
     while (sp > 0) {
         sp -= 1U;
         NodeId id = stack[sp];
-        const PieceNode* node = piece_tree_get_node_const(tree, id);
+        const PieceNode* node = piece_tree_node_const(tree, id);
         NodeId left = node->left;
         NodeId right = node->right;
         if (!node_id_is_null(left)) {
-            if (piece_tree_get_node_const(tree, left)->gen_stamp == generation) {
+            if (piece_tree_node_const(tree, left)->gen_stamp == generation) {
                 assert(sp < AVL_MAX_DEPTH);
                 stack[sp] = left;
                 sp += 1U;
             }
         }
         if (!node_id_is_null(right)) {
-            if (piece_tree_get_node_const(tree, right)->gen_stamp == generation) {
+            if (piece_tree_node_const(tree, right)->gen_stamp == generation) {
                 assert(sp < AVL_MAX_DEPTH);
                 stack[sp] = right;
                 sp += 1U;
@@ -871,7 +871,7 @@ void piece_tree_verify_invariants(const PieceTree* tree, NodeId root) {
         sp -= 1U;
         VerifyFrame frame = stack[sp];
         assert(slab_is_live(tree->nodes, frame.id.raw));
-        const PieceNode* node = piece_tree_get_node_const(tree, frame.id);
+        const PieceNode* node = piece_tree_node_const(tree, frame.id);
         assert(node->piece_len > 0 && node->piece_len <= PIECE_MAX_BYTES);
         [[maybe_unused]] ByteSlice slice = piece_tree_node_slice(tree, node);
         assert(slice.len == node->piece_len);

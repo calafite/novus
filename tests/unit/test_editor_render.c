@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-19
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/buffer.h"
 #include "contract_test_util.h"
@@ -790,7 +790,7 @@ static void test_highlight_composite_contract(void) {
     TEST_ASSERT(primary_spans.status == STATUS_OK);
     TEST_ASSERT(primary_spans.count > 0U);
 
-    highlight_composite_set_primary(composite, invalid);
+    highlight_composite_primary(composite, invalid);
     verify_highlight_provider_contract(provider, buffer);
     HighlightCollectResult fallback_spans = highlight_provider_collect(provider, buffer, full);
     TEST_ASSERT(fallback_spans.status == STATUS_OK);

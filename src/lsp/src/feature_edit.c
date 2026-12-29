@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "lsp/feature.h"
 
@@ -171,8 +171,8 @@ static bool validate_edits(ByteBuffer* storage, u64 total_bytes) {
         if (!yyjson_is_str(text) || range.end.line > lines) {
             return STATUS_ERR_INVALID;
         }
-        u64 start = lsp_mirror_byte_from_pos(mirror, encoding, range.start);
-        u64 end = lsp_mirror_byte_from_pos(mirror, encoding, range.end);
+        u64 start = lsp_mirror_to_byte(mirror, encoding, range.start);
+        u64 end = lsp_mirror_to_byte(mirror, encoding, range.end);
         if (end < start) {
             return STATUS_ERR_INVALID;
         }

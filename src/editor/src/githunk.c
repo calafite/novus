@@ -743,7 +743,7 @@ static void mark_signs_stale(Workspace* workspace) {
     ByteBuffer* apply_buf = nullptr;
     status = byte_buffer_create(workspace->allocator, 0U, &apply_buf);
     if (status == STATUS_OK) {
-        status = git_hunk_build_apply_patch(
+        status = git_hunk_apply_patch(
             workspace->allocator, byte_buffer_slice(target.rel_path), target.hunks, target.hunk_idx,
             apply_buf
         );

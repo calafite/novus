@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "syntax/syntax.h"
 
@@ -327,7 +327,7 @@ void syntax_cache_bind_buffer(SyntaxCache* cache, const Buffer* buffer) {
  * @param cache non-null syntax cache handle
  * @return count of checkpoint records
  */
-[[nodiscard]] u64 syntax_cache_checkpoint_count(const SyntaxCache* cache) {
+[[nodiscard]] u64 syntax_cache_checkpoints(const SyntaxCache* cache) {
     assert(cache != nullptr);
     return cp_count(cache);
 }
@@ -336,7 +336,7 @@ void syntax_cache_bind_buffer(SyntaxCache* cache, const Buffer* buffer) {
  * return the checkpoint stored at index.
  *
  * @param cache non-null syntax cache handle
- * @param index zero-based index less than syntax_cache_checkpoint_count(cache)
+ * @param index zero-based index less than syntax_cache_checkpoints(cache)
  * @return copy of the checkpoint record
  */
 [[nodiscard]] SyntaxCheckpoint syntax_cache_checkpoint_at(const SyntaxCache* cache, u64 index) {

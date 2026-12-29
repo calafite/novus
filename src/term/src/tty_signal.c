@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "tty_signal.h"
 
@@ -17,7 +17,7 @@
 
 static constexpr u32 TTY_SIGNAL_SIGBUS_CAP = 4096U;
 
-/*
+/**
  * process-wide signal and crash restoration state accessed from async-signal-safe handlers.
  * only one interactive terminal session is active per process.
  */

@@ -47,11 +47,11 @@ typedef struct {
 constexpr u32 UNDO_LIMIT_UNLIMITED = UINT32_MAX;
 constexpr u64 DEFAULT_MMAP_THRESHOLD = 1024ULL * 1024ULL;
 
-/*
- * File encoding state. The buffer text is always LF-separated and BOM-free, so change sets,
+/**
+ * file encoding state. the buffer text is always LF-separated and BOM-free, so change sets,
  * selections and LSP offsets never see a CR that the file only uses as half of a line ending.
  * buffer_open_file detects a UTF-8 BOM and the line ending: CRLF when the file has more CRLF
- * than bare LF line ends (a tie follows the first line), LF otherwise. A CRLF file is stored
+ * than bare LF line ends (a tie follows the first line), LF otherwise. a CRLF file is stored
  * with CRLF folded to LF; an LF file is stored as it is, stray CRs included. buffer_save writes
  * the BOM first and expands every LF to CRLF when crlf is set, so files that use one ending
  * round-trip byte for byte; a CRLF file with some bare LF lines is saved with all CRLF.

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -57,4 +57,4 @@ void highlight_composite_destroy(HighlightComposite* composite);
  * @param composite non-null composite handle to update.
  * @param primary new preferred provider handle, or an invalid handle to clear it.
  */
-void highlight_composite_set_primary(HighlightComposite* composite, HighlightProvider primary);
+void highlight_composite_primary(HighlightComposite* composite, HighlightProvider primary);

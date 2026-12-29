@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "lex_generic.h"
 
@@ -414,6 +414,37 @@ typedef struct {
 }
 
 /**
+ * return the exclusive end offset of a lua long closing bracket at cursor, or zero on mismatch.
+ *
+ * @param line source line slice being scanned
+ * @param count length of line to inspect
+ * @param cursor offset of a candidate opening ']' byte
+ * @param level equals count required before the closing ']'
+ * @return offset immediately after the closing ']', or zero when no match starts at cursor
+ */
+[[nodiscard]] static u32 match_long_close(ByteSlice line, u32 count, u32 cursor, u8 level) {
+    if (line.ptr[cursor] != ']') {
+        return 0;
+    }
+    u32 probe = cursor + 1U;
+    u32 equals = 0;
+    while (probe < count && equals < level) {
+        if (line.ptr[probe] != '=') {
+            return 0;
+        }
+        equals += 1U;
+        probe += 1U;
+    }
+    if (equals != level || probe >= count) {
+        return 0;
+    }
+    if (line.ptr[probe] != ']') {
+        return 0;
+    }
+    return probe + 1U;
+}
+
+/**
  * scan a lua long bracket comment or string up to the matching closing level.
  *
  * @param scanner mutable generic scanner state
@@ -431,23 +462,11 @@ typedef struct {
     }
     u32 cursor = span.from;
     while (cursor < scanner->count) {
-        if (scanner->line.ptr[cursor] == ']') {
-            u32 probe = cursor + 1U;
-            u32 equals = 0;
-            while (probe < scanner->count && equals < level) {
-                if (scanner->line.ptr[probe] != '=') {
-                    break;
-                }
-                equals += 1U;
-                probe += 1U;
-            }
-            if (equals == level && probe < scanner->count) {
-                if (scanner->line.ptr[probe] == ']') {
-                    lex_out_push(scanner->out, span.start, probe + 1U, kind);
-                    scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
-                    return probe + 1U;
-                }
-            }
+        u32 close_end = match_long_close(scanner->line, scanner->count, cursor, level);
+        if (close_end > 0) {
+            lex_out_push(scanner->out, span.start, close_end, kind);
+            scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
+            return close_end;
         }
         cursor += 1U;
     }

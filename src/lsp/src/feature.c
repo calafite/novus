@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "lsp/feature.h"
 
@@ -169,7 +169,7 @@ bool lfeat_read_range(yyjson_val* range, LfRange* out) {
     u64 byte_offset
 ) {
     LspPos point = { 0 };
-    if (!lsp_mirror_pos_from_byte(&context->doc->mirror, context->srv->enc, byte_offset, &point)) {
+    if (!lsp_mirror_to_pos(&context->doc->mirror, context->srv->enc, byte_offset, &point)) {
         return false;
     }
     yyjson_mut_val* entry = yyjson_mut_obj_add_obj(request->json.doc, object, key);

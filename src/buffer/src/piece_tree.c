@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "piece_tree_internal.h"
 
@@ -121,8 +121,8 @@ static NodeId commit_coalesce_path(
     bool cloned_new[AVL_MAX_DEPTH] = { false };
     for (u32 index = 0; index + 1U < depth; index += 1U) {
         was_right[index] =
-            node_id_eq(piece_tree_get_node_const(tree, path[index])->right, path[index + 1U]);
-        u32 prev_gen = piece_tree_get_node_const(tree, path[index])->gen_stamp;
+            node_id_eq(piece_tree_node_const(tree, path[index])->right, path[index + 1U]);
+        u32 prev_gen = piece_tree_node_const(tree, path[index])->gen_stamp;
         ExecStatus status =
             piece_tree_ensure_mutable(tree, path[index], generation, &mut_path[index]);
         if (status != STATUS_OK) {
@@ -183,7 +183,7 @@ static bool try_coalesce_insert(PieceTree* tree, NodeId* root, PieceInsertSpec s
         assert(depth < AVL_MAX_DEPTH);
         path[depth] = scan;
         depth += 1U;
-        const PieceNode* node = piece_tree_get_node_const(tree, scan);
+        const PieceNode* node = piece_tree_node_const(tree, scan);
         u64 left_b = piece_tree_node_bytes(tree, node->left);
         u64 piece_end = left_b + static_cast(u64, node->piece_len);
         if (rem <= left_b) {
@@ -478,7 +478,7 @@ static ExecStatus insert_at_snapped(PieceTree* tree, NodeId* root, PieceInsertSp
     assert(tree != nullptr);
     assert(root != nullptr);
     assert(spec.text.ptr != nullptr || spec.text.len == 0);
-    u64 actual_offset = piece_tree_snap_codepoint_floor(tree, *root, spec.offset);
+    u64 actual_offset = piece_tree_snap_floor(tree, *root, spec.offset);
     if (out_actual_offset != nullptr) {
         *out_actual_offset = actual_offset;
     }
@@ -502,10 +502,10 @@ static PieceSpan snap_delete_span(const PieceTree* tree, NodeId root, PieceSpan 
     u64 total = piece_tree_total_bytes(tree, root);
     u64 clamped_start = min_u64(raw_span.offset, total);
     u64 clamped_end = clamped_start + min_u64(raw_span.length, total - clamped_start);
-    u64 start = piece_tree_snap_codepoint_floor(tree, root, clamped_start);
+    u64 start = piece_tree_snap_floor(tree, root, clamped_start);
     u64 end = start;
     if (clamped_end != clamped_start) {
-        end = piece_tree_snap_codepoint_ceil(tree, root, clamped_end);
+        end = piece_tree_snap_ceil(tree, root, clamped_end);
     }
     return (PieceSpan){ .offset = start, .length = end - start };
 }
@@ -687,7 +687,7 @@ static ExecStatus mark_reachable_nodes(
             u64 top_idx = next_len / static_cast(u64, sizeof(u32));
             u32 raw = reinterpret_cast(const u32*, byte_buffer_data(stack_buf))[top_idx];
             TRY_CLEANUP(byte_buffer_resize(stack_buf, next_len));
-            const PieceNode* node = piece_tree_get_node_const(tree, (NodeId){ .raw = raw });
+            const PieceNode* node = piece_tree_node_const(tree, (NodeId){ .raw = raw });
             TRY_CLEANUP(mark_node_if_unseen(node->left, remap, stack_buf, &reachable));
             TRY_CLEANUP(mark_node_if_unseen(node->right, remap, stack_buf, &reachable));
         }
@@ -740,7 +740,7 @@ static ExecStatus build_compacted_pool(
         if (remap[index] == 0) {
             continue;
         }
-        const PieceNode* orig_node = piece_tree_get_node_const(tree, (NodeId){ .raw = index });
+        const PieceNode* orig_node = piece_tree_node_const(tree, (NodeId){ .raw = index });
         PieceNode* dest_node = reinterpret_cast(PieceNode*, slab_get(new_pool, remap[index]));
         *dest_node = *orig_node;
         dest_node->left.raw = remap[orig_node->left.raw];

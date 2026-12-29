@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-06
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 
 #include "text/grapheme.h"
@@ -47,7 +47,7 @@ static bool is_ascii_printable(u8 byte) {
  * @param byte byte following a printable ASCII byte.
  * @return true for printable ASCII, newline, carriage return, or tab.
  */
-static bool is_ascii_break_after_printable(u8 byte) {
+static bool ascii_post_break(u8 byte) {
     return is_ascii_printable(byte) || byte == '\n' || byte == '\r' || byte == '\t';
 }
 
@@ -57,7 +57,7 @@ static bool is_ascii_break_after_printable(u8 byte) {
  * @param byte byte immediately preceding a candidate printable ASCII byte.
  * @return true when byte is ASCII and not carriage return.
  */
-static bool is_ascii_non_prepend_prev(u8 byte) {
+static bool ascii_prev_plain(u8 byte) {
     return byte < 0x80U && byte != '\r';
 }
 
@@ -258,7 +258,7 @@ static void update_emoji_state(GraphemeState* state, UcdProps props) {
         if (offset + 1ULL >= slice.len) {
             return offset + 1ULL;
         }
-        if (is_ascii_break_after_printable(slice.ptr[offset + 1ULL])) {
+        if (ascii_post_break(slice.ptr[offset + 1ULL])) {
             return offset + 1ULL;
         }
     }
@@ -290,7 +290,7 @@ static void update_emoji_state(GraphemeState* state, UcdProps props) {
     }
     assert(offset <= slice.len);
     if (is_ascii_printable(slice.ptr[offset - 1ULL])) {
-        if (offset == 1ULL || is_ascii_non_prepend_prev(slice.ptr[offset - 2ULL])) {
+        if (offset == 1ULL || ascii_prev_plain(slice.ptr[offset - 2ULL])) {
             return offset - 1ULL;
         }
     }
@@ -325,7 +325,7 @@ static void update_emoji_state(GraphemeState* state, UcdProps props) {
         return slice.len;
     }
     if (is_ascii_printable(slice.ptr[offset])) {
-        if (is_ascii_non_prepend_prev(slice.ptr[offset - 1ULL])) {
+        if (ascii_prev_plain(slice.ptr[offset - 1ULL])) {
             return offset;
         }
     }

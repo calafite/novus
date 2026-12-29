@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "lsp/feature.h"
 
@@ -323,8 +323,8 @@ static bool range_on_request_line(
     if (parsed.start.line >= lsp_mirror_line_count(&build->doc->mirror)) {
         return false;
     }
-    u64 start = lsp_mirror_byte_from_pos(&build->doc->mirror, build->enc, parsed.start);
-    u64 end = lsp_mirror_byte_from_pos(&build->doc->mirror, build->enc, parsed.end);
+    u64 start = lsp_mirror_to_byte(&build->doc->mirror, build->enc, parsed.start);
+    u64 end = lsp_mirror_to_byte(&build->doc->mirror, build->enc, parsed.end);
     if (start < build->cursor.line_start || end > build->cursor.line_end) {
         return false;
     }

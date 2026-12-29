@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "buffer/text_source.h"
 
@@ -113,7 +113,7 @@ static LineRangeResult slice_source_line_range(const void* context, LineIndex li
  * @param offset byte offset to map
  * @return status, containing line index, and starting byte offset of that line
  */
-static LineLookupResult slice_source_byte_to_line(const void* context, ByteOffset offset) {
+static LineLookupResult slice_source_line_of(const void* context, ByteOffset offset) {
     const ByteSlice* slice = reinterpret_cast(const ByteSlice*, context);
     assert(slice != nullptr);
     if (offset.raw > slice->len) {
@@ -296,7 +296,7 @@ static const TextSourceVtable SLICE_TEXT_VTABLE = {
     .line_count = slice_source_line_count,
     .line_start = slice_source_line_start,
     .line_range = slice_source_line_range,
-    .byte_to_line = slice_source_byte_to_line,
+    .byte_to_line = slice_source_line_of,
     .read_bytes = slice_source_read_bytes,
     .chunk_at = slice_source_chunk_at,
     .chunk_before = slice_source_chunk_before,

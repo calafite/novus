@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "popup.h"
 
@@ -69,24 +69,24 @@ bool popup_hover_key(Workspace* workspace, const KeyChord* chord) {
         return true;
     }
     if (is_plain(chord, KEY_DOWN)) {
-        lsp_ui_set_hover_scroll(workspace->lspui, min_u32(hover.scroll + 1U, last));
+        lsp_ui_hover_scroll(workspace->lspui, min_u32(hover.scroll + 1U, last));
         return true;
     }
     if (is_plain(chord, KEY_UP)) {
         if (hover.scroll > 0) {
-            lsp_ui_set_hover_scroll(workspace->lspui, hover.scroll - 1U);
+            lsp_ui_hover_scroll(workspace->lspui, hover.scroll - 1U);
         }
         return true;
     }
     if (is_plain(chord, KEY_PAGE_DOWN) || is_ctrl(chord, 'd')) {
-        lsp_ui_set_hover_scroll(workspace->lspui, min_u32(hover.scroll + page, last));
+        lsp_ui_hover_scroll(workspace->lspui, min_u32(hover.scroll + page, last));
         return true;
     }
     if (is_plain(chord, KEY_PAGE_UP) || is_ctrl(chord, 'u')) {
         if (hover.scroll > page) {
-            lsp_ui_set_hover_scroll(workspace->lspui, hover.scroll - page);
+            lsp_ui_hover_scroll(workspace->lspui, hover.scroll - page);
         } else {
-            lsp_ui_set_hover_scroll(workspace->lspui, 0U);
+            lsp_ui_hover_scroll(workspace->lspui, 0U);
         }
         return true;
     }

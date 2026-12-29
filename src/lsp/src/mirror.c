@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "lsp/mirror.h"
 
@@ -260,12 +260,7 @@ ByteSlice lsp_mirror_line(const LspMirror* mirror, u64 line) {
 /**
  * convert a byte offset into an LSP line and character pair.
  */
-bool lsp_mirror_pos_from_byte(
-    const LspMirror* mirror,
-    LspEncoding encoding,
-    u64 byte,
-    LspPos* out
-) {
+bool lsp_mirror_to_pos(const LspMirror* mirror, LspEncoding encoding, u64 byte, LspPos* out) {
     u64 text_len = byte_buffer_length(mirror->text);
     u64 at = min_u64(byte, text_len);
     u64 line = line_of(mirror, at);
@@ -286,7 +281,7 @@ bool lsp_mirror_pos_from_byte(
 /**
  * convert an LSP position into a byte offset clamped to document and line bounds.
  */
-u64 lsp_mirror_byte_from_pos(const LspMirror* mirror, LspEncoding encoding, LspPos target) {
+u64 lsp_mirror_to_byte(const LspMirror* mirror, LspEncoding encoding, LspPos target) {
     u64 lines = lsp_mirror_line_count(mirror);
     if (target.line >= lines) {
         return byte_buffer_length(mirror->text);
@@ -382,9 +377,8 @@ static ExecStatus emit_edits(
         inserted_end -= edit->ins_len;
         LspPos start = { 0 };
         LspPos end = { 0 };
-        bool start_ok = lsp_mirror_pos_from_byte(mirror, apply->encoding, edit->pos, &start);
-        bool end_ok =
-            lsp_mirror_pos_from_byte(mirror, apply->encoding, edit->pos + edit->del_len, &end);
+        bool start_ok = lsp_mirror_to_pos(mirror, apply->encoding, edit->pos, &start);
+        bool end_ok = lsp_mirror_to_pos(mirror, apply->encoding, edit->pos + edit->del_len, &end);
         if (!start_ok || !end_ok) {
             *out_need_full = true;
             return STATUS_OK;

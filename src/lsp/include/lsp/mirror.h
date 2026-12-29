@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-26
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -76,12 +76,12 @@ ByteSlice lsp_mirror_line(const LspMirror* mirror, u64 line);
  *
  * returns false when byte falls between CR and LF or when line/column exceeds INT32_MAX.
  */
-bool lsp_mirror_pos_from_byte(const LspMirror* mirror, LspEncoding encoding, u64 byte, LspPos* out);
+bool lsp_mirror_to_pos(const LspMirror* mirror, LspEncoding encoding, u64 byte, LspPos* out);
 
 /**
  * map an LSP position to a byte offset, clamping past line or document end.
  */
-u64 lsp_mirror_byte_from_pos(const LspMirror* mirror, LspEncoding encoding, LspPos target);
+u64 lsp_mirror_to_byte(const LspMirror* mirror, LspEncoding encoding, LspPos target);
 
 /**
  * apply a sorted disjoint edit batch and optionally emit reverse-order content changes.

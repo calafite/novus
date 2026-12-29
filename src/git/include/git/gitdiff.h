@@ -142,7 +142,7 @@ void git_hunk_list_destroy(GitHunkList* list);
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments, or
  * STATUS_ERR_OOM / STATUS_ERR_OVERFLOW on allocation failure
  */
-[[nodiscard]] ExecStatus git_hunk_build_apply_patch(
+[[nodiscard]] ExecStatus git_hunk_apply_patch(
     Allocator allocator,
     ByteSlice rel_path,
     const GitHunkList* list,
