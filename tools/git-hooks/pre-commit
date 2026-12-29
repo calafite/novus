@@ -13,7 +13,7 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
-mapfile -t all_staged < <(git diff --cached --name-only --diff-filter=ACM)
+mapfile -t all_staged < <(git diff --cached --name-only --diff-filter=ACMR)
 if [ "${#all_staged[@]}" -eq 0 ]; then
     exit 0
 fi
@@ -38,6 +38,7 @@ declare -a emdash_staged=()
 declare -a script_staged=()
 declare -a ruby_staged=()
 declare -a format_staged=()
+declare -a test_staged=()
 declare -a src_staged=()
 declare -a tidy_candidates=()
 encap_changed=0
@@ -66,6 +67,11 @@ for file in "${all_staged[@]}"; do
     case "$file" in
         src/*.c | src/*.h)
             src_staged+=("$file")
+            ;;
+    esac
+    case "$file" in
+        tests/*.c | tests/*.h)
+            test_staged+=("$file")
             ;;
     esac
     case "$file" in
@@ -132,6 +138,10 @@ fi
 
 if [ "${#src_staged[@]}" -gt 0 ]; then
     PYTHONDONTWRITEBYTECODE=1 python3 tools/check_conventions.py --paths "${src_staged[@]}" --check-dag
+fi
+
+if [ "${#test_staged[@]}" -gt 0 ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/check_conventions.py --paths "${test_staged[@]}"
 fi
 
 if [ "${#tidy_candidates[@]}" -gt 0 ] && [ "${NOVUS_SKIP_TIDY:-0}" != "1" ]; then

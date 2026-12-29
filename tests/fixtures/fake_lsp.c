@@ -3,11 +3,11 @@
  * created: 2026-11-27
  * modified: 2026-12-29
  */
-#include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "unit/test_harness.h"
 
 #include <poll.h>
 #include <stdio.h>
@@ -113,7 +113,7 @@ static const yyjson_alc* json_alc(void) {
  */
 static ByteBuffer* bytes_new(void) {
     ByteBuffer* buffer = nullptr;
-    if (byte_buffer_create(allocator_heap(), 0U, &buffer) != STATUS_OK) {
+    if (byte_buffer_create(test_allocator(), 0U, &buffer) != STATUS_OK) {
         exit(70);
     }
     return buffer;

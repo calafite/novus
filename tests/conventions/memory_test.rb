@@ -108,4 +108,71 @@ class MemoryTest < Conventions::TestCase
     result = run_check('--paths', *AMBIENT_SOURCES.keys)
     assert_issues(result, [['src/editor/src/ambient_bad.c', 12, 'no-ambient-heap']])
   end
+
+  # allows only the exact composition-root body in the designated test header.
+  def test_allocator_boundary
+    write_source('tests/unit/test_harness.h', <<~C)
+      /**
+       * returns the shared test allocator.
+       */
+      static inline Allocator test_allocator(void) {
+          return allocator_heap();
+      }
+    C
+
+    assert_clean('--paths', 'tests/unit/test_harness.h')
+  end
+
+  # rejects the authorized call from every other path.
+  def test_allocator_wrong_path
+    write_source('tests/unit/not_harness.h', <<~C)
+      /**
+       * returns the shared test allocator.
+       */
+      static inline Allocator test_allocator(void) {
+          return allocator_heap();
+      }
+    C
+
+    result = run_check('--paths', 'tests/unit/not_harness.h')
+    assert_rule_lines(result, 'tests/unit/not_harness.h', 'no-ambient-heap', [10])
+  end
+
+  # rejects the authorized function when its body contains extra behavior.
+  def test_allocator_wrong_body
+    write_source('tests/unit/test_harness.h', <<~C)
+      /**
+       * returns the shared test allocator.
+       */
+      static inline Allocator test_allocator(void) {
+          Allocator allocator = allocator_heap();
+          return allocator;
+      }
+    C
+
+    result = run_check('--paths', 'tests/unit/test_harness.h')
+    assert_rule_lines(result, 'tests/unit/test_harness.h', 'no-ambient-heap', [10])
+  end
+
+  # rejects a second ambient heap call even beside the authorized definition.
+  def test_allocator_duplicate
+    write_source('tests/unit/test_harness.h', <<~C)
+      /**
+       * returns the shared test allocator.
+       */
+      static inline Allocator test_allocator(void) {
+          return allocator_heap();
+      }
+
+      /**
+       * returns another allocator.
+       */
+      static inline Allocator other_allocator(void) {
+          return allocator_heap();
+      }
+    C
+
+    result = run_check('--paths', 'tests/unit/test_harness.h')
+    assert_rule_lines(result, 'tests/unit/test_harness.h', 'no-ambient-heap', [17])
+  end
 end

@@ -2,7 +2,7 @@
 # created: 2026-12-29
 # modified: 2026-12-29
 
-"""End-to-end tests for Novus pre-commit and commit-msg git hooks."""
+"""end-to-end tests for Novus pre-commit and commit-msg git hooks."""
 
 import json
 import os
@@ -42,10 +42,10 @@ COMPLIANT_C = (
 
 
 class GitHooksTest(unittest.TestCase):
-    """Verify fail-closed behavior of pre-commit and commit-msg hooks."""
+    """verify fail-closed behavior of pre-commit and commit-msg hooks."""
 
     def setUp(self):
-        """Create an isolated git repository configured with copied hooks."""
+        """create an isolated git repository configured with copied hooks."""
         self.temp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.temp.name)
         hooks_dir = self.root / "tools" / "git-hooks"
@@ -65,18 +65,18 @@ class GitHooksTest(unittest.TestCase):
         self.run_git("config", "core.hooksPath", "tools/git-hooks")
 
     def tearDown(self):
-        """Delete the isolated git repository."""
+        """delete the isolated git repository."""
         self.temp.cleanup()
 
     def write_file(self, rel_path, content):
-        """Write UTF-8 content to a file inside the temporary repository."""
+        """write UTF-8 content to a file inside the temporary repository."""
         target = self.root / rel_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return target
 
     def run_git(self, *args, env_overrides=None):
-        """Execute git in the temporary repository with controlled environment."""
+        """execute git in the temporary repository with controlled environment."""
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
         if env_overrides:
             for key, value in env_overrides.items():
@@ -94,7 +94,7 @@ class GitHooksTest(unittest.TestCase):
         )
 
     def stage_and_commit(self, rel_path, content, message, env_overrides=None):
-        """Write, stage, and attempt to commit a single file."""
+        """write, stage, and attempt to commit a single file."""
         self.write_file(rel_path, content)
         self.run_git("add", "--", rel_path)
         env = {"NOVUS_SKIP_TIDY": "1", "NOVUS_SKIP_ENCAP": "1"}
@@ -103,7 +103,7 @@ class GitHooksTest(unittest.TestCase):
         return self.run_git("commit", "-m", message, env_overrides=env)
 
     def test_compliant_c_script_markdown_and_message_succeed(self):
-        """Allow compliant C, script, Markdown, and commit message."""
+        """allow compliant C, script, Markdown, and commit message."""
         self.write_file("src/core/src/sample.c", COMPLIANT_C)
         self.write_file("tools/helper.sh", SCRIPT_HEADER + "echo ok\n")
         self.write_file("docs/note.md", "# Notes\n\nPlain technical note.\n")
@@ -116,8 +116,98 @@ class GitHooksTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_clean_staged_test_c_and_header_pass(self):
+        """allow compliant staged test C and header files through pre-commit."""
+        self.write_file("tests/unit/clean_test.c", COMPLIANT_C)
+        self.write_file("tests/unit/clean_test.h", COMPLIANT_C)
+        self.run_git("add", "--", "tests/unit/clean_test.c", "tests/unit/clean_test.h")
+        result = self.run_git(
+            "commit",
+            "-m",
+            "test: add clean test fixtures",
+            env_overrides={"NOVUS_SKIP_TIDY": "1", "NOVUS_SKIP_ENCAP": "1"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_staged_test_c_violation_is_rejected(self):
+        """reject a staged test C violation and report its path."""
+        invalid_c = (
+            HEADER
+            + "/**\n * return the ambient heap.\n */\n"
+            + "void* test_heap(void) {\n"
+            + "    return allocator_heap();\n"
+            + "}\n"
+        )
+        result = self.stage_and_commit(
+            "tests/unit/invalid_test.c",
+            invalid_c,
+            "test: add invalid c fixture",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(
+            result.stderr,
+            r"(?m)^tests/unit/invalid_test\.c:\d+: no-ambient-heap:",
+        )
+
+    def test_staged_test_header_violation_is_rejected(self):
+        """reject a staged test header violation and report its path."""
+        invalid_h = (
+            HEADER
+            + "/**\n * return the ambient heap.\n */\n"
+            + "void* test_heap(void) {\n"
+            + "    return allocator_heap();\n"
+            + "}\n"
+        )
+        result = self.stage_and_commit(
+            "tests/unit/invalid_test.h",
+            invalid_h,
+            "test: add invalid header fixture",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(
+            result.stderr,
+            r"(?m)^tests/unit/invalid_test\.h:\d+: no-ambient-heap:",
+        )
+
+    def test_staged_test_rename_violation_is_rejected(self):
+        """check a renamed staged C file under its new path."""
+        config = self.run_git("config", "diff.renames", "true")
+        self.assertEqual(config.returncode, 0, config.stderr)
+        self.write_file("tests/unit/before_test.c", COMPLIANT_C)
+        self.run_git("add", "--", "tests/unit/before_test.c")
+        initial = self.run_git(
+            "commit",
+            "-m",
+            "test: add valid fixture",
+            env_overrides={"NOVUS_SKIP_TIDY": "1", "NOVUS_SKIP_ENCAP": "1"},
+        )
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+
+        self.run_git("mv", "tests/unit/before_test.c", "tests/unit/after_test.c")
+        renamed = COMPLIANT_C.replace("return left + right;", "return allocator_heap();")
+        self.write_file("tests/unit/after_test.c", renamed)
+        self.run_git("add", "--", "tests/unit/after_test.c")
+        status = self.run_git("diff", "--cached", "--name-status")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertRegex(
+            status.stdout,
+            r"^R\d+\ttests/unit/before_test\.c\ttests/unit/after_test\.c\n$",
+        )
+
+        result = self.run_git(
+            "commit",
+            "-m",
+            "test: rename invalid fixture",
+            env_overrides={"NOVUS_SKIP_TIDY": "1", "NOVUS_SKIP_ENCAP": "1"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(
+            result.stderr,
+            r"(?m)^tests/unit/after_test\.c:\d+: no-ambient-heap:",
+        )
+
     def test_pre_commit_rejects_long_function_name(self):
-        """Reject function names exceeding word and character caps."""
+        """reject function names exceeding word and character caps."""
         content = (
             HEADER
             + "/**\n * compute total value.\n */\n"
@@ -130,7 +220,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("func-name", result.stderr)
 
     def test_pre_commit_rejects_stray_line_comment(self):
-        """Reject stray double-slash inline comments."""
+        """reject stray double-slash inline comments."""
         content = (
             HEADER
             + "/**\n * return constant value.\n */\n"
@@ -144,7 +234,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("inline-comment", result.stderr)
 
     def test_pre_commit_rejects_line_over_100_chars(self):
-        """Reject lines exceeding the 100-column limit even after formatting."""
+        """reject lines exceeding the 100-column limit even after formatting."""
         long_name = "a" * 105
         content = (
             HEADER
@@ -159,7 +249,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("line-length", result.stderr)
 
     def test_pre_commit_rejects_nesting_depth_over_four(self):
-        """Reject functions nested more than four brace levels deep."""
+        """reject functions nested more than four brace levels deep."""
         content = (
             HEADER
             + "/**\n * check deep nesting.\n */\n"
@@ -183,7 +273,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("nesting-depth", result.stderr)
 
     def test_pre_commit_rejects_ternary_operator(self):
-        """Reject ternary expressions in C source files."""
+        """reject ternary expressions in C source files."""
         content = (
             HEADER
             + "/**\n * pick larger value.\n */\n"
@@ -196,7 +286,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("no-ternary", result.stderr)
 
     def test_pre_commit_rejects_stacked_condition(self):
-        """Reject if conditions stacking three or more boolean clauses."""
+        """reject if conditions stacking three or more boolean clauses."""
         content = (
             HEADER
             + "/**\n * check three flags.\n */\n"
@@ -212,7 +302,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("complex-condition", result.stderr)
 
     def test_pre_commit_rejects_emdash_in_markdown(self):
-        """Reject U+2014 em-dashes in staged Markdown files."""
+        """reject U+2014 em-dashes in staged Markdown files."""
         result = self.stage_and_commit(
             "docs/bad.md",
             "# Heading\n\nText with \u2014 dash.\n",
@@ -222,7 +312,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("em-dash", result.stderr)
 
     def test_pre_commit_rejects_missing_script_header(self):
-        """Reject staged script files missing metadata headers."""
+        """reject staged script files missing metadata headers."""
         result = self.stage_and_commit(
             "tools/missing_header.sh",
             "#!/usr/bin/env bash\necho hi\n",
@@ -232,7 +322,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("header", result.stderr)
 
     def test_pre_commit_rejects_sloppy_ruby_style(self):
-        """Reject staged Ruby files violating style rules."""
+        """reject staged Ruby files violating style rules."""
         ruby_header = (
             "# author: Walter Linhares\n"
             "# created: 2026-12-29\n"
@@ -247,7 +337,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("ruby-quotes", result.stderr)
 
     def test_pre_commit_rejects_ruby_syntax_error(self):
-        """Reject staged Ruby files failing ruby -c syntax validation."""
+        """reject staged Ruby files failing ruby -c syntax validation."""
         ruby_header = (
             "# author: Walter Linhares\n"
             "# created: 2026-12-29\n"
@@ -262,7 +352,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("syntax error", result.stderr.lower())
 
     def test_pre_commit_fails_closed_when_clang_format_missing(self):
-        """Fail when clang-format binary is missing instead of silently skipping."""
+        """fail when clang-format binary is missing instead of silently skipping."""
         result = self.stage_and_commit(
             "src/core/src/sample.c",
             COMPLIANT_C,
@@ -273,7 +363,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("not found", result.stderr)
 
     def test_pre_commit_fails_closed_when_clang_tidy_missing(self):
-        """Fail when clang-tidy binary is missing on staged C source."""
+        """fail when clang-tidy is missing on staged C source."""
         result = self.stage_and_commit(
             "src/core/src/sample.c",
             COMPLIANT_C,
@@ -287,7 +377,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("not found", result.stderr)
 
     def test_pre_commit_fails_closed_without_clang_compdb(self):
-        """Fail when no Clang compile_commands.json exists for staged C source."""
+        """fail when no Clang compile_commands.json exists for staged C source."""
         gcc_dir = self.root / "build"
         gcc_dir.mkdir()
         (gcc_dir / "compile_commands.json").write_text(
@@ -312,19 +402,19 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("CC=clang meson setup build-asan --buildtype=debug", result.stderr)
 
     def test_commit_msg_rejects_non_conventional_subject(self):
-        """Reject commit messages missing Conventional Commits prefix."""
+        """reject commit messages missing Conventional Commits prefix."""
         result = self.stage_and_commit("docs/ok.md", "# Ok\n", "update docs")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Conventional Commits", result.stderr)
 
     def test_commit_msg_rejects_trailing_period(self):
-        """Reject commit subjects ending with a period."""
+        """reject commit subjects ending with a period."""
         result = self.stage_and_commit("docs/ok.md", "# Ok\n", "docs: add note.")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("period", result.stderr)
 
     def test_commit_msg_rejects_emdash_in_subject_and_body(self):
-        """Reject U+2014 em-dashes in commit subjects and bodies."""
+        """reject U+2014 em-dashes in commit subjects and bodies."""
         bad_subject = self.stage_and_commit(
             "docs/ok.md",
             "# Ok\n",
@@ -345,7 +435,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("em-dash", bad_body.stderr)
 
     def test_commit_msg_rejects_co_authored_by_trailer(self):
-        """Reject Co-Authored-By trailers regardless of letter casing."""
+        """reject Co-Authored-By trailers regardless of letter casing."""
         result = self.stage_and_commit(
             "docs/ok.md",
             "# Ok\n",

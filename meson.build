@@ -944,6 +944,7 @@ if yy_dep.found()
         'fake_lsp',
         ['tests/fixtures/fake_lsp.c'],
         dependencies: [novus_core_base_dep, yy_dep],
+        include_directories: include_directories('tests'),
     )
 
     test_lsp = executable(

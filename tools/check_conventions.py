@@ -116,6 +116,8 @@ AMBIENT_HEAP_ALLOWED = frozenset({
     "src/editor/src/app.c",
 })
 
+TEST_ALLOCATOR_PATH = "tests/unit/test_harness.h"
+
 TYPES_HEADER_ALLOWED = frozenset({
     "src/core/include/core/types.h",
 })
@@ -434,18 +436,21 @@ def normalize_path(root, raw_path):
         raise CheckError(f"path outside repository root: {raw_path}") from error
 
 
-def collect_sources(root, excluded):
-    """Return sorted hand-authored C and header files under src."""
-    source_dir = root / "src"
-    if not source_dir.is_dir():
-        raise CheckError("missing src directory")
+def collect_sources(root, excluded, directories=("src",)):
+    """Return sorted hand-authored C and header files from selected trees."""
     paths = []
-    for entry in source_dir.rglob("*"):
-        if not entry.is_file() or entry.suffix not in SOURCE_SUFFIXES:
+    for directory in directories:
+        source_dir = root / directory
+        if not source_dir.is_dir():
+            if directory == "src":
+                raise CheckError("missing src directory")
             continue
-        rel = entry.relative_to(root).as_posix()
-        if rel not in excluded:
-            paths.append(rel)
+        for entry in source_dir.rglob("*"):
+            if not entry.is_file() or entry.suffix not in SOURCE_SUFFIXES:
+                continue
+            rel = entry.relative_to(root).as_posix()
+            if rel not in excluded:
+                paths.append(rel)
     return sorted(paths)
 
 
@@ -951,19 +956,41 @@ def check_allocs(path, masked, offsets):
     return issues
 
 
-def check_ambient_heap(path, masked, offsets):
+def check_ambient_heap(path, masked, offsets, functions):
     """Reject ambient allocator_heap calls outside the allocator module and composition root."""
     if path in AMBIENT_HEAP_ALLOWED:
         return []
+    matches = list(AMBIENT_HEAP.finditer(masked))
+    if path == TEST_ALLOCATOR_PATH:
+        authorized = []
+        for item in functions:
+            if not item["is_definition"] or item["name"] != "test_allocator":
+                continue
+            body_start = item["body_start"]
+            body_end = find_matching(masked, body_start, "{", "}")
+            if body_end == -1:
+                continue
+            body = masked[body_start:body_end + 1]
+            if re.fullmatch(r"\{\s*return\s+allocator_heap\s*\(\s*\)\s*;\s*\}", body):
+                authorized.append((body_start, body_end))
+        if len(authorized) == 1:
+            body_start, body_end = authorized[0]
+            matches = [
+                match
+                for match in matches
+                if not body_start <= match.start() <= body_end
+            ]
     issues = []
-    for match in AMBIENT_HEAP.finditer(masked):
+    for match in matches:
         line = line_number(offsets, match.start())
         issues.append(
             format_issue(
                 path,
                 line,
                 "no-ambient-heap",
-                "direct call to allocator_heap is forbidden outside allocator.c and app.c",
+                "allocator_heap is allowed only in src/core/include/core/allocator.h, "
+                "src/core/src/allocator.c, src/editor/src/app.c, or the exact test_allocator() body in "
+                "tests/unit/test_harness.h",
             )
         )
     return issues
@@ -1261,7 +1288,7 @@ def check_file(root, path, strict_names, density_limits, func_name_limits, max_l
     issues.extend(check_inline_comments(path, raw_bytes, inline_comments, offsets))
     issues.extend(check_line_length(path, text, max_line_len))
     issues.extend(check_allocs(path, masked, offsets))
-    issues.extend(check_ambient_heap(path, masked, offsets))
+    issues.extend(check_ambient_heap(path, masked, offsets, functions))
     issues.extend(check_numeric_types(path, masked, offsets))
     issues.extend(check_raw_casts(path, body_code, no_comments, offsets))
     issues.extend(check_docs(path, text, doc_blocks, functions, offsets))
@@ -2232,7 +2259,9 @@ def build_parser():
         nargs="+",
         help="specific repository-relative files to scan for U+2014 em-dashes",
     )
-    parser.add_argument("--all", action="store_true", help="check all files under src")
+    parser.add_argument(
+        "--all", action="store_true", help="check hand-authored C and headers under src and tests"
+    )
     parser.add_argument(
         "--check-dag",
         action="store_true",
@@ -2330,7 +2359,7 @@ def main(arguments):
         func_name_limits = (options.max_func_words, options.max_func_chars)
         selected = []
         if options.all:
-            selected.extend(collect_sources(root, excluded))
+            selected.extend(collect_sources(root, excluded, ("src", "tests")))
         if options.paths:
             for raw_path in options.paths:
                 normalized = normalize_path(root, raw_path)

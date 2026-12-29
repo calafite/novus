@@ -38,7 +38,7 @@ python3 -m unittest tests/test_source_headers.py tests/test_encapsulation.py tes
 ruby tests/conventions/run.rb
 ```
 
-`tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length, name, and parameter limits, line length, nesting depth, inline comments, banned constructs (including `no-ambient-heap`), and the acyclic module DAG across all 14 static libraries under `src/` (including `novus_script`). Pass `--script-paths` to validate script, git-hook, and `meson.build` headers, or `--check-emdash` to scan arbitrary files for em-dashes. `tools/check_encapsulation.py` compiles 71 probes (2 positive standalone-header probes covering 53 public headers plus `AppConfig`, 44 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) to verify encapsulation across all public include paths.
+`tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length, name, and parameter limits, line length, nesting depth, inline comments, and banned constructs (including `no-ambient-heap`) across hand-authored C and headers under `src/` and `tests/`. Generated files listed in `.clang-format-ignore` remain excluded. The acyclic module DAG inventory stays limited to all 14 static libraries under `src/` (including `novus_script`); tests may consume private interfaces by design. The only test-side ambient heap call allowed is the exact `test_allocator()` composition root in `tests/unit/test_harness.h`. Pass `--script-paths` to validate script, git-hook, and `meson.build` headers, or `--check-emdash` to scan arbitrary files for em-dashes. `tools/check_encapsulation.py` compiles 71 probes (2 positive standalone-header probes covering 53 public headers plus `AppConfig`, 44 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) to verify encapsulation across all public include paths.
 
 Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer before sending code
 changes. Unit tests and the randomized fuzzers are expected to be clean:
@@ -65,11 +65,11 @@ disabling a test. New behavior needs a test, and a bug fix needs a test that fai
 - The `pre-commit` hook in `tools/git-hooks/` is fail-closed and requires `python3`, `clang-format`,
   and `clang-tidy` with a Clang `compile_commands.json` (`build-asan` or `build`, or
   `NOVUS_COMPDB_DIR`). On staged files it runs em-dash checks (`--check-emdash`), script/hook/build
-  header checks (`--script-paths`), `clang-format`, conventions and DAG checks (`--check-dag`),
-  `clang-tidy` (including unused-header checks via `misc-include-cleaner`) on compiled `src/*.c`
-  files, and `tools/check_encapsulation.py` when public headers under `src/*/include/` change.
-  Generated files listed in `.clang-format-ignore` are skipped for formatting, convention, and
-  tidy checks.
+  header checks (`--script-paths`), `clang-format`, conventions on staged C and headers under
+  `src/` and `tests/`, the production-only DAG check (`--check-dag`), `clang-tidy` (including
+  unused-header checks via `misc-include-cleaner`) on compiled `src/*.c` files, and
+  `tools/check_encapsulation.py` when public headers under `src/*/include/` change. Generated
+  files listed in `.clang-format-ignore` are skipped for formatting, convention, and tidy checks.
 - CI runs clang-tidy (`.clang-tidy`) on the changed `src/*.c` files only, configuring its
   compile database with matching `clang-21`. `bugprone-*` and `clang-analyzer-*` findings fail the
   build, including `bugprone-branch-clone` and `bugprone-easily-swappable-parameters`
@@ -180,8 +180,10 @@ check uses the same changed-file scope as the formatting job; to reproduce a run
   (`src/core/src/mem.c` and `src/core/src/arena.c`). Allocate through the injected `Allocator`
   vtable, typed allocation helpers (`allocator_new`, `allocator_array`, `allocator_delete`,
   `arena_new`, `arena_array`), arenas (including inline fixed arenas), paged chunks, or slab pools.
-  Do not call `allocator_heap()` outside `src/core/src/allocator.c` and `src/editor/src/app.c`
-  (enforced by `no-ambient-heap` in `tools/check_conventions.py`).
+  The `no-ambient-heap` check allows `allocator_heap()` only in its declaration header
+  (`src/core/include/core/allocator.h`), implementation (`src/core/src/allocator.c`), application
+  composition root (`src/editor/src/app.c`), and the exact `test_allocator()` wrapper in
+  `tests/unit/test_harness.h`.
 - Test allocation failure paths and leaks with `FaultAllocator` (`tests/unit/fault_allocator.h`)
   and `tests/unit/test_oom.c`. Drive event-loop scenarios deterministically through `AppHostPort`
   (`src/editor/src/app_port.h`) and `app_run_with_host` as in `tests/unit/test_app_loop.c`.

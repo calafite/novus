@@ -37,4 +37,40 @@ class CliTest < Conventions::TestCase
       assert_exit(result, 2, "#{flag} #{value} should fail with exit 2")
     end
   end
+
+  # scans ordinary test C and headers while excluding the exact generated header.
+  def test_all_test_sources
+    write_text(
+      '.clang-format-ignore',
+      "#{Conventions::IGNORE_CONTENT}tests/unit/ucd_grapheme_test_cases.h\n"
+    )
+    write_source('tests/unit/ordinary_test.c', <<~C)
+      /**
+       * returns the ambient heap.
+       */
+      void* ordinary_test(void) {
+          return allocator_heap();
+      }
+    C
+    write_source('tests/unit/ordinary_test.h', <<~C)
+      /**
+       * returns the ambient heap.
+       */
+      void* ordinary_header(void) {
+          return allocator_heap();
+      }
+    C
+    write_text('tests/unit/ucd_grapheme_test_cases.h', <<~C)
+      void* generated_cases(void) { return malloc(1); }
+    C
+
+    result = run_check('--all')
+    assert_issues(
+      result,
+      [
+        ['tests/unit/ordinary_test.c', 10, 'no-ambient-heap'],
+        ['tests/unit/ordinary_test.h', 10, 'no-ambient-heap']
+      ]
+    )
+  end
 end

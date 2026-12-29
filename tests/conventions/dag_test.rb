@@ -55,6 +55,34 @@ class DagTest < Conventions::TestCase
     assert_clean('--paths', 'src/buffer/valid.c', 'src/script/ok.c', '--check-dag')
   end
 
+  # checks test sources for conventions while keeping DAG inventory src-only.
+  def test_dag_scope
+    write_source('src/core/dag_regression.c', "#include \"term/term.h\"\n")
+    write_source('tests/unit/dag_regression.c', <<~C)
+      #include "editor/app.h"
+
+      /**
+       * returns the ambient heap.
+       */
+      void* test_value(void) {
+          return allocator_heap();
+      }
+    C
+
+    result = run_check('--all', '--check-dag')
+    assert_issues(
+      result,
+      [
+        ['src/core/dag_regression.c', 6, 'dag'],
+        ['tests/unit/dag_regression.c', 12, 'no-ambient-heap']
+      ]
+    )
+    test_dag = result.issues.any? do |issue|
+      issue.path == 'tests/unit/dag_regression.c' && issue.rule == 'dag'
+    end
+    refute test_dag
+  end
+
   # skips generated files listed in clang-format-ignore across all modes.
   def test_format_ignore_skip
     write_text(
