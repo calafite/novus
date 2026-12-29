@@ -1,0 +1,71 @@
+# author: Walter Linhares
+# created: 2026-12-29
+# modified: 2026-12-29
+
+name: CI images
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - .github/ci/Dockerfile
+      - .github/workflows/ci-image.yml
+  workflow_dispatch:
+
+# one publisher at a time, so two branches cannot both find a tag missing and
+# then overwrite each other.
+concurrency:
+  group: ci-image
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: publish ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [gcc, clang, lint]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to the container registry
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" \
+            | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push unless published
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          digest="$(sha256sum .github/ci/Dockerfile | cut -c1-12)"
+          image="ghcr.io/calafite/novus-ci:${TARGET}-${digest}"
+          # only a definite "not there" answer may lead to a push; any other
+          # registry error fails the job instead of risking an overwrite.
+          if lookup="$(docker manifest inspect "$image" 2>&1)"; then
+            echo "$image is already published; leaving it unchanged"
+            exit 0
+          fi
+          case "$lookup" in
+            *"manifest unknown"* | *"no such manifest"*) ;;
+            *)
+              printf 'cannot tell whether %s exists: %s\n' "$image" "$lookup" >&2
+              exit 1
+              ;;
+          esac
+          docker build --target "$TARGET" --tag "$image" .github/ci
+          docker push "$image"
