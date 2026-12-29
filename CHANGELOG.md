@@ -7,6 +7,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+### Added
+
+#### Editing and interface
+
+- Selection-aware `:toggle-comment` using configured comment prefixes, stock C, Rust, Python, and
+  shell prefixes, and one undo step across multicursor edits.
+- Git diff gutter signs (added, modified, removed lines) refreshed in the background, with the
+  `git_signs` option, `git_sign_baseline` (`index` by default or `head` for net changes against
+  `HEAD`), `git_add`, `git_change`, and `git_delete` theme slots, and `]g`/`[g` hunk navigation.
+- Command, search, and filter prompt history recalled with Up and Down.
+- Which-key popup listing pending key prefix continuations, plus a register preview.
+- `:messages` command to review past status and error messages.
+- Quote-aware command-line completion, and `:map` action-name completion.
+
+#### Languages and configuration
+
+- Table-driven generic lexer highlighting Python, Rust, Go, JavaScript, TypeScript, YAML, Lua,
+  Makefile, and SQL out of the box, carrying multi-line comments and strings across lines while
+  giving precedence to installed tree-sitter grammars and dedicated lexers.
+- Hover popup markdown rendering for fenced code, inline code, headings, bold, italic, and lists,
+  wrapped by grapheme cluster and display width, ending with `[truncated]` when cut at the limit.
+- Syntax highlighting for language-tagged fenced code in hover and inlay documentation popups.
+- LSP semantic token highlighting.
+- Exact-anchor inlay-hint tooltips, semantic theme colors for type and parameter hints (falling
+  back to the ordinary inlay color), and `gd` navigation through hint label-part locations.
+- `:grammar-install` command and built-in grammar catalog, including pinned optional tree-sitter
+  grammars for Java (`.java`) and Ruby (`.rb` and `ruby` shebangs).
+- `:languages` read-only discovery report for built-in lexers and optional catalog grammars.
+- Structured `:config-errors` location picker jumping to the file, line, and column of each issue,
+  with severity glyphs (`✗` error, `▲` warning; `E` and `W` under `set noicons`), closest-key
+  suggestions for unknown `languages.toml` keys, separate error and warning counts at startup, and
+  a `... and N more` marker when capped.
+
+#### Architecture, build, and tooling
+
+- 13 acyclic per-layer Meson static libraries enforced by `tools/check_conventions.py --all --check-dag`.
+- Opaque forward-declared ADTs across all modules (including full `Lsp` opacity), backed by
+  explicit `Allocator` dependency injection (`allocator_heap()`, `allocator_from_arena()`, and the
+  `no-ambient-heap` gate).
+- `ByteBuffer` growable byte container replacing the removed `HeapBuf`.
+- `FaultAllocator` harness (`tests/unit/fault_allocator.h`) and `oom` allocation-failure sweep
+  suite (`tests/unit/test_oom.c`).
+- Segregated ports and polymorphic interfaces (`TextSource`, `HighlightProvider`, `BufferObserver`,
+  `LspHostPort`, `ConfigPort`, and `AppHostPort`), explicit FSM transitions, and shared Liskov
+  contract suites (`tests/unit/contract_test_util.h`).
+- `Workspace` decomposition into opaque `Session` and `MsgLog` records, with
+  `src/editor/include/editor/app.h` as the sole public header of `novus_editor`.
+- POSIX signal-pipe plumbing isolated in `src/term/src/tty_signal.c`, leaving `tty.c` free of
+  mutable globals.
+- Deterministic headless event-loop test suite (`tests/unit/test_app_loop.c`) driving
+  `app_run_with_host` through `AppHostPort`.
+- Default `buildtype=release` and `b_ndebug=if-release` configuration, maximum supported strict
+  warning flags in `meson.build`, `-fvisibility=hidden`, and 70 public-header encapsulation probes
+  in `tools/check_encapsulation.py`.
+- Enabled `bugprone-branch-clone`, `misc-use-internal-linkage`, and
+  `bugprone-easily-swappable-parameters` (`MinimumLength: 3`) in `.clang-tidy`.
+- `clang-format` changed-files check, `clang-tidy` changed-files CI job, `commit-msg` hook
+  enforcing Conventional Commits, and CI validation of source metadata headers and dates.
+- Architecture decision records 0001 through 0013, C4 diagrams, arc42 map, and contributor guides
+  under `docs/`.
+
+### Changed
+
+- `:lsp-info` reports the originally focused named document's hover and inlay-hint capability state.
+- Errors in the `rc` file are reported with line numbers, and loading continues past them.
+- The statusline prioritizes file path and diagnostics when space is short.
+- The file picker respects `.gitignore`.
+- Default Meson builds now use `buildtype=release` (`-O3`, `-DNDEBUG` via `b_ndebug=if-release`).
+
+### Fixed
+
+- `flush_pending_esc` sets `needs_render` when dispatching a standalone Escape so the frame redraws.
+- Release-only unused symbols under `-DNDEBUG` eliminated, and strict compiler warnings resolved
+  across source and test files.
+- CI `clang-tidy` job builds its compilation database with matching `clang-21`.
+- Language-tagged hover code keeps multiline lexer state when tab expansion exceeds the lexer line
+  bound.
+- `gd` skips hint targets that cannot be opened or jumped to quietly, then tries the next hint
+  target or ordinary definition navigation.
+- Markdown hover fence sizing, line caps, grapheme wrapping, and UTF-8 cuts hardened.
+- Key validation stays active in release builds.
+- Release builds compile cleanly with `-Db_ndebug=true`.
+- Implicit conversion issues in piece-tree cursor depth and surround target flags resolved, and
+  interrupted reads and stream-state termination handled in the `fake_lsp` fixture.
+
+## [0.1.0] - 2026-12-06
+
 ### Added
 
 #### Editing core
@@ -19,8 +108,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keep and remove, and capture substitution.
 - Atomic saves with conflict detection, CRLF and BOM preservation.
 - Async shell filter pipes.
-- Selection-aware `:toggle-comment` uses configured prefixes, stock C, Rust, Python and shell prefixes, and one undo step across multicursor edits.
-- Git diff gutter signs (added, modified, removed lines) computed in the background, with the `git_signs` option, `git_sign_baseline` selector (`index` by default or `head` for net changes against `HEAD`), `git_add`, `git_change` and `git_delete` theme slots, and `]g` and `[g` hunk navigation.
 
 #### Interface
 
@@ -38,61 +125,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Built-in checkpointed incremental lexers for C, shell, Markdown, diff, JSON and TOML, with
   shebang detection.
-- Table-driven generic lexer that highlights Python, Rust, Go, JavaScript, TypeScript, YAML,
-  Lua, Makefile and SQL out of the box, with multi-line comments and strings carried across
-  lines. An installed tree-sitter grammar and the dedicated lexers still take precedence.
 - Optional tree-sitter highlighting from user-supplied grammars (`-Dtreesitter`).
 - Language server client (`-Dlsp`): diagnostics, hover, navigation, completion, signature help,
   formatting, rename, code actions and inlay hints.
-- Hover popup renders the server's markdown: fenced code, inline code, headings, bold, italic and
-  lists, wrapped to the popup width.
-- Hover text ends with a `[truncated]` line when it is cut at the size limit.
 - `languages.toml` configuration for languages, servers, formatters and indentation
   (`-Dlanguages_toml`), with reload without restarting.
-- `:config-errors` jumps to the line and column of a `languages.toml` problem and marks each
-  entry with a severity glyph (`✗` error, `▲` warning). Misspelled `languages.toml` keys now
-  suggest the closest known key (`unknown key; did you mean indent?`). Errors and warnings are
-  counted separately in the start-up message, warnings alone no longer read as errors, the
-  list ends with `... and N more` when it is capped, and `set noicons` shows `E` and `W`.
 
 #### Project
 
 - User documentation under `docs/` and a README.
 - `meson install` support for the binary, man page and documentation.
 - Continuous integration and release workflows, contribution guide and security policy.
-- clang-format configuration with gradual, changed-files-only adoption tooling and CI check.
-- clang-tidy configuration with a changed-files CI job, and a `commit-msg` hook enforcing
-  Conventional Commits.
-- Changed-source C and header files are checked in CI for valid metadata headers and dates.
-
-#### Recent additions
-
-- `:languages` read-only report for discovering built-in lexers and optional catalog grammars.
-- Command, search and filter prompts keep a history of recent entries, recalled with Up and Down.
-- Which-key popup listing the continuations of a pending key prefix, and a register preview.
-- `:messages` command to review past status messages.
-- LSP semantic token highlighting.
-- Exact-anchor inlay-hint tooltips and `gd` navigation through hint label-part locations.
-- Syntax highlighting for language-tagged fenced code in hover and inlay documentation popups.
-- Type and parameter inlay hint labels use their semantic theme colors, with ordinary inlay color fallback.
-- `:grammar-install` command and a built-in grammar catalog for tree-sitter onboarding.
-- Pinned optional Tree-sitter grammars for Java (`.java`) and Ruby (`.rb` and `ruby` shebangs).
-- `:config-errors` opens a location picker; Enter jumps to the offending file and line.
-- Quote-aware command-line completion, and `:map` completes action names.
-
-### Changed
-
-- `:lsp-info` reports the originally focused named document's hover and inlay-hint capability state.
-- Errors in the rc file are reported with line numbers, and loading continues past them.
-- The statusline prioritizes the file path and diagnostics when space is short.
-- The file picker respects `.gitignore`.
 
 ### Fixed
 
-- Language-tagged hover code keeps multiline lexer state when tab expansion exceeds the lexer line bound.
-- `gd` now skips hint targets that cannot be opened or jumped to, then tries the next hint target
-  or ordinary definition navigation without leaving an intermediate failure message.
 - Layout checkpoints are remapped through change sets and retained for untouched lines.
 - Raw byte and control character expansions stay atomic when wrapping.
 - Out-of-bounds scratch pointer in the selection stable sort.
 - Buffer piece-tree store pointers are rebound when the buffer slab grows.
+
+[Unreleased]: https://github.com/calafite/novus/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/calafite/novus/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/calafite/novus/releases/tag/v0.1.0

@@ -4,11 +4,19 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **Add-buffer page.** A fixed-size block (such as 64 KiB) that receives newly typed or pasted text. Pages never move, so byte slices stay valid. See [ADR-0003](adr/0003-arena-slab-paged-memory-model.md).
 
+**Allocator.** The explicit `(vtable, context)` interface used by every library subsystem to allocate, resize, and free memory without calling global heap wrappers directly. See [ADR-0010](adr/0010-opaque-adts-and-allocator-interface.md) and [ADR-0013](adr/0013-session-decomposition-allocator-di-and-app-port.md).
+
 **Anchor / head.** The two byte offsets of a selection. The head is the end motions move; the anchor stays fixed in Select mode. Both are gap positions between bytes. See [editing](editing.md).
+
+**AppHostPort.** The segregated host port decoupling the event loop from POSIX TTY, monotonic clock, and ambient heap calls so tests can drive `app_run_with_host` headlessly. See [ADR-0013](adr/0013-session-decomposition-allocator-di-and-app-port.md).
 
 **Arena.** A bump allocator whose contents are released all at once. Novus has a per-frame scratch arena that resets after rendering. See [ADR-0003](adr/0003-arena-slab-paged-memory-model.md).
 
 **Buffer.** The text of one file or scratch document: piece storage, the current tree root, undo history, file metadata and lexer checkpoints. Distinct from a *view*. See [files-and-buffers](files-and-buffers.md).
+
+**BufferObserver.** The attachable callback interface that lets a buffer broadcast change sets, undo steps, and save events without manual fan-out in the editor. See [ADR-0012](adr/0012-buffer-observer-and-polymorphic-sources.md).
+
+**ByteBuffer.** The opaque, allocator-backed growable byte container that replaces the removed `HeapBuf`. See [ADR-0010](adr/0010-opaque-adts-and-allocator-interface.md).
 
 **Change set.** The ordered `(pos, deleted_len, inserted_len)` triples of one committed transaction, used to remap every stored position. See [ADR-0002](adr/0002-change-sets-and-position-mapping.md).
 
@@ -33,6 +41,8 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 **Grapheme cluster.** A user-perceived character, which may be several codepoints (emoji sequences, combining marks). Cursor motion moves by grapheme. See [DESIGN.md](../DESIGN.md), "Lossless UTF-8 & Embedded Unicode Tables".
 
 **Highlight query.** A tree-sitter query file (`highlights.scm`) whose captures are mapped to theme faces.
+
+**HighlightProvider.** The polymorphic budgeted highlighting interface shared by built-in lexers, tree-sitter grammars, and the composite editor highlighter. See [ADR-0012](adr/0012-buffer-observer-and-polymorphic-sources.md).
 
 **Jump list.** The history of positions visited by jumps such as go-to-definition, remapped through change sets.
 
@@ -76,9 +86,13 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **Selection.** A half-open byte range `[min(anchor, head), max(anchor, head))` on which commands act. Novus selects first and then acts. See [editing](editing.md).
 
+**Session.** The opaque record extracted from `Workspace` that owns open buffers, views, and the split tree. See [ADR-0013](adr/0013-session-decomposition-allocator-di-and-app-port.md).
+
 **Slab.** A contiguous growable array of fixed-size nodes addressed by 32-bit index, where `0` is the null sentinel. See [ADR-0003](adr/0003-arena-slab-paged-memory-model.md).
 
 **Text object.** A structural span chosen with `i`/`a` after `m` (word, brackets, quotes, ...). See [editing](editing.md).
+
+**TextSource.** The polymorphic read interface letting regex, grammar, layout, and LSP mirror code read text ranges, chunks, lines, and UTF-8 boundaries without depending on `PieceTree`. See [ADR-0012](adr/0012-buffer-observer-and-polymorphic-sources.md).
 
 **Tree-sitter.** The incremental parsing library used for user-configured grammars. See [ADR-0005](adr/0005-tree-sitter-optional-via-dlopen.md).
 
@@ -90,4 +104,4 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **`<XX>` raw byte.** How an invalid UTF-8 byte is shown: four cells wide, one byte in the buffer, written back unchanged on save.
 
-**Workspace.** The process-wide session: open buffers, the split tree of views, and settings.
+**Workspace.** The top-level editor state owning the `Session` (buffers, views, splits), `MsgLog`, settings, and UI controllers. See [ADR-0013](adr/0013-session-decomposition-allocator-di-and-app-port.md).

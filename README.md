@@ -30,6 +30,8 @@ The dependencies (tomlc17, tree-sitter, yyjson) are fetched by Meson as wraps on
 
 ## Build
 
+`meson setup build` defaults to `release` (`-O3`, with `assert` compiled out via `b_ndebug=if-release`):
+
 ```sh
 meson setup build
 meson compile -C build
@@ -48,14 +50,14 @@ Feature switches (all enabled by default):
 meson setup build-min -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disabled
 ```
 
-Release build:
+Debug and sanitizer builds:
 
 ```sh
-meson setup build-release --buildtype=release -Db_ndebug=true
-meson compile -C build-release
+meson setup build-debug --buildtype=debug
+CC=clang meson setup build-asan --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false
 ```
 
-Pass `-Db_ndebug=true` to compile out `assert` checks, or omit it to keep assertions active in release builds.
+Debug and sanitizer builds keep `assert` checks active. To keep assertions enabled in a release build, pass `-Db_ndebug=false`.
 
 ## Install
 
@@ -153,6 +155,8 @@ map normal <C-d> :w
 | [Testing](docs/testing.md) | Unit tests, fuzzers, the fake language server, sanitizer and CI matrix |
 | [Debugging](docs/debugging.md) | `:messages`, `:lsp-info`, sanitizers, reproducing terminal issues |
 | [Glossary](docs/glossary.md) | Domain terms |
+| [Development guide](DEVELOPMENT.md) | C23 conventions, encapsulation, ports, and build hygiene |
+| [Changelog](CHANGELOG.md) | Release notes and change history |
 
 ## Tests
 

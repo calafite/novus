@@ -7,10 +7,14 @@ How Novus is tested and how to run the tests. For the rules a new test must foll
 | Layer | What it checks | Where |
 | :--- | :--- | :--- |
 | Unit tests | Deterministic behaviour of one subsystem | `tests/unit/test_*.c` |
+| OOM sweep suite | Allocation-failure and leak checks via `FaultAllocator` (`tests/unit/fault_allocator.h`) | `tests/unit/test_oom.c` |
+| Headless app loop | Full event loop driven through `AppHostPort` (`src/editor/src/app_port.h`) without a real TTY | `tests/unit/test_app_loop.c` |
+| Liskov contract suites | Shared substitutability checks for `Allocator`, `TextSource`, and `HighlightProvider` | `tests/unit/contract_test_util.h` |
 | Randomized fuzzers | Seeded property tests that compare an implementation with a simple reference (for example the piece table with a flat byte array) | `tests/fuzz/fuzz_*.c` |
 | Scripted-server tests | The LSP client against a fake language server | `tests/unit/test_lsp*.c` with `tests/fixtures/fake_lsp.c` |
+| Architecture gates | Coding conventions, acyclic module DAG, and 70 public-header encapsulation probes (`gates` suite) | `tools/check_conventions.py`, `tools/check_encapsulation.py` |
 | Fixtures | Helpers built only for tests, such as the `abi_fixture` and JSON grammar shared modules | `tests/fixtures/` |
-| Build matrix (CI) | Sanitizers, two compilers, release mode, and every optional feature switched off | `.github/workflows/ci.yml` |
+| Build matrix (CI) | Sanitizers, two compilers, release mode, every optional feature switched off, gates, and `clang-tidy` | `.github/workflows/ci.yml` |
 
 The design reasoning behind property-testing against a flat reference is in the milestone descriptions of [DESIGN.md](../DESIGN.md).
 
@@ -22,7 +26,7 @@ Each unit test is its own executable declared in `meson.build`. There is no exte
 - `TestCase` (a name and a `void (*)(void)` function) and `test_run_all(cases, count)`, which runs each case, prints `PASS <name>`, and ends with `Ran N tests successfully.`;
 - `test_fmt`, a bounds-checked `snprintf` wrapper.
 
-Per-subsystem helper headers sit next to it (`editor_test_util.h`, `grammar_test_util.h`, `lex_test_util.h`, `regex_test_util.h`, `selection_test_util.h`, `syntax_test_util.h`). A test is a plain `main` that builds a `TestCase` array and calls `test_run_all`. A failing assertion aborts the process, so under a sanitizer build the failure and any sanitizer report appear together.
+Per-subsystem helper headers sit next to it (`contract_test_util.h`, `editor_test_util.h`, `fault_allocator.h`, `grammar_test_util.h`, `lex_test_util.h`, `regex_test_util.h`, `selection_test_util.h`, `syntax_test_util.h`). A test is a plain `main` that builds a `TestCase` array and calls `test_run_all`. A failing assertion aborts the process, so under a sanitizer build the failure and any sanitizer report appear together.
 
 To add a test, create `tests/unit/test_<name>.c`, then add an `executable(...)` and a `test(...)` entry in `meson.build` next to its neighbours. Heavy tests carry an explicit `timeout:` on the `test(...)` line.
 
@@ -71,6 +75,8 @@ The fixture needs yyjson, so it exists only when `-Dlsp` is enabled. It also wor
 
 ## Running the tests
 
+`meson setup build` defaults to `release` (`-O3`, `-DNDEBUG`). Pass `--buildtype=debug` when you want assertions enabled during development.
+
 ```sh
 meson setup build
 meson compile -C build
@@ -83,10 +89,14 @@ Useful variants:
 | :--- | :--- |
 | List every test | `meson test -C build --list` |
 | Run named tests | `meson test -C build buffer piece_tree` |
+| Run OOM and headless loop tests | `meson test -C build oom app_loop --print-errorlogs` |
+| Run architecture gates | `meson test -C build --suite gates --print-errorlogs` |
 | Run in parallel | `meson test -C build --num-processes 4` |
 | Give slow machines more time | `meson test -C build --timeout-multiplier 4` |
 | See output of passing tests | `meson test -C build -v` |
 | Logs | `build/meson-logs/testlog.txt` |
+
+The `gates` suite runs `conventions` (`tools/check_conventions.py --all --check-dag`) and `encapsulation` (`tools/check_encapsulation.py`, 70 compiler probes covering standalone public headers, opaque-type `sizeof` failures, and blocked `*_internal.h` includes).
 
 Tests set the terminal type through the environment in CI (`TERM=xterm-256color`). Set it yourself if a render test depends on it.
 
@@ -95,7 +105,7 @@ Tests set the terminal type through the environment in CI (`TERM=xterm-256color`
 Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer before sending code changes:
 
 ```sh
-CC=clang meson setup build-asan -Db_sanitize=address,undefined -Db_lundef=false
+CC=clang meson setup build-asan --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false
 meson test -C build-asan --print-errorlogs --timeout-multiplier 4
 ```
 
@@ -120,7 +130,11 @@ Defined in `.github/workflows/ci.yml`. All build jobs run `meson setup`, `meson 
 | gcc-14 release | GCC 14 | `--buildtype=release -Db_ndebug=true` | 1 |
 | gcc-14 minimal (no optional features) | GCC 14 | `--buildtype=debug -Dtreesitter=disabled -Dlsp=disabled -Dlanguages_toml=disabled` | 1 |
 
-A separate `format` job runs `clang-format` on changed C sources.
+Additional CI jobs run alongside the build matrix:
+
+- `clang-format (changed files)` checks formatting and source metadata headers on added or modified files under `src/` and `tests/`.
+- `conventions and encapsulation` runs the gate unit tests, `tools/check_conventions.py --all --check-dag`, and `tools/check_encapsulation.py` (70 probes).
+- `clang-tidy (changed files)` configures its compilation database with `clang-21` (`--buildtype=debug`) and runs `clang-tidy-21` on changed `src/*.c` files.
 
 The minimal job matters because disabled features compile stub sources and swap some tests: with `-Dlsp=disabled`, `lsp_off` replaces the LSP tests; with `-Dtreesitter=disabled`, `grammar_off` replaces the grammar tests; with `-Dlanguages_toml=disabled`, `languages_toml_off` is built. All stubs and their tests must keep building ([ADR-0008](adr/0008-third-party-dependency-admission.md)). Wraps are cached in CI under `subprojects/packagecache`.
 

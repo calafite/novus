@@ -61,11 +61,12 @@ disabling a test. New behavior needs a test, and a bug fix needs a test that fai
   `test`, `ci`, `docs`, `perf`, `build`. Use lowercase, imperative mood and no trailing period.
 - The `commit-msg` hook in `tools/git-hooks/` rejects messages that do not match. It is active
   once `core.hooksPath` is set (see Formatting below).
-- CI runs clang-tidy (`.clang-tidy`) on the changed `src/*.c` files only. `bugprone-*` and
-  `clang-analyzer-*` findings fail the build, including `bugprone-branch-clone` and
-  `bugprone-easily-swappable-parameters` (`MinimumLength: 3`). `misc-use-internal-linkage` is also
-  enabled; keep file-private definitions `static`. Run it locally with
-  `clang-tidy -p build path/to/file.c` after `meson setup build`.
+- CI runs clang-tidy (`.clang-tidy`) on the changed `src/*.c` files only, configuring its
+  compile database with matching `clang-21`. `bugprone-*` and `clang-analyzer-*` findings fail the
+  build, including `bugprone-branch-clone` and `bugprone-easily-swappable-parameters`
+  (`MinimumLength: 3`). `misc-use-internal-linkage` is also enabled; keep file-private definitions
+  `static`. Run it locally with `CC=clang meson setup build-tidy --buildtype=debug` followed by
+  `clang-tidy -p build-tidy path/to/file.c`.
 - Keep pull requests focused. Update the documentation under `docs/` and `CHANGELOG.md` when
   behavior changes.
 
@@ -93,9 +94,10 @@ Novus is data-oriented C23 with a deliberately small language subset. In short:
 - Use the C++-style cast macros (`static_cast`, `reinterpret_cast`, `const_cast`) instead of raw
   C-style casts. Narrow integers through the `_Generic` checked narrowing macros (`narrow_u8`,
   `narrow_u16`, `narrow_u32`, `narrow_i32`) that assert the value fits.
-- Use `constexpr`, typed enums and `static inline` instead of numeric `#define` constants.
-  Preprocessor use is limited to includes, `#pragma once`, platform guards, and the shared helpers
-  in `core/types.h`, `core/slice.h`, and `core/allocator.h`.
+- Use `static constexpr` for file-private constants, `constexpr` in headers, typed enums, and
+  `static inline` instead of numeric `#define` constants. Preprocessor use is limited to includes,
+  `#pragma once`, platform guards, and the shared helpers in `core/types.h`, `core/slice.h`, and
+  `core/allocator.h`.
 
 **Naming**
 

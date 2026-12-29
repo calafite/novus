@@ -2,179 +2,206 @@
 
 ## 1. Engineering Philosophy
 
-Novus is written in data-oriented C23 (`-std=c23`) built around transparent data structures, explicit arena and 32-bit slab ownership, length-delimited byte slices, strict fixed-width integer safety, self-documenting code free of redundant comments, and first-party ownership of all core editor mechanics paired with pragmatic library reuse for non-core commodity formats.
+Novus is written in data-oriented C23 (`-std=c23`) built around opaque pointer ADTs, explicit `Allocator` dependency injection, arena and 32-bit slab ownership, length-delimited byte slices, strict fixed-width integer safety, self-documenting code free of redundant comments, and first-party ownership of all core editor mechanics paired with pragmatic library reuse for non-core commodity formats.
 
-Every subsystem owns flat, cache-conscious data layouts rather than deep pointer graphs or class hierarchies. Lifetimes are explicit at function boundaries: callers pass the state they mutate and the arena from which temporary results are carved. The goal is code that reads directly from top to bottom, compiles cleanly under strict static checks, and runs deterministically under sanitizers.
+Every subsystem owns flat, cache-conscious data layouts behind a narrow public header rather than exposing internal fields or building deep class hierarchies. Lifetimes and allocation paths are explicit at function boundaries: callers pass the state they mutate and the `Allocator` or `Arena` backing any dynamic storage. The goal is code that reads directly from top to bottom, compiles cleanly under maximum strictness, and runs deterministically under sanitizers and allocation-failure sweeps.
 
 ---
 
 ## 2. Naming Conventions
 
-Identifier naming encodes scope, mutability boundaries, and module ownership without relying on IDE tooltips. Types avoid the `_t` suffix because POSIX reserves `*_t` across standard headers. Public functions carry a short subsystem prefix instead of a redundant global project prefix, while file-private helpers remain unprefixed `static` functions. Compile-time constants use typed C23 `constexpr` declarations or typed enums rather than untyped preprocessor macros.
+Identifier naming encodes scope, mutability boundaries, and module ownership without relying on IDE tooltips. Types avoid the `_t` suffix because POSIX reserves `*_t` across standard headers. Public functions carry a short subsystem prefix instead of a redundant global project prefix, keeping at most two words after the prefix where practical, while file-private helpers remain unprefixed `static` functions. Compile-time constants use typed C23 `static constexpr` declarations in `.c` files (or `constexpr` in headers) and typed enums rather than untyped preprocessor macros.
 
 | Category | Convention | Examples |
 | :--- | :--- | :--- |
-| Types (`struct`, `enum`, `union`, handles) | `PascalCase` via `typedef`, no `_t` suffix | `Arena`, `PieceTree`, `ByteSlice`, `NodeId`, `ExecStatus` |
-| Public module functions | `module_snake_case` | `arena_alloc`, `piece_insert`, `sel_normalize`, `term_flush` |
+| Types (`struct`, `enum`, `union`, handles) | `PascalCase` via `typedef`, no `_t` suffix | `Arena`, `ByteBuffer`, `ByteSlice`, `NodeId`, `ExecStatus` |
+| Public module functions | `module_snake_case` (at most 2 words after prefix where practical) | `arena_alloc`, `byte_buffer_append`, `sel_normalize`, `term_flush` |
 | File-private helpers | `static` function in `snake_case` | `rotate_left`, `rebalance_path`, `clamp_span` |
 | Variables, parameters, struct fields | `snake_case` | `byte_len`, `line_count`, `primary_idx` |
 | Enumerators and constants | `SCREAMING_SNAKE_CASE` with domain prefix | `MODE_NORMAL`, `MODE_SELECT`, `STATUS_OK`, `STATUS_ERR_IO` |
-| Files and directories | `snake_case` `.h` and `.c` pairs per module | `src/core/`, `src/text/`, `src/buffer/`, `src/selection/`, `src/regex/`, `src/syntax/`, `src/term/`, `src/editor/` |
+| Files and directories | `snake_case` `.h` and `.c` pairs per module | `src/<mod>/include/<mod>/*.h` (public), `src/<mod>/src/` (private headers and `.c`) |
 
 ---
 
 ## 3. Formatting & Code Purity
 
-Source files use 4-space indentation with zero tab characters and a strict 100-column line limit. Braces follow K&R placement on all declarations and control-flow statements, placing the opening brace at the end of the function signature, `if`, `else`, `for`, `while`, or `switch` line. Braces are mandatory on every control-flow body, including single-statement branches, so later additions cannot introduce silent dangling-statement bugs.
+Source files use 4-space indentation with zero tab characters and a strict 100-column line limit. Braces follow K&R placement on all declarations and control-flow statements, placing the opening brace at the end of the function signature, `if`, `else`, `for`, `while`, or `switch` line. Braces are mandatory on every control-flow body, including single-statement branches.
 
-Pointer asterisks and top-level qualifiers bind directly to the type rather than the identifier (`Arena* arena`, `const uint8_t* data`, `Buffer* const buf`). Because C grammar binds `*` to each individual declarator rather than the shared type specifier, every declaration statement may declare at most one variable; comma-chained variable declarations are forbidden.
+Pointer asterisks and top-level qualifiers bind directly to the type rather than the identifier (`Arena* arena`, `const u8* data`, `Buffer* const buf`). Every declaration statement declares at most one variable; comma-chained variable declarations are forbidden.
 
-Every header starts with `#pragma once` and uses forward declarations whenever only pointers to an external type appear in its signatures. Every `.c` implementation file includes headers in three grouped blocks separated by blank lines:
+Every `.c` and `.h` file under `src/` and `tests/` starts at byte zero with a metadata block comment containing non-empty `author`, `created`, and `modified` fields (`YYYY-MM-DD`, with `modified` not preceding `created`). Every header starts with `#pragma once`, compiles standalone, and forward-declares types that appear only behind pointers. Every `.c` implementation file includes headers in three grouped blocks separated by blank lines:
 
-1. Its own matching `.h` header first, ensuring every header compiles standalone without hidden include dependencies.
+1. Its own matching `.h` header first, verifying standalone compilation.
 2. Internal Novus module headers.
 3. C23 standard library and POSIX system headers.
 
-Code must remain pure with zero useless, narrative, or explanatory "what" comments and zero commented-out dead code. Clear identifier names, narrow parameter types, and short functions should express intent directly. Comments are permitted solely to document non-obvious structural invariants, subtle POSIX or terminal protocol edge cases, or asymptotic guarantees that the type system cannot state on its own.
+Every function definition, including `static` helpers, carries a `/** ... */` doc block immediately above it whose summary prose, `@param`, and `@return` descriptions start lowercase. Keep inline comments limited to non-obvious structural invariants, subtle POSIX or terminal protocol edge cases, or asymptotic guarantees that the type system cannot express. Never use em-dashes in source files, comments, or documentation.
 
 ```c
-#include "core/arena.h"
+/*
+ * author: Walter Linhares
+ * created: 2026-12-27
+ * modified: 2026-12-28
+ */
+#include "core/byte_buffer.h"
 
+#include "core/allocator.h"
 #include "core/slice.h"
+#include "core/types.h"
 
 #include <string.h>
 
-constexpr uint64_t ARENA_DEFAULT_ALIGN = 8;
+static constexpr u64 HEADER_ALIGN = 8;
 
-static uint64_t align_up(uint64_t offset, uint64_t align) {
-    uint64_t mask = align - 1;
+/**
+ * round a byte offset up to the next power-of-two alignment boundary.
+ *
+ * @param offset starting byte offset
+ * @param align power-of-two alignment in bytes
+ * @return aligned byte offset
+ */
+[[nodiscard]] static u64 align_up(u64 offset, u64 align) {
+    u64 mask = align - 1U;
     return (offset + mask) & ~mask;
 }
 
-[[nodiscard]] ExecStatus arena_copy_slice(Arena* arena, ByteSlice src, ByteSlice* out) {
-    uint64_t aligned = align_up(arena->used, ARENA_DEFAULT_ALIGN);
-    if (src.len > arena->cap || aligned > arena->cap - src.len) {
-        return STATUS_ERR_OOM;
+/**
+ * allocate a padded copy of source into an allocator-backed byte buffer.
+ *
+ * @param allocator valid allocator owning the returned handle and bytes
+ * @param source input byte slice to copy
+ * @param out_buffer non-null output receiving the created buffer handle
+ * @return execution status; STATUS_OK on success or an allocation or overflow error
+ */
+[[nodiscard]] ExecStatus build_aligned_copy(
+    Allocator allocator,
+    ByteSlice source,
+    ByteBuffer** out_buffer
+) {
+    if (out_buffer == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    *out_buffer = nullptr;
+
+    u64 padded = align_up(source.len, HEADER_ALIGN);
+    if (padded < source.len) {
+        return STATUS_ERR_OVERFLOW;
     }
 
-    uint8_t* dst = arena->base + aligned;
-    if (src.len > 0) {
-        memcpy(dst, src.ptr, (size_t)src.len);
+    ByteBuffer* buf = nullptr;
+    TRY(byte_buffer_create(allocator, padded, &buf));
+    ExecStatus status = byte_buffer_append(buf, source);
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(buf);
+        return status;
     }
-
-    arena->used = aligned + src.len;
-    *out = (ByteSlice){ .ptr = dst, .len = src.len };
+    if (padded > source.len) {
+        status = byte_buffer_resize(buf, padded);
+        if (status != STATUS_OK) {
+            byte_buffer_destroy(buf);
+            return status;
+        }
+    }
+    *out_buffer = buf;
     return STATUS_OK;
 }
 ```
 
 ---
 
-## 4. Struct Design & Data-Oriented Architecture
+## 4. Architecture, Encapsulation & Ports
 
-Novus defines struct layouts openly in module headers rather than hiding types behind opaque `.c` allocations and accessor functions. Transparent structs let callers place values on the stack, embed child structures directly inside parent records without extra heap indirection, store elements contiguously in flat arrays, and inspect fields directly in unit and property tests.
+Novus exposes stateful module types as opaque forward-declared ADTs in public headers (`src/<mod>/include/<mod>/*.h`) rather than publishing struct layouts. Definitions and internal `*_internal.h` headers stay inside `src/<mod>/src/`. Callers construct handles through explicit create functions returning a `[[nodiscard]]` `ExecStatus` with an out-pointer and tear them down through null-safe destroy functions. This keeps layout changes local to one library, prevents callers from bypassing invariants, and lets `tools/check_encapsulation.py` verify encapsulation directly with the compiler ([ADR-0010](docs/adr/0010-opaque-adts-and-allocator-interface.md)).
 
-Parameter passing separates small immutable descriptors from stateful subsystems. Lightweight value types such as slices, byte spans, 32-bit node handles, selections, 24-bit colors, and compact result pairs pass and return by value. Larger stateful structures such as arenas, piece trees, buffers, views, terminal state, and workspaces pass as an explicit first-argument pointer, accompanied by an explicit allocator pointer whenever an operation allocates storage.
+The build splits into 13 acyclic per-layer Meson static libraries (`novus_core_base`, `novus_git`, `novus_text`, `novus_buffer`, `novus_regex`, `novus_selection`, `novus_syntax`, `novus_grammar`, `novus_term`, `novus_lsp`, `novus_ui`, `novus_config`, and `novus_editor`), enforced by `tools/check_conventions.py --all --check-dag` ([ADR-0011](docs/adr/0011-acyclic-module-dag-and-ports-adapters.md)). Cross-module includes of `*_internal.h` or `src/` paths are rejected. `novus_editor` exports only `src/editor/include/editor/app.h`; editor internals live in `src/editor/src/`, with document/view/split ownership decomposed into an opaque `Session` and status history into `MsgLog` ([ADR-0013](docs/adr/0013-session-decomposition-allocator-di-and-app-port.md)). `src/main.c` delegates directly to `app_main`.
 
-Closed polymorphism across modal states, regex bytecode instructions, built-in syntax lexers, and UI overlays uses typed C23 enums with explicit underlying integer widths (`enum : uint8_t`) and `switch` dispatch instead of function-pointer vtable hierarchies. With no `default:` branch in exhaustive switches, `-Wswitch` catches unhandled variants at compile time and allows the compiler to inline hot paths.
+Parameter passing separates small immutable descriptors from stateful subsystems. Lightweight value types such as `ByteSlice`, `ByteRange`, `NodeId`, `Allocator`, selections, colors, and compact result structs pass and return by value. Stateful handles pass as an explicit first-argument pointer, with dynamic memory supplied through an injected `Allocator` (`allocator_heap()` or `allocator_from_arena()`). `ByteBuffer` replaces the legacy `HeapBuf` for growable byte storage.
 
-An exhaustive switch is only sound for valid enumerators, and C does not stop an enum from holding any value of its underlying type. Any value that originates outside the process (config files, terminal input, child process output) is range-checked at the boundary before it is converted to an enum type.
+Segregated vtable ports decouple layers and polymorphic engines without pulling concrete internals across boundaries ([ADR-0012](docs/adr/0012-buffer-observer-and-polymorphic-sources.md), [ADR-0013](docs/adr/0013-session-decomposition-allocator-di-and-app-port.md)):
 
-Memory ownership flows strictly downward from the process to the workspace, down to per-buffer and per-view slab pools and paged text chunks, and finally to the per-frame scratch arena that resets once rendering completes. Internal tree and graph nodes link children through 32-bit unsigned slab indices, reserving `0` as the null sentinel, instead of 64-bit pointers. Halving link width packs more sibling nodes per cache line during `O(log n)` traversals and allows buffer teardown to free an entire slab array in `O(1)` time without walking nodes.
+- `TextSource` (`src/buffer/include/buffer/text_source.h`) lets `regex`, `grammar`, `term/layout`, and `lsp/mirror` read text independently of `PieceTree`.
+- `HighlightProvider` (`src/syntax/include/syntax/highlight_provider.h`) unifies built-in lexers, tree-sitter grammars, and the composite editor highlighter.
+- `LexerStrategy` (`src/syntax/src/lexer_strategy.h`) dispatches individual built-in language lexers inside `novus_syntax`.
+- `BufferObserver` (`src/buffer/include/buffer/observer.h`) broadcasts change sets, undo steps, and saves directly from `Buffer`.
+- `LspHostPort` (`src/lsp/include/lsp/host_port.h`) and `ConfigPort` (`src/config/include/config/config_port.h`) invert `lsp` and `config` onto segregated sub-ports implemented by `editor`.
+- `AppHostPort` (`src/editor/src/app_port.h`) isolates the event loop from POSIX TTY, clock, and heap calls so `test_app_loop` drives `app_run_with_host` headlessly.
+
+Closed polymorphism across modal states, regex bytecode, syntax tokens, and lexer kinds uses typed C23 enums (`enum : u8`) and exhaustive `switch` dispatch without `default:` branches, so `-Wswitch-enum` flags unhandled variants at compile time. Any value arriving from outside the process (config files, terminal input, child output) is range-checked before converting to an enum. Stateful lifecycles such as LSP documents and servers use explicit FSM transition functions returning status or rejecting invalid events rather than mutating loose flag combinations.
+
+Memory ownership flows strictly downward from the process composition root (`src/editor/src/app.c`, which supplies `allocator_heap()`) into `Workspace`, `Session`, per-buffer and per-view slab pools and paged text chunks, and the per-frame scratch arena that resets each loop iteration. Internal tree and graph nodes link children through 32-bit unsigned slab indices (`NodeId`, reserving `0` as `NODE_NULL`) rather than 64-bit pointers, cutting link width in half and enabling `O(1)` slab teardown.
 
 ```c
-typedef struct {
-    const uint8_t* ptr;
-    uint64_t len;
-} ByteSlice;
+typedef struct ByteBuffer ByteBuffer;
 
-typedef struct {
-    uint32_t raw;
-} NodeId;
+[[nodiscard]] ExecStatus byte_buffer_create(
+    Allocator allocator,
+    u64 initial_capacity,
+    ByteBuffer** out_buffer
+);
+void byte_buffer_destroy(ByteBuffer* buffer);
 
-constexpr NodeId NODE_NULL = { .raw = 0 };
-
-typedef struct {
-    uint64_t src_offset;
-    uint64_t subtree_bytes;
-    uint64_t subtree_lines;
-    NodeId left;
-    NodeId right;
-    uint32_t piece_len;
-    uint32_t piece_lines;
-    uint32_t gen_stamp;
-    uint8_t height;
-    uint8_t source_kind;
-} PieceNode;
-
-static_assert(sizeof(PieceNode) == 48);
-
-typedef enum : uint8_t {
+typedef enum : u8 {
     LEXER_PLAIN = 0,
     LEXER_C,
     LEXER_SHELL,
     LEXER_MARKDOWN,
     LEXER_DIFF,
-    LEXER_DATA,
+    LEXER_JSON,
+    LEXER_TOML,
+    LEXER_PYTHON,
+    LEXER_RUST,
+    LEXER_GO,
+    LEXER_JAVASCRIPT,
+    LEXER_TYPESCRIPT,
+    LEXER_YAML,
+    LEXER_LUA,
+    LEXER_MAKEFILE,
+    LEXER_SQL,
 } LexerKind;
-
-uint32_t lex_line(LexerKind kind, uint32_t state, ByteSlice line, TokenSpan* out, uint32_t cap) {
-    switch (kind) {
-    case LEXER_PLAIN:
-        return 0;
-    case LEXER_C:
-        return lex_c_line(state, line, out, cap);
-    case LEXER_SHELL:
-        return lex_shell_line(state, line, out, cap);
-    case LEXER_MARKDOWN:
-        return lex_markdown_line(state, line, out, cap);
-    case LEXER_DIFF:
-        return lex_diff_line(state, line, out, cap);
-    case LEXER_DATA:
-        return lex_data_line(state, line, out, cap);
-    }
-    return 0;
-}
 ```
 
 ---
 
 ## 5. Acceptable vs Forbidden C23 Constructs
 
-Because C offers sharp primitives alongside legacy hazards, Novus restricts the language subset to predictable, bounds-checked patterns across every subsystem.
+Novus restricts C23 to predictable, bounds-checked patterns enforced by compiler flags, `.clang-tidy`, and `tools/check_conventions.py`.
 
 | Domain | Acceptable in Novus | Forbidden in Novus |
 | :--- | :--- | :--- |
-| Strings and text | Length-delimited slices everywhere internally; scratch-allocated NUL termination only at POSIX path syscalls | Raw NUL-terminated `char*` in internal APIs; unsafe libc functions (`strcpy`, `strcat`, `sprintf`, `strtok`, `gets`) |
-| Memory allocation | Arenas, paged chunks, and 32-bit slab pools passed explicitly via context pointers | Direct calls to `malloc`, `calloc`, `realloc`, or `free` outside `src/core/` allocators |
-| Integer types | Explicit fixed-width types (`uint8_t`, `int8_t`, `uint16_t`, `int16_t`, `uint32_t`, `int32_t`, `uint64_t`, `int64_t`), `uintptr_t` (solely for pointer alignment math), and `bool` | Ambiguous `int`, `long`, `short`, `unsigned`, `size_t`, `ssize_t`, and `ptrdiff_t` in structs and internal APIs (permitted only at `main` and as transient casts at libc/POSIX boundary call sites inside `.c` files) |
-| Iteration and jumps | Explicit loops with fixed-capacity stack arrays or explicit worklists (including parsers: the regex and command parsers use explicit stacks with nesting caps); forward-only `goto cleanup;` teardown blocks | Unbounded call-stack recursion, including recursive-descent parsing; backward `goto`; `setjmp` and `longjmp` |
-| Preprocessor | `#pragma once`, include directives, header guards for platform features, C23 `constexpr`, `static inline`, typed enums | Untyped numeric `#define` constants; control-flow macros hiding `return`; token-pasting metaprogramming |
-| Shared state | State owned explicitly by workspace, buffer, or view structs; at the signal boundary only: `volatile sig_atomic_t` flags, the signal pipe fd, and the saved `termios` plus precomputed terminal-restore bytes used by crash handlers | Mutable global variables and function-local `static` mutable variables across modules |
+| Strings and text | Length-delimited `ByteSlice` (`SLICE_LIT` for literals); scratch-allocated NUL termination only at POSIX path syscalls | Raw NUL-terminated `char*` in internal APIs; unsafe libc functions (`strcpy`, `strcat`, `sprintf`, `strtok`, `gets`) |
+| Memory allocation | Injected `Allocator` vtable (`allocator_new`, `allocator_array`, `allocator_delete`), `ByteBuffer`, arenas (including inline fixed arenas), paged chunks, and 32-bit slab pools | Direct `malloc`, `calloc`, `realloc`, or `free` outside `src/core/src/mem.c` and `src/core/src/arena.c`; calling `allocator_heap()` outside `src/core/src/allocator.c` and `src/editor/src/app.c` (`no-ambient-heap`) |
+| Integer types and casts | Project aliases from `src/core/include/core/types.h` (`i8..i64`, `u8..u64`, `usize`, `isize`, `uptr`, `iptr`, `f32`, `f64`), `bool`, C++-style cast macros (`static_cast`, `reinterpret_cast`, `const_cast`), and `_Generic` narrowing (`narrow_u8`, `narrow_u16`, `narrow_u32`, `narrow_i32`) | Raw `stdint.h`, `size_t`, `int`, `long`, `short`, `unsigned`, or `ptrdiff_t` in internal APIs (permitted only at `main` and transient libc/POSIX boundaries); bare C-style casts |
+| Control flow and size | Explicit loops with fixed-capacity stacks or worklists; forward-only `goto cleanup;`; no ternaries (`?:`); at most 65 body lines and 5 parameters per function | Recursion (including recursive-descent parsing); backward `goto`; `setjmp`/`longjmp`; ternary operators; 3+ stacked or multi-line boolean `if`/`while` conditions |
+| Linkage and visibility | `static` on file-private helpers and `static constexpr` data; `-fvisibility=hidden` project-wide; explicit `[[gnu::visibility("default")]]` only on exported shared-module fixture symbols | File-private non-`static` globals or functions triggering `misc-use-internal-linkage` |
+| Preprocessor | `#pragma once`, include directives, platform guards, `constexpr`, `static inline`, typed enums, shared helpers in `core/types.h`, `core/slice.h`, and `core/allocator.h` | Untyped numeric `#define` constants; hidden control-flow macros beyond `TRY`/`TRY_CLEANUP`; token-pasting metaprogramming |
+| Shared state | Explicit ownership inside `Workspace`, `Session`, buffers, and views; POSIX signal-pipe flags and saved `termios` isolated in `src/term/src/tty_signal.c` | Mutable global variables and function-local mutable `static` variables across modules (`tty.c` carries zero mutable globals) |
 
-Using length-delimited slices eliminates repeated length scans, prevents off-by-one truncation around embedded NUL bytes in binary or malformed files, and enforces lossless byte fidelity. When POSIX system calls such as `open`, `stat`, or `rename` require a NUL-terminated path, the boundary wrapper copies the slice into a temporary scratch buffer, appends the trailing zero byte, executes the call, and discards the temporary string at the end of the frame.
-
-Tree balancing, regex compilation, and NFA execution must never depend on unbounded call-stack depth. Traversals maintain explicit fixed-capacity ancestor arrays sized for maximum tree height (`2³² - 1` nodes fit comfortably inside a small bounded stack) or scratch-allocated worklists. For functions that open multiple file descriptors or acquire transient system resources, forward-only `goto cleanup;` to a single cleanup label at the bottom of the function keeps error teardown linear without duplicating release logic.
+Using length-delimited slices avoids repeated length scans, handles embedded NUL bytes losslessly, and keeps POSIX NUL termination isolated at OS wrappers. Tree balancing, regex compilation, and NFA execution maintain explicit bounded stacks (`2³² - 1` nodes fit within a small fixed ancestor array). For multi-resource acquisition, forward-only `goto cleanup;` paired with `TRY_CLEANUP` keeps error teardown linear without duplicating release code.
 
 ---
 
 ## 6. Error Handling, Invariants & Build Hygiene
 
-Novus separates recoverable operational failures from programmer bugs. Operational failures include I/O errors when reading or saving files, malformed user commands or configuration lines, invalid regular expression syntax, and failing child filter pipes. Internal functions report these conditions through `[[nodiscard]]` status enums or small by-value result structs pairing an optional output with a status code. The attribute belongs on the function declaration in the public header, because that is the declaration callers in other translation units see; repeating it on the definition is harmless but not sufficient. Callers handle errors explicitly at the call site rather than inspecting `errno` across internal module boundaries; `errno` is captured and translated immediately inside low-level OS wrappers.
+Recoverable operational failures (I/O errors, malformed commands or config lines, invalid regex syntax, failing child filter pipes, allocation exhaustion) return `[[nodiscard]]` `ExecStatus` enums or small by-value result structs. Callers propagate errors with `TRY` and `TRY_CLEANUP` rather than inspecting `errno` across module boundaries; `errno` is translated immediately inside low-level OS wrappers. The `[[nodiscard]]` attribute belongs on the public header declaration so callers in every translation unit see it.
 
-Programmer bugs include corrupted AVL subtree counts, out-of-range slice bounds, unnormalized overlapping selections, and null sentinel dereferences. Module boundaries and state transitions check these structural invariants densely using `assert`, while compile-time checks use `static_assert` to lock node sizes, alignment constraints, and enum limits.
+Programmer bugs (corrupted AVL counts, out-of-range slice bounds, unnormalized selections, null sentinel dereferences) are checked densely with `assert`, while compile-time checks use `static_assert` to lock layout invariants and enum bounds.
 
-Every target must compile cleanly with zero warnings under strict C23 compiler flags:
+`meson.build` defaults to `c_std=c23`, `buildtype=release` (`-O3`), `b_ndebug=if-release` (`-DNDEBUG` in release, assertions active in debug and sanitizer builds), `warning_level=3`, `werror=true`, and `-fvisibility=hidden`, plus every supported strict warning flag:
 
-```text
--std=c23 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror
-```
+- Common (GCC 14+ and Clang 20+): `-Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wcast-qual -Wstrict-prototypes -Wmissing-prototypes -Wmissing-declarations -Wold-style-definition -Wredundant-decls -Wnested-externs -Wswitch-enum -Wdouble-promotion -Wfloat-equal -Wformat=2 -Wundef -Wnull-dereference -Wwrite-strings -Wpointer-arith -Wbad-function-cast -Wvla -Winit-self -Wimplicit-fallthrough -Wstrict-overflow=5`
+- GCC-only: `-Wduplicated-cond -Wduplicated-branches -Wlogical-op -Walloc-zero -Wtrampolines`
+- Clang-only: `-Wcomma -Wconditional-uninitialized -Wshorten-64-to-32 -Wshift-sign-overflow`
 
-The minimum toolchain is GCC 14 or Clang 20, the first releases with C23 `constexpr` and enums with a fixed underlying type. Vendor compilers such as Apple Clang track upstream with a lag, so `meson.build` verifies these features with probe compiles (`cc.compiles`) and fails configuration with a clear message, rather than trusting version strings.
+`-Wcast-align` and `-Wcast-align=strict` are omitted because `Arena` and `ByteBuffer` perform alignment-checked casts from `u8*` backing storage.
 
-All unit tests and randomized property fuzzers run routinely under AddressSanitizer and UndefinedBehaviorSanitizer (`-Db_sanitize=address,undefined`). Warnings or sanitizer findings block progress until fixed at their root cause; pragmas never suppress them.
+The minimum toolchain is GCC 14 or Clang 20. `meson.build` verifies C23 `constexpr`, fixed-width enums, `nullptr`, and `[[nodiscard]]` with a probe compile rather than trusting version strings. Narrowing conversions that `-Wconversion` flags go through the `_Generic` checked macros (`narrow_u8`, `narrow_u16`, `narrow_u32`, `narrow_i32`), which `assert` the value fits before narrowing with `static_cast`. Never suppress warnings with pragmas; fix the root cause.
 
-Casts are not a fix for a warning that flags a real loss of range. Integer promotion means `-Wconversion` legitimately requires narrowing at some sites, such as storing `uint8_t` arithmetic results. Those sites go through small checked helpers in `src/core/` (for example `u8_from_u32`) that `assert` the value fits and then narrow. Bare casts are reserved for conversions that cannot lose information, such as sign reinterpretation at POSIX boundaries after a range check.
+Verification gates run on every change:
+
+- `python3 tools/check_conventions.py --all --check-dag` checks headers, naming, function line and parameter caps, banned constructs (including `no-ambient-heap`, no ternaries, and no complex conditions), and the 13-library acyclic DAG.
+- `python3 tools/check_encapsulation.py` compiles 70 probes (2 positive standalone-header probes, 43 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) against the configured compiler.
+- `.clang-tidy` enables `bugprone-*`, `clang-analyzer-*`, `cert-*`, `misc-*`, and `performance-*` (with `bugprone-*` and `clang-analyzer-*` as errors), including `bugprone-branch-clone`, `misc-use-internal-linkage`, and `bugprone-easily-swappable-parameters` (`MinimumLength: 3`). Build the compile database with matching Clang (`CC=clang-21` in CI).
+- Unit tests, randomized fuzzers, `oom` (`FaultAllocator`), `app_loop` (`AppHostPort`), and Liskov contract suites run under AddressSanitizer and UndefinedBehaviorSanitizer (`--buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false`). See [docs/testing.md](docs/testing.md) and [docs/building.md](docs/building.md).
 
 ---
 

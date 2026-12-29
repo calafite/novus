@@ -36,7 +36,7 @@ novus -u NONE -L NONE file.txt
 Build with AddressSanitizer and UndefinedBehaviorSanitizer:
 
 ```sh
-CC=clang meson setup build-asan -Db_sanitize=address,undefined -Db_lundef=false
+CC=clang meson setup build-asan --buildtype=debug -Db_sanitize=address,undefined -Db_lundef=false
 meson compile -C build-asan
 ```
 
@@ -52,7 +52,7 @@ export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
 - Crashes are caught by a handler that restores the terminal and re-raises the signal (see "Terminal Restoration" in [DESIGN.md](../DESIGN.md)), so an `assert` failure or `SIGSEGV` leaves a usable shell. A debugger still sees the original signal.
 - Warnings and sanitizer findings block a change until fixed at the root cause; do not suppress them ([DEVELOPMENT.md](../DEVELOPMENT.md) section 6).
 
-In a debug build, `assert` checks are active and encode the structural invariants: AVL subtree counts, slice bounds, normalized selections. A failed assert names the invariant that broke. A release build with `-Db_ndebug=true` compiles them out ([building](building.md)).
+In a debug build, `assert` checks are active and encode the structural invariants: AVL subtree counts, slice bounds, normalized selections. A failed assert names the invariant that broke. Release builds (the default) compile them out via `b_ndebug=if-release` (`-DNDEBUG`); pass `-Db_ndebug=false` to keep assertions enabled in release mode ([building](building.md)).
 
 ## Reproduce a failing test
 
@@ -71,7 +71,7 @@ Novus needs a terminal on stdin and stdout, so run it in one terminal and attach
 gdb -p "$(pgrep -n novus)"
 ```
 
-or start it under `gdb` or `lldb` directly in a terminal you do not need for output. Build with `--buildtype=debug` (the default) for symbols.
+or start it under `gdb` or `lldb` directly in a terminal you do not need for output. Build with `--buildtype=debug` (the default is release) for symbols.
 
 ## Reproduce terminal issues
 
