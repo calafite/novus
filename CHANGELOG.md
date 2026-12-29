@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 
 #### Features and commands
@@ -59,6 +61,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ex command dispatch and command-line prefix completion route through `CommandRegistry`; overlay
   keyboard dispatch and rendering route through `OverlayStack` while `INPUT_EVENT_MOUSE` stays in
   `editor_dispatch.c` for hit-map fidelity.
+- Enabled `misc-include-cleaner` as a hard error in `.clang-tidy` (`MissingIncludes: false`,
+  `UnusedIncludes: true`, narrow `IgnoreHeaders` for opaque-ADT completion headers) and removed 33
+  unused includes across 25 files.
+
+### Fixed
+
+- Preserved exact EOF trailing newlines in `:git-revert` via per-side `old_no_nl`/`new_no_nl`
+  tracking in `gitdiff`.
+- Bounded git subprocess stream draining (`GITHUNK_DRAIN_CHUNKS`), terminated immediately on stdout
+  overflow, and guarded monotonic elapsed-time arithmetic.
+- Hardened embedded mruby scripting and plugin management: exception-safe `Novus.plugin`
+  construction, `ByteBuffer`-to-`String` conversion, real exception reporting under
+  `mrb_protect_error`, allocator preservation on GC unregister, 4 MiB script file size cap, 65,536
+  item collection caps for `Novus.pick`, `apply_edits`, and `set_selections`, reentrancy-safe plugin
+  reload/begin with transactional pre-allocation, failed `require_relative` rollback, eval-owned
+  command protection, broken `init.rb` symlink skipping, and startup discovery error preservation.
+- Made grep snippet truncation and preview header slicing UTF-8-safe, added time-bounded resumable
+  grep regex scanning, and invalidated preview caches using monotonic `buffer_edit_rev` plus disk
+  `mtime` and `size` checks.
 
 ## [0.2.0] - 2026-12-28
 
@@ -197,6 +218,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Out-of-bounds scratch pointer in the selection stable sort.
 - Buffer piece-tree store pointers are rebound when the buffer slab grows.
 
-[Unreleased]: https://github.com/calafite/novus/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/calafite/novus/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/calafite/novus/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/calafite/novus/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/calafite/novus/releases/tag/v0.1.0
