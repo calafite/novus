@@ -21,7 +21,7 @@ Opening a file that is already open switches to that buffer. Bytes that are not 
 
 | Key / command | Effect |
 |---|---|
-| `Ctrl-s` | Save the buffer (works in every mode) |
+| `Ctrl-s` | Save the buffer in Normal, Select and Insert modes. After `Ctrl-w`, it splits the window horizontally. |
 | `:w`, `:w <path>` | Save, or save under a new name |
 | `:wa` | Save all modified buffers |
 | `:wq`, `:x` | Save and close the window |

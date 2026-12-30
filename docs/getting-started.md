@@ -1,6 +1,6 @@
 # Getting started
 
-A guided first session. It takes about ten minutes and assumes Novus is [built](../README.md#build). Run it inside a terminal; Novus refuses to start when its input or output is not a terminal.
+A guided first session. It assumes Novus is [built](../README.md#build). Interactive use needs a terminal; `--help` and `--version` work without one.
 
 ## 1. Open a file
 
@@ -46,7 +46,7 @@ Press `Esc` to return to Normal mode. In Insert mode brackets and quotes close t
 
 | Keys | Effect |
 |---|---|
-| `Ctrl-s` | Save (works in every mode) |
+| `Ctrl-s` | Save in Normal, Select and Insert modes. After `Ctrl-w`, it splits the window horizontally. |
 | `:w` | Save |
 | `Ctrl-q` or `:q` | Quit; with unsaved changes it asks first (`Ctrl-q` again, or `:q!`) |
 | `:wq` | Save and quit |
@@ -69,7 +69,10 @@ Selecting every match is the multi-cursor workflow: `%`, then `s`, type `TODO`, 
 
 ## 8. Ask for help
 
-`:?` opens a searchable list of every key and command; type to filter, `Enter` to run. [Key bindings](keybindings.md) lists the same thing.
+`:?` opens a searchable list of every key and command; type to filter, `Enter` to run. [Key bindings](keybindings.md) lists the same thing. Run `:languages` to see built-in lexers and the optional grammar catalog.
+
+An empty launch shows a short help and quit hint. Add `set nofirst_run_hint` to
+your `rc` file to hide it.
 
 ## Next steps
 

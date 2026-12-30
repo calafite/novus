@@ -4,7 +4,7 @@ Build options, dependencies and install layout. The shortest build instructions 
 
 ## Requirements
 
-GCC 14 or newer, or Clang 20 or newer; [Meson](https://mesonbuild.com) 1.1 or newer; Ninja; Linux (the code targets POSIX, but no other system is built or tested). When the default `-Dmruby=enabled` option is active, `ruby` and `bison` are also required to build the embedded `mruby` runtime. `meson.build` checks that the compiler supports C23 `constexpr`, fixed-width enums, `nullptr` and `[[nodiscard]]` with a probe compile and stops with a clear message if not, instead of trusting version strings.
+GCC 14 or newer, or Clang 20 or newer; [Meson](https://mesonbuild.com) 1.9.2 or newer; Python 3; Ninja; Linux (the code targets POSIX, but no other system is built or tested). When the default `-Dmruby=enabled` option is active, `ruby` and `bison` are also required to build the embedded `mruby` runtime. The Meson floor matches the version exercised by the release workflow. The enabled Tree-sitter build configures the pinned JSON grammar test fixture, so that wrap is fetched with the other dependencies. `meson.build` checks that the compiler supports C23 `constexpr`, fixed-width enums, `nullptr` and `[[nodiscard]]` with a probe compile and stops with a clear message if not, instead of trusting version strings.
 
 Defaults set in `meson.build`: `c_std=c23`, `buildtype=release` (`-O3`), `b_ndebug=if-release` (`-DNDEBUG` on release builds, assertions active in debug and sanitizer builds), `warning_level=3`, `werror=true`, and `-fvisibility=hidden`, plus the strict warning flags supported by the active compiler:
 
@@ -107,6 +107,6 @@ Installed under the prefix:
 | :--- | :--- |
 | `bin/novus` | The executable |
 | `share/man/man1/novus.1` | The man page (`man novus`) |
-| `share/doc/novus/` | `README.md`, `LICENSE` and the `docs/` tree (without `novus.1`) |
+| `share/doc/novus/` | README-linked project documents, third-party notices, license texts and the `docs/` tree |
 
 Use `--destdir` (`meson install -C build --destdir /tmp/stage`) to stage files for packaging. Tagged releases publish Linux x86_64 tarballs with checksums from `.github/workflows/release.yml`.

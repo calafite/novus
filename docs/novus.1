@@ -1,4 +1,4 @@
-.TH NOVUS 1 "2026-12-29" "novus 0.3.0" "User Commands"
+.TH NOVUS 1 "2026-12-29" "novus @VERSION@" "User Commands"
 .SH NAME
 novus \- modal terminal text editor
 .SH SYNOPSIS
@@ -15,8 +15,15 @@ is a modal terminal text editor that follows the select-first, then act model,
 with multiple selections, a piece-table buffer with branching undo, built-in
 lexers, optional tree-sitter highlighting and a language server client.
 .PP
-Both standard input and standard output must be a terminal.
+Interactive use requires standard input and standard output to be terminals.
+The help and version options work without a terminal.
 .SH OPTIONS
+.TP
+.BR \-h , \-\-help
+Print command usage and exit. This works without a terminal.
+.TP
+.B \-\-version
+Print the Novus version and exit. This works without a terminal.
 .TP
 .BI \-u " rc"
 Read the given
