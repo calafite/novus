@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -437,6 +437,27 @@ void fs_close(i32 descriptor);
 [[nodiscard]] ExecStatus fs_list_dir(
     Arena* scratch,
     ByteSlice dir_path,
+    ByteBuffer* out_names,
+    ByteBuffer* out_entries
+);
+
+/**
+ * list a directory like fs_list_dir, but stop once it holds more than max_entries entries.
+ *
+ * the limit applies to the entries read from the opened directory, so a directory that grows
+ * while being read cannot exceed it. both outputs are cleared on error.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param dir_path non-empty directory path to enumerate
+ * @param max_entries largest accepted number of entries
+ * @param out_names non-null buffer receiving packed entry name bytes
+ * @param out_entries non-null buffer receiving sorted FsDirEntry records
+ * @return the statuses of fs_list_dir, or STATUS_ERR_OVERFLOW past the entry limit
+ */
+[[nodiscard]] ExecStatus fs_list_bounded(
+    Arena* scratch,
+    ByteSlice dir_path,
+    u32 max_entries,
     ByteBuffer* out_names,
     ByteBuffer* out_entries
 );

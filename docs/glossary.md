@@ -100,6 +100,8 @@ Domain terms as Novus uses them. Each entry is a short definition with a pointer
 
 **Slab.** A contiguous growable array of fixed-size nodes addressed by 32-bit index, where `0` is the null sentinel. See [ADR-0003](adr/0003-arena-slab-paged-memory-model.md).
 
+**Snippet.** Text inserted by typing `@name` in Insert mode, produced by a Ruby block or read from a file. See [plugins](plugins.md#snippets).
+
 **Text object.** A structural span chosen with `i`/`a` after `m` (word, brackets, quotes, function, ...). See [editing](editing.md).
 
 **TextSource.** The polymorphic read interface letting regex, grammar, layout, and LSP mirror code read text ranges, chunks, lines, and UTF-8 boundaries without depending on `PieceTree`. See [ADR-0012](adr/0012-buffer-observer-and-polymorphic-sources.md).

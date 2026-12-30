@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -34,6 +34,7 @@ struct ScriptVm {
     u32 cb_count;
     u32 cb_cap;
     u32 next_cb_id;
+    bool expanding;
 };
 
 /**
@@ -89,6 +90,19 @@ static inline mrb_value raise_host_error(mrb_state* mrb, const char* message) {
 }
 
 /**
+ * refuse a call that would change the editor or its registrations while a
+ * snippet block runs, because the insert undo group is open. every mutating
+ * binding calls this before it allocates.
+ *
+ * @param mrb active mruby interpreter state.
+ */
+static inline void script_deny_expanding(mrb_state* mrb) {
+    if (vm_from_mrb(mrb)->expanding) {
+        mrb_raise(mrb, E_RUNTIME_ERROR, "cannot change the editor while a snippet expands");
+    }
+}
+
+/**
  * copy a temporary ByteBuffer into an mruby String and always destroy temp.
  *
  * destroys temp even if mruby raises while allocating the String, then re-raises.
@@ -122,3 +136,10 @@ void script_init_api(ScriptVm* vm);
  * @param vm active scripting runtime under initialization.
  */
 void script_init_host_api(ScriptVm* vm);
+
+/**
+ * register the snippet primitives on the Novus module.
+ *
+ * @param vm active scripting runtime under initialization.
+ */
+void script_init_snippets(ScriptVm* vm);
