@@ -1,0 +1,17 @@
+Third-party notices
+
+These exact license texts were copied from the locally extracted pinned
+subprojects or an installed local copy. The Unicode 16.0.0 UCD notice source
+was not available offline.
+
+subprojects/mruby.wrap: licenses/MRUBY-4.1.1.txt
+mruby-compiler gem: licenses/MRUBY-COMPILER-4.1.1.txt
+Prism bundled with mruby: licenses/PRISM.txt
+Prism UTF-8 decoder: licenses/HOEHRMANN-UTF8-DFA.txt
+subprojects/tomlc17.wrap: licenses/TOMLC17-R261116.txt
+subprojects/tree-sitter.wrap: licenses/TREE-SITTER-0.25.9.txt
+subprojects/tree-sitter.wrap: licenses/TREE-SITTER-UNICODE-ICU.txt
+subprojects/tree-sitter-json.wrap: licenses/TREE-SITTER-JSON-0.24.8.txt
+subprojects/yyjson.wrap: licenses/YYJSON-0.13.0.txt
+Unicode License v3 for generated tables: licenses/UNICODE-3.0.txt
+Unicode 16.0.0 UCD ReadMe.txt: OPEN GAP, exact upstream file unavailable offline
