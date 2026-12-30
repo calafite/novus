@@ -37,7 +37,7 @@ novus [-u <rc>|NONE] [-L <languages.toml>|NONE] [--] [file...]
 | `--` | End of flags: every later argument is a file name, even if it starts with `-`. |
 | `file...` | Files to open, one buffer each. The first is shown. |
 
-Any other argument, including something that looks like an unknown flag, is treated as a file name. Novus needs a terminal on both standard input and standard output and refuses to start otherwise (`novus: stdin and stdout must be a terminal`).
+Unknown options are rejected with a short error and exit status 2. `--help`, `-h` and `--version` print to standard output and work without a terminal. Interactive editing needs a terminal on standard input and standard output.
 
 ## Load order and errors
 

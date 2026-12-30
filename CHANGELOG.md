@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-30
+
 ### Added
 
+- Terminal-independent `--help` and `--version` output, a first-run help hint,
+  and installed third-party notices.
 - Snippets, accepted by typing `@name` in Insert mode: `Novus.snippet`, `Novus.snippet_file`, and
   `Novus.snippet_dir`, plus a `snippets/` folder in the config directory whose files are loaded as
   snippet text at startup. See [docs/plugins.md](docs/plugins.md#snippets).
@@ -18,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Make the `:languages` report clean after opening it.
 - Reading a FIFO reports an error instead of blocking the editor.
 
 ## [0.3.0] - 2026-12-29
@@ -231,7 +236,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Out-of-bounds scratch pointer in the selection stable sort.
 - Buffer piece-tree store pointers are rebound when the buffer slab grows.
 
-[Unreleased]: https://github.com/calafite/novus/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/calafite/novus/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/calafite/novus/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/calafite/novus/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/calafite/novus/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/calafite/novus/releases/tag/v0.1.0

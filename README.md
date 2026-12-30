@@ -7,7 +7,7 @@
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey?style=flat-square)](#requirements)
 [![Built with Meson](https://img.shields.io/badge/built%20with-Meson-39207f?style=flat-square)](https://mesonbuild.com)
 
-Novus is a modal terminal text editor written in C23. It follows the Helix model: you select first and then act, with many selections at once. It has a piece-table buffer with branching undo, a regex engine of its own, built-in lexers, optional tree-sitter highlighting via `:grammar-install` or custom grammars, and a language server client.
+Novus is a young, Linux-only modal terminal text editor written in C23. It is for people who prefer selecting text first and then applying an action, with several selections at once. It includes built-in lexers, optional tree-sitter highlighting, and a language server client. The project is under active development; expect rough edges.
 
 ![Novus editing a Rust file, with the file tree, relative line numbers and the powerline status bar](docs/images/screenshot.png)
 
@@ -25,11 +25,13 @@ Highlights:
 ## Requirements
 
 * GCC 14 or newer, or Clang 20 or newer (C23)
-* [Meson](https://mesonbuild.com) 1.1 or newer, and Ninja
+* [Meson](https://mesonbuild.com) 1.9.2 or newer, Python 3, and Ninja
 * `ruby` and `bison` (for the optional embedded `mruby` scripting runtime; not needed with `-Dmruby=disabled`)
 * Linux, and a terminal with true colour. A [Nerd Font](https://www.nerdfonts.com) is optional (`set noicons` works without one).
 
-The dependencies (mruby, tomlc17, tree-sitter, yyjson) are fetched by Meson as wraps on the first configure, so it needs network access once.
+Prebuilt Linux x86_64 release binaries require glibc 2.38 or newer.
+
+The pinned dependencies and the Tree-sitter JSON test fixture are fetched by Meson on the first configure, so the build needs network access once.
 
 ## Build
 
@@ -74,6 +76,19 @@ This installs `bin/novus`, the man page (`man novus`) and the documentation unde
 `share/doc/novus`. Use `--destdir` to stage the files for packaging. Prebuilt Linux x86_64
 tarballs with checksums are attached to each [release](https://github.com/calafite/novus/releases).
 
+To install a prebuilt Linux x86_64 release, download and extract its tarball, then add
+the extracted `usr/bin` directory to `PATH`:
+
+```sh
+version=0.3.1
+tar -xzf "novus-${version}-linux-x86_64.tar.gz"
+export PATH="$PWD/novus-${version}-linux-x86_64/usr/bin:$PATH"
+novus --version
+```
+
+The release archive keeps the man page under `usr/share/man` and the linked guides
+under `usr/share/doc/novus`.
+
 ## Run
 
 ```text
@@ -88,7 +103,7 @@ novus [-u <rc>|NONE] [-L <languages.toml>|NONE] [--] [file...]
 | `-L NONE`, `--languages NONE` | Skip `languages.toml` |
 | `--` | The rest are file names |
 
-Novus must run in a terminal.
+The interactive editor needs a terminal. `--help`, `-h` and `--version` work without one.
 
 ## Quick start
 
@@ -102,7 +117,7 @@ Novus starts in Normal mode, where keys are commands.
 | Extend selections | `v` (Select mode), `Esc` back |
 | Type text | `i` `a` `o`, then `Esc` |
 | Undo, redo | `u`, `U` |
-| Save | `Ctrl-s` |
+| Save | `Ctrl-s` in Normal, Select and Insert modes |
 | Quit | `Ctrl-q` or `:q` |
 | Search | `/`, then `n` and `N` |
 | Select all matches | `%` then `s`, pattern, `Enter` |
@@ -111,6 +126,7 @@ Novus starts in Normal mode, where keys are commands.
 | File tree | `Space e` |
 | Splits | `:vs`, `:sp`, `Ctrl-w h/j/k/l` |
 | Key and command help | `:?` |
+| Language catalog | `:languages` |
 
 More in [Getting started](docs/getting-started.md).
 

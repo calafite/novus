@@ -5,7 +5,7 @@ For security problems see [SECURITY.md](SECURITY.md) instead of opening an issue
 
 ## Building
 
-You need GCC 14+ or Clang 20+ (C23), [Meson](https://mesonbuild.com) 1.1+ and Ninja, plus `ruby` and `bison` when building with the default `-Dmruby=enabled` option. The dependencies (tree-sitter, yyjson, tomlc17, mruby) are fetched as Meson wraps on the first configure.
+You need GCC 14+ or Clang 20+ (C23), [Meson](https://mesonbuild.com) 1.9.2+, Python 3 and Ninja, plus `ruby` and `bison` when building with the default `-Dmruby=enabled` option. Meson fetches the pinned dependencies and the Tree-sitter JSON test fixture on the first configure.
 
 ```sh
 meson setup build

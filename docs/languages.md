@@ -10,13 +10,12 @@ Contents: [Built-in languages](#built-in-languages) | [Schema](#schema) | [Limit
 
 ## First-run language discovery
 
-Run `:languages` to open a read-only report of every selectable built-in lexer and every grammar
-in the built-in Tree-sitter catalog. Entries available in both places appear once and identify
-the built-in lexer as a fallback. Catalog entries point to `:grammar-install <name>`. When
-Tree-sitter support was disabled at build time, the report still lists all built-in lexers and
-catalog entries and says the optional support is disabled. The report reads built-in metadata
-only: it does not inspect installed grammar files, load shared libraries, download sources, or
-write configuration.
+Run `:languages` to open a clean scratch report of selectable built-in lexers and the built-in
+Tree-sitter grammar catalog. Entries available in both places appear once and identify the
+built-in lexer as a fallback. Catalog entries show the `:grammar-install <name>` command. The
+report lists catalog entries even when Tree-sitter support was disabled at build time and says
+that the optional support is disabled. It does not inspect installed grammar files, load shared
+libraries, download sources, or write configuration.
 
 ## Built-in languages
 
@@ -297,7 +296,7 @@ formatter = { command = "prettier", args = ["--stdin-filepath", "file.ts"] }
 ## Pitfalls
 
 * **`compile_commands.json` missing**: clangd reports errors for headers that exist. Put the file in the root (see above). `:lsp-info` shows the root Novus chose.
-* **Server not on `PATH`**: Novus reports `lsp <language>: cannot start the server process`. Check `command` with `which`, or give an absolute path.
+* **Server not on `PATH`**: Novus reports `server exited` when the configured command cannot be started. Check `command` with `which`, or give an absolute path.
 * **Unknown server name**: `language_servers = ["rust_analyzer"]` while the table is `[language_server.rust-analyzer]` gives `unknown language server rust_analyzer`; the whole `[[language]]` entry is skipped.
 * **Two names for one language**: names are exact. A declared language `cpp` is not the built-in `c` lexer; give extensions to the one you want.
 * **Extensions with a dot**: `extensions = [".rs"]` works (the dot is stripped); `"*.rs"` does not.

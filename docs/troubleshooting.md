@@ -23,7 +23,7 @@ Contents: [Start-up](#start-up) | [Configuration](#configuration) | [Language se
 
 1. Run `:lsp-info`. If the language is not listed under "configured", the server is not attached: check `name`, `extensions` and `language_servers` in [`languages.toml`](languages.md).
 2. State `running` with errors in the log at the end of the output: read the server's own messages.
-3. `lsp <lang>: cannot start the server process`: the command is not on `PATH`; use an absolute path.
+3. `server exited`: the server command could not be started or exited immediately. Check the configured command, arguments and `PATH`, then inspect `:lsp-info`.
 4. No server for a buffer: only files with a name on disk are sent, and the server starts when the file is opened. `:lsp-restart` retries after the 3 automatic restarts are used up.
 5. clangd reports missing headers: it has no `compile_commands.json`. See [the C example](languages.md#c-and-c-with-clangd).
 6. Wrong project root: `:lsp-info` shows the root; list the right marker files in `roots`.
@@ -42,7 +42,7 @@ Contents: [Start-up](#start-up) | [Configuration](#configuration) | [Language se
 
 * Boxes or question marks instead of icons: install a Nerd Font, or `set noicons` and `set statusline plain`.
 * Wide characters or emoji misalign the text: `set width_mode legacy` (or `unicode`).
-* Colours look wrong: use a terminal with true colour, or `theme terminal`.
+* Colours look wrong: Novus emits RGB colour sequences, including for `theme terminal`. Use a terminal that supports true colour.
 * Mouse selection is taken by Novus: hold Shift to use the terminal's own, or `set nomouse`.
 
 ## Keys
