@@ -16,7 +16,11 @@
 #include "core/types.h"
 #include "test_harness.h"
 
+#include <fcntl.h>
+#include <stdlib.h>
 #include <sys/stat.h>
+#include <string.h>
+#include <unistd.h>
 
 /**
  * verify buffer invariants and confirm its full contents match expected.
@@ -379,6 +383,1171 @@ static void test_save_fifo(void) {
     arena_destroy(scratch);
 }
 
+typedef struct {
+    Arena* scratch;
+    ByteSlice path;
+    ByteSlice other_path;
+    ByteBuffer* temp_path;
+    bool make_fifo;
+    bool make_symlink;
+    bool write_existing;
+    bool remove_target;
+} SaveRace;
+
+/** replace the temporary name after Novus has written through its descriptor. */
+static void inject_temp_replacement(void* context, ByteSlice path) {
+    SaveRace* race = static_cast(SaveRace*, context);
+    TEST_ASSERT(byte_buffer_append(race->temp_path, path) == STATUS_OK);
+    const char* temp_name = nullptr;
+    TEST_ASSERT(arena_push_cstr(race->scratch, path, &temp_name) == STATUS_OK);
+    TEST_ASSERT(unlink(temp_name) == 0);
+    TEST_ASSERT(fs_create_file(race->scratch, path, 0600) == STATUS_OK);
+}
+
+/**
+ * create or change the destination after the save conflict check.
+ *
+ * @param context save race instructions supplied by the test
+ * @param target_exists true when the save started with an existing target
+ */
+static void inject_save_race(void* context, bool target_exists) {
+    SaveRace* race = static_cast(SaveRace*, context);
+    TEST_ASSERT(target_exists == race->write_existing);
+    const char* path = nullptr;
+    TEST_ASSERT(arena_push_cstr(race->scratch, race->path, &path) == STATUS_OK);
+    if (race->remove_target) {
+        TEST_ASSERT(unlink(path) == 0);
+        return;
+    }
+    if (race->make_fifo) {
+        if (target_exists) {
+            TEST_ASSERT(unlink(path) == 0);
+        }
+        TEST_ASSERT(mkfifo(path, 0600) == 0);
+        return;
+    }
+    if (race->make_symlink) {
+        if (target_exists) {
+            TEST_ASSERT(unlink(path) == 0);
+        }
+        const char* other_path = nullptr;
+        TEST_ASSERT(arena_push_cstr(race->scratch, race->other_path, &other_path) == STATUS_OK);
+        TEST_ASSERT(symlink(other_path, path) == 0);
+        return;
+    }
+    if (!target_exists) {
+        i32 descriptor = -1;
+        TEST_ASSERT(fs_open_inplace(race->scratch, race->path, 0600, &descriptor) == STATUS_OK);
+        TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("arrived")) == STATUS_OK);
+        fs_close(descriptor);
+        return;
+    }
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(race->scratch, race->path, 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_truncate(descriptor, 0) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("external")) == STATUS_OK);
+    fs_close(descriptor);
+}
+
+/** replace a published file after its descriptor state has been captured. */
+static void inject_post_publish_write(void* context, ByteSlice path) {
+    SaveRace* race = static_cast(SaveRace*, context);
+    TEST_ASSERT(slice_eq(path, race->path));
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(race->scratch, path, 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_truncate(descriptor, 0) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("external")) == STATUS_OK);
+    fs_close(descriptor);
+}
+
+/** replace a hard-linked destination after its recovery copy has been made. */
+static void inject_inplace_replacement(void* context, ByteSlice path) {
+    SaveRace* race = static_cast(SaveRace*, context);
+    const char* target = nullptr;
+    TEST_ASSERT(arena_push_cstr(race->scratch, path, &target) == STATUS_OK);
+    TEST_ASSERT(unlink(target) == 0);
+    TEST_ASSERT(fs_create_file(race->scratch, path, 0600) == STATUS_OK);
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(race->scratch, path, 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("external")) == STATUS_OK);
+    fs_close(descriptor);
+}
+
+/** create a symlink during the forced publication fallback. */
+static void inject_fallback_link(void* context, ByteSlice path) {
+    SaveRace* race = static_cast(SaveRace*, context);
+    TEST_ASSERT(slice_eq(path, race->path));
+    inject_save_race(context, false);
+}
+
+/** replace an existing target with a symlink at the final metadata check. */
+static void inject_existing_link(void* context, ByteSlice path) {
+    SaveRace* race = static_cast(SaveRace*, context);
+    TEST_ASSERT(slice_eq(path, race->path));
+    inject_save_race(context, true);
+}
+
+/** append through a hard-link alias after Novus writes the in-place target. */
+static void inject_inplace_append(void* context, ByteSlice path) {
+    SaveRace* race = static_cast(SaveRace*, context);
+    TEST_ASSERT(slice_eq(path, race->path));
+    const char* alias = nullptr;
+    TEST_ASSERT(arena_push_cstr(race->scratch, race->other_path, &alias) == STATUS_OK);
+    i32 descriptor = static_cast(i32, open(alias, O_WRONLY));
+    TEST_ASSERT(descriptor >= 0);
+    TEST_ASSERT(lseek(descriptor, 0, SEEK_END) >= 0);
+    TEST_ASSERT(write(descriptor, "external", 8) == 8);
+    close(descriptor);
+}
+
+/** report a simulated directory sync failure after successful publication. */
+static ExecStatus fail_parent_sync(void* context, ByteSlice path) {
+    static_cast(void, context);
+    static_cast(void, path);
+    return STATUS_ERR_IO;
+}
+
+/** preserve a destination file created after a new-path check. */
+static void check_late_file(Arena* scratch, ByteSlice directory, ByteBuffer* path) {
+    TEST_ASSERT(join_path(path, directory, SLICE_LIT("late-file")) == STATUS_OK);
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("buffer") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch, .path = byte_buffer_slice(path) };
+    BufferSaveInjection injection = { .hook = inject_save_race, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, race.path, false, &injection) == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    Buffer* appeared = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, race.path, 4096, &appeared) == STATUS_OK
+    );
+    assert_buffer_eq(appeared, SLICE_LIT("arrived"));
+    buffer_destroy(appeared);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, race.path) == STATUS_OK);
+}
+
+/** refuse to publish a replacement for the temporary inode Novus wrote. */
+static void check_temp_replacement(Arena* scratch, ByteSlice directory, ByteBuffer* path) {
+    TEST_ASSERT(join_path(path, directory, SLICE_LIT("temp-race")) == STATUS_OK);
+    Buffer* buffer = nullptr;
+    ByteBuffer* temp_path = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &temp_path) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("buffer") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = {
+        .scratch = scratch,
+        .path = byte_buffer_slice(path),
+        .temp_path = temp_path,
+    };
+    BufferSaveInjection injection = { .temp_hook = inject_temp_replacement, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, race.path, false, &injection) == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    FsKind kind = FS_KIND_NONE;
+    TEST_ASSERT(fs_path_kind(scratch, race.path, &kind) == STATUS_OK);
+    TEST_ASSERT(kind == FS_KIND_NONE);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(temp_path)) == STATUS_OK);
+    byte_buffer_destroy(temp_path);
+    buffer_destroy(buffer);
+}
+
+/** preserve a FIFO created after a new-path check. */
+static void check_late_fifo(Arena* scratch, ByteSlice directory, ByteBuffer* path) {
+    TEST_ASSERT(join_path(path, directory, SLICE_LIT("late-pipe")) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(path), 0600) == STATUS_OK);
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("buffer") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = {
+        .scratch = scratch,
+        .path = byte_buffer_slice(path),
+        .make_fifo = true,
+        .write_existing = true,
+    };
+    BufferSaveInjection injection = { .hook = inject_save_race, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, race.path, true, &injection) == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, race.path) == STATUS_OK);
+}
+
+/** preserve an existing file changed after its conflict check. */
+static void check_changed_file(Arena* scratch, ByteSlice directory, ByteBuffer* path, bool fifo) {
+    TEST_ASSERT(join_path(path, directory, SLICE_LIT("changed")) == STATUS_OK);
+    SaveRace race = { .scratch = scratch, .path = byte_buffer_slice(path) };
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(scratch, race.path, 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("original")) == STATUS_OK);
+    fs_close(descriptor);
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_open_file(test_allocator(), scratch, race.path, 4096, &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("buffer") }, nullptr)
+        == STATUS_OK
+    );
+    race.write_existing = true;
+    race.make_fifo = fifo;
+    BufferSaveInjection injection = { .hook = inject_save_race, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, slice_empty(), false, &injection)
+        == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    if (!fifo) {
+        Buffer* changed = nullptr;
+        TEST_ASSERT(
+            buffer_open_file(test_allocator(), scratch, race.path, 4096, &changed) == STATUS_OK
+        );
+        assert_buffer_eq(changed, SLICE_LIT("external"));
+        buffer_destroy(changed);
+    }
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, race.path) == STATUS_OK);
+}
+
+/** do not recreate a target removed after the initial save check. */
+static void check_removed_inplace_target(Arena* scratch, ByteSlice directory) {
+    ByteBuffer* path = nullptr;
+    ByteBuffer* peer = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &peer) == STATUS_OK);
+    TEST_ASSERT(join_path(path, directory, SLICE_LIT("removed")) == STATUS_OK);
+    TEST_ASSERT(join_path(peer, directory, SLICE_LIT("peer")) == STATUS_OK);
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(scratch, byte_buffer_slice(path), 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("original")) == STATUS_OK);
+    fs_close(descriptor);
+    const char* source = nullptr;
+    const char* alias = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(path), &source) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(peer), &alias) == STATUS_OK);
+    TEST_ASSERT(link(source, alias) == 0);
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, byte_buffer_slice(path), 4096, &buffer)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("buffer") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = {
+        .scratch = scratch,
+        .path = byte_buffer_slice(path),
+        .write_existing = true,
+        .remove_target = true,
+    };
+    BufferSaveInjection injection = { .hook = inject_save_race, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, slice_empty(), false, &injection)
+        == STATUS_ERR_CONFLICT
+    );
+    FsKind kind = FS_KIND_NONE;
+    TEST_ASSERT(fs_path_kind(scratch, byte_buffer_slice(path), &kind) == STATUS_OK);
+    TEST_ASSERT(kind == FS_KIND_NONE);
+    TEST_ASSERT(fs_path_kind(scratch, byte_buffer_slice(peer), &kind) == STATUS_OK);
+    TEST_ASSERT(kind == FS_KIND_FILE);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(peer)) == STATUS_OK);
+    byte_buffer_destroy(peer);
+    byte_buffer_destroy(path);
+}
+
+/** preserve late files and a changed existing target during save. */
+static void test_save_publication_races(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    ByteSlice root = byte_buffer_slice(directory);
+    check_late_file(scratch, root, path);
+    check_temp_replacement(scratch, root, path);
+    check_late_fifo(scratch, root, path);
+    check_changed_file(scratch, root, path, false);
+    check_changed_file(scratch, root, path, true);
+    check_removed_inplace_target(scratch, root);
+    TEST_ASSERT(fs_remove_dir(scratch, root) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/** count a replaced file as saved when only its parent sync fails. */
+static void test_save_sync_failure(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("saved")) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("saved") }, nullptr)
+        == STATUS_OK
+    );
+    BufferSaveInjection injection = { .sync_hook = fail_parent_sync };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, byte_buffer_slice(path), false, &injection)
+        == STATUS_OK
+    );
+    TEST_ASSERT(!buffer_is_dirty(buffer));
+    TEST_ASSERT(buffer_durability_unknown(buffer));
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    buffer_destroy(buffer);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/** keep an external write visible to the next save conflict check. */
+static void test_save_postpub_write(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("published")) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("buffer") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch, .path = byte_buffer_slice(path) };
+    BufferSaveInjection injection = { .publish_hook = inject_post_publish_write, .context = &race };
+    TEST_ASSERT(buffer_save_with_hook(buffer, scratch, race.path, false, &injection) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edit") }, nullptr)
+        == STATUS_OK
+    );
+    TEST_ASSERT(buffer_save(buffer, scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
+    Buffer* changed = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, race.path, 4096, &changed) == STATUS_OK
+    );
+    assert_buffer_eq(changed, SLICE_LIT("external"));
+    buffer_destroy(changed);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, race.path) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/** move the containing directory after publication so its real sync fails. */
+static void move_sync_parent(void* context, ByteSlice path) {
+    SaveRace* race = static_cast(SaveRace*, context);
+    static_cast(void, path);
+    TEST_ASSERT(fs_rename_replace(race->scratch, race->path, race->other_path) == STATUS_OK);
+}
+
+/** propagate a real parent directory sync error to the saved buffer. */
+static void test_real_sync_failure(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* root = nullptr;
+    ByteBuffer* parent = nullptr;
+    ByteBuffer* moved = nullptr;
+    ByteBuffer* path = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &parent) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &moved) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, root) == STATUS_OK);
+    TEST_ASSERT(join_path(parent, byte_buffer_slice(root), SLICE_LIT("parent")) == STATUS_OK);
+    TEST_ASSERT(join_path(moved, byte_buffer_slice(root), SLICE_LIT("moved")) == STATUS_OK);
+    TEST_ASSERT(fs_mkdir(scratch, byte_buffer_slice(parent), 0700) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(parent), SLICE_LIT("file")) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("saved") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch,
+                      .path = byte_buffer_slice(parent),
+                      .other_path = byte_buffer_slice(moved) };
+    BufferSaveInjection injection = { .publish_hook = move_sync_parent, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, byte_buffer_slice(path), false, &injection)
+        == STATUS_OK
+    );
+    TEST_ASSERT(buffer_durability_unknown(buffer));
+    TEST_ASSERT(!buffer_is_dirty(buffer));
+    TEST_ASSERT(join_path(path, byte_buffer_slice(moved), SLICE_LIT("file")) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(moved)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(root)) == STATUS_OK);
+    buffer_destroy(buffer);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(moved);
+    byte_buffer_destroy(parent);
+    byte_buffer_destroy(root);
+    arena_destroy(scratch);
+}
+
+/** refuse a late symlink in the forced unsupported-publication fallback. */
+static void test_save_fallback_symlink(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    ByteBuffer* other = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &other) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("target")) == STATUS_OK);
+    TEST_ASSERT(join_path(other, byte_buffer_slice(directory), SLICE_LIT("other")) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(other), 0600) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("buffer") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch,
+                      .path = byte_buffer_slice(path),
+                      .other_path = byte_buffer_slice(other),
+                      .make_symlink = true };
+    BufferSaveInjection injection = { .hook = inject_save_race,
+                                      .unsupported_publish = true,
+                                      .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, race.path, true, &injection) == STATUS_ERR_INVALID
+    );
+    bool is_link = false;
+    TEST_ASSERT(fs_is_symlink(scratch, race.path, &is_link) == STATUS_OK && is_link);
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    TEST_ASSERT(fs_unlink(scratch, race.path) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, race.other_path) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    buffer_destroy(buffer);
+    byte_buffer_destroy(other);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/** keep an external replacement conflicted after an open file is renamed. */
+static void test_rename_refresh(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* source = nullptr;
+    ByteBuffer* destination = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &source) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &destination) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(source, byte_buffer_slice(directory), SLICE_LIT("before")) == STATUS_OK);
+    TEST_ASSERT(
+        join_path(destination, byte_buffer_slice(directory), SLICE_LIT("after")) == STATUS_OK
+    );
+    i32 descriptor = -1;
+    TEST_ASSERT(
+        fs_open_inplace(scratch, byte_buffer_slice(source), 0600, &descriptor) == STATUS_OK
+    );
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("accepted")) == STATUS_OK);
+    fs_close(descriptor);
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, byte_buffer_slice(source), 4096, &buffer)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        fs_rename(scratch, byte_buffer_slice(source), byte_buffer_slice(destination)) == STATUS_OK
+    );
+    TEST_ASSERT(buffer_set_path(buffer, byte_buffer_slice(destination)) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(source), 0600) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(destination)) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(destination), 0600) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_refresh_disk_stat(buffer, scratch, byte_buffer_slice(destination)) == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edited") }, nullptr)
+        == STATUS_OK
+    );
+    TEST_ASSERT(buffer_save(buffer, scratch, slice_empty(), false) == STATUS_ERR_CONFLICT);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(source)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(destination)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(destination);
+    byte_buffer_destroy(source);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/** preserve a replacement file when an in-place save's path changes after backup. */
+static void test_save_inplace_race(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    ByteBuffer* peer = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &peer) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("linked")) == STATUS_OK);
+    TEST_ASSERT(join_path(peer, byte_buffer_slice(directory), SLICE_LIT("peer")) == STATUS_OK);
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(scratch, byte_buffer_slice(path), 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("original")) == STATUS_OK);
+    fs_close(descriptor);
+    const char* path_cstr = nullptr;
+    const char* peer_cstr = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(path), &path_cstr) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(peer), &peer_cstr) == STATUS_OK);
+    TEST_ASSERT(link(path_cstr, peer_cstr) == 0);
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, byte_buffer_slice(path), 4096, &buffer)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(
+            buffer, (BufferApplySpec){ .delete_length = 8, .text = SLICE_LIT("buffer") }, nullptr
+        )
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch, .path = byte_buffer_slice(path) };
+    BufferSaveInjection injection = { .inplace_hook = inject_inplace_replacement,
+                                      .context = &race };
+    ExecStatus save_status =
+        buffer_save_with_hook(buffer, scratch, slice_empty(), true, &injection);
+    TEST_ASSERT(save_status == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    TEST_ASSERT(fs_open_read(scratch, byte_buffer_slice(path), &descriptor) == STATUS_OK);
+    u8 bytes[16] = { 0 };
+    TEST_ASSERT(read(descriptor, bytes, sizeof(bytes)) == 8);
+    fs_close(descriptor);
+    TEST_ASSERT(memcmp(bytes, "external", 8) == 0);
+    TEST_ASSERT(fs_open_read(scratch, byte_buffer_slice(peer), &descriptor) == STATUS_OK);
+    memset(bytes, 0, sizeof(bytes));
+    TEST_ASSERT(read(descriptor, bytes, sizeof(bytes)) == 8);
+    fs_close(descriptor);
+    TEST_ASSERT(memcmp(bytes, "original", 8) == 0);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(peer)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(peer);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/** retain recovery data and reject an append that races an in-place save. */
+static void check_save_inplace_postwrite(bool replace) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    ByteBuffer* peer = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &peer) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("target")) == STATUS_OK);
+    TEST_ASSERT(join_path(peer, byte_buffer_slice(directory), SLICE_LIT("alias")) == STATUS_OK);
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(scratch, byte_buffer_slice(path), 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("original")) == STATUS_OK);
+    fs_close(descriptor);
+    const char* source = nullptr;
+    const char* alias = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(path), &source) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(peer), &alias) == STATUS_OK);
+    TEST_ASSERT(link(source, alias) == 0);
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, byte_buffer_slice(path), 4096, &buffer)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("buffer") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = {
+        .scratch = scratch,
+        .path = byte_buffer_slice(path),
+        .other_path = byte_buffer_slice(peer),
+    };
+    BufferSaveInjection injection = { .postwrite_hook = inject_inplace_append, .context = &race };
+    if (replace) {
+        injection.postwrite_hook = inject_inplace_replacement;
+    }
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, slice_empty(), false, &injection)
+        == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    ByteSlice recovery = buffer_recovery_path(buffer);
+    TEST_ASSERT(recovery.len > 0);
+    TEST_ASSERT(recovery.len > byte_buffer_length(directory));
+    TEST_ASSERT(
+        slice_eq(slice_take(recovery, byte_buffer_length(directory)), byte_buffer_slice(directory))
+    );
+    TEST_ASSERT(fs_unlink(scratch, recovery) == STATUS_OK);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(peer)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(peer);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/** retarget the path used to open the buffer after the write. */
+static void inject_retarget(void* context, ByteSlice path) {
+    SaveRace* race = static_cast(SaveRace*, context);
+    static_cast(void, path);
+    const char* link_name = nullptr;
+    const char* target = nullptr;
+    TEST_ASSERT(arena_push_cstr(race->scratch, race->path, &link_name) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(race->scratch, race->other_path, &target) == STATUS_OK);
+    TEST_ASSERT(unlink(link_name) == 0);
+    TEST_ASSERT(symlink(target, link_name) == 0);
+}
+
+/** retarget an opened link after a new-file conflict check. */
+static void inject_new_retarget(void* context, bool exists) {
+    TEST_ASSERT(!exists);
+    inject_retarget(context, slice_empty());
+}
+
+/** preserve the recovery copy when the opened symlink is retargeted. */
+static void test_inplace_retarget(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* root = nullptr;
+    ByteBuffer* old = nullptr;
+    ByteBuffer* peer = nullptr;
+    ByteBuffer* link_path = nullptr;
+    ByteBuffer* other = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &old) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &peer) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &link_path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &other) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, root) == STATUS_OK);
+    TEST_ASSERT(join_path(old, byte_buffer_slice(root), SLICE_LIT("old")) == STATUS_OK);
+    TEST_ASSERT(join_path(peer, byte_buffer_slice(root), SLICE_LIT("peer")) == STATUS_OK);
+    TEST_ASSERT(join_path(link_path, byte_buffer_slice(root), SLICE_LIT("draft")) == STATUS_OK);
+    TEST_ASSERT(join_path(other, byte_buffer_slice(root), SLICE_LIT("new")) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(old), 0600) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(other), 0600) == STATUS_OK);
+    const char* old_name = nullptr;
+    const char* peer_name = nullptr;
+    const char* link_name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(old), &old_name) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(peer), &peer_name) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(link_path), &link_name) == STATUS_OK);
+    TEST_ASSERT(link(old_name, peer_name) == 0);
+    TEST_ASSERT(symlink(old_name, link_name) == 0);
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, byte_buffer_slice(link_path), 4096, &buffer)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edited") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch,
+                      .path = byte_buffer_slice(link_path),
+                      .other_path = byte_buffer_slice(other) };
+    BufferSaveInjection injection = { .postwrite_hook = inject_retarget, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, slice_empty(), false, &injection)
+        == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    TEST_ASSERT(buffer_recovery_path(buffer).len > 0);
+    TEST_ASSERT(fs_unlink(scratch, buffer_recovery_path(buffer)) == STATUS_OK);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(link_path)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(old)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(peer)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(other)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(root)) == STATUS_OK);
+    byte_buffer_destroy(other);
+    byte_buffer_destroy(link_path);
+    byte_buffer_destroy(peer);
+    byte_buffer_destroy(old);
+    byte_buffer_destroy(root);
+    arena_destroy(scratch);
+}
+
+/** reject an atomic save when the opened symlink is retargeted. */
+static void test_atomic_retarget(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* root = nullptr;
+    ByteBuffer* old = nullptr;
+    ByteBuffer* peer = nullptr;
+    ByteBuffer* link_path = nullptr;
+    ByteBuffer* other = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &old) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &peer) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &link_path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &other) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, root) == STATUS_OK);
+    TEST_ASSERT(join_path(old, byte_buffer_slice(root), SLICE_LIT("old")) == STATUS_OK);
+    TEST_ASSERT(join_path(peer, byte_buffer_slice(root), SLICE_LIT("peer")) == STATUS_OK);
+    TEST_ASSERT(join_path(link_path, byte_buffer_slice(root), SLICE_LIT("draft")) == STATUS_OK);
+    TEST_ASSERT(join_path(other, byte_buffer_slice(root), SLICE_LIT("new")) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(old), 0600) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(other), 0600) == STATUS_OK);
+    const char* old_name = nullptr;
+    const char* peer_name = nullptr;
+    const char* link_name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(old), &old_name) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(peer), &peer_name) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(link_path), &link_name) == STATUS_OK);
+    TEST_ASSERT(symlink(old_name, link_name) == 0);
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, byte_buffer_slice(link_path), 4096, &buffer)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edited") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch,
+                      .path = byte_buffer_slice(link_path),
+                      .other_path = byte_buffer_slice(other) };
+    BufferSaveInjection injection = { .fallback_hook = inject_retarget, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, slice_empty(), false, &injection)
+        == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(link_path)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(old)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(other)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(root)) == STATUS_OK);
+    byte_buffer_destroy(other);
+    byte_buffer_destroy(link_path);
+    byte_buffer_destroy(peer);
+    byte_buffer_destroy(old);
+    byte_buffer_destroy(root);
+    arena_destroy(scratch);
+}
+
+/** reject a new save when the opened symlink is retargeted. */
+static void test_new_retarget(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* root = nullptr;
+    ByteBuffer* old = nullptr;
+    ByteBuffer* peer = nullptr;
+    ByteBuffer* link_path = nullptr;
+    ByteBuffer* other = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &old) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &peer) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &link_path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &other) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, root) == STATUS_OK);
+    TEST_ASSERT(join_path(old, byte_buffer_slice(root), SLICE_LIT("old")) == STATUS_OK);
+    TEST_ASSERT(join_path(peer, byte_buffer_slice(root), SLICE_LIT("peer")) == STATUS_OK);
+    TEST_ASSERT(join_path(link_path, byte_buffer_slice(root), SLICE_LIT("draft")) == STATUS_OK);
+    TEST_ASSERT(join_path(other, byte_buffer_slice(root), SLICE_LIT("new")) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(other), 0600) == STATUS_OK);
+    const char* old_name = nullptr;
+    const char* peer_name = nullptr;
+    const char* link_name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(old), &old_name) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(peer), &peer_name) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(link_path), &link_name) == STATUS_OK);
+    TEST_ASSERT(symlink(old_name, link_name) == 0);
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, byte_buffer_slice(link_path), 4096, &buffer)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edited") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch,
+                      .path = byte_buffer_slice(link_path),
+                      .other_path = byte_buffer_slice(other) };
+    BufferSaveInjection injection = { .hook = inject_new_retarget, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, slice_empty(), false, &injection)
+        == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(link_path)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(other)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(root)) == STATUS_OK);
+    byte_buffer_destroy(other);
+    byte_buffer_destroy(link_path);
+    byte_buffer_destroy(peer);
+    byte_buffer_destroy(old);
+    byte_buffer_destroy(root);
+    arena_destroy(scratch);
+}
+
+/** reject both in-place appends and path replacements. */
+static void test_save_inplace_append(void) {
+    check_save_inplace_postwrite(false);
+    check_save_inplace_postwrite(true);
+}
+
+/** verify an on-disk file still contains the original recovery bytes. */
+static void check_original(Arena* scratch, ByteSlice path) {
+    Buffer* original = nullptr;
+    TEST_ASSERT(buffer_open_file(test_allocator(), scratch, path, 4096, &original) == STATUS_OK);
+    assert_buffer_eq(original, SLICE_LIT("original"));
+    buffer_destroy(original);
+}
+
+/** set a temporary state root while retaining the previous value in the arena. */
+static const char* set_state_root(Arena* scratch, ByteSlice path) {
+    const char* old_env = getenv("XDG_STATE_HOME");
+    const char* saved_env = nullptr;
+    if (old_env != nullptr) {
+        TEST_ASSERT(arena_push_cstr(scratch, slice_from_cstr(old_env), &saved_env) == STATUS_OK);
+    }
+    const char* state_name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, path, &state_name) == STATUS_OK);
+    TEST_ASSERT(setenv("XDG_STATE_HOME", state_name, 1) == 0);
+    return saved_env;
+}
+
+/** simulate a persistent failure to sync the state directory entry. */
+static ExecStatus fail_state_sync(void* context, ByteSlice path) {
+    static_cast(void, context);
+    if (slice_ends_with(path, SLICE_LIT("/novus"))) {
+        return STATUS_ERR_IO;
+    }
+    return STATUS_OK;
+}
+
+/** verify a failed recovery attempt leaves the original available. */
+static void check_no_recovery(
+    Buffer* buffer,
+    Arena* scratch,
+    ByteSlice path,
+    u32 mode,
+    BufferSaveInjection* injection
+) {
+    TEST_ASSERT(buffer_recovery_path(buffer).len == 0);
+    check_original(scratch, path);
+    injection->fail_write = false;
+    if (mode == 4) {
+        TEST_ASSERT(
+            buffer_save_with_hook(buffer, scratch, slice_empty(), false, injection) == STATUS_ERR_IO
+        );
+        check_original(scratch, path);
+    } else {
+        TEST_ASSERT(
+            buffer_save_with_hook(buffer, scratch, slice_empty(), true, injection) == STATUS_OK
+        );
+    }
+}
+
+/** check that the failed write changed the destination before returning. */
+static void check_partial_write(Arena* scratch, ByteSlice path) {
+    Buffer* damaged = nullptr;
+    TEST_ASSERT(buffer_open_file(test_allocator(), scratch, path, 4096, &damaged) == STATUS_OK);
+    assert_buffer_eq(damaged, SLICE_LIT("edi"));
+    buffer_destroy(damaged);
+}
+
+/** exercise one recovery location and check the retained original bytes. */
+static void check_recovery_mode(Arena* scratch, ByteBuffer* root, ByteBuffer* state_dir, u32 mode) {
+    ByteBuffer* path = nullptr;
+    ByteBuffer* alias = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &alias) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(root), SLICE_LIT("file")) == STATUS_OK);
+    TEST_ASSERT(join_path(alias, byte_buffer_slice(root), SLICE_LIT("alias")) == STATUS_OK);
+    const char* file_name = nullptr;
+    const char* alias_name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(path), &file_name) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(alias), &alias_name) == STATUS_OK);
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(scratch, byte_buffer_slice(path), 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("original")) == STATUS_OK);
+    fs_close(descriptor);
+    TEST_ASSERT(link(file_name, alias_name) == 0);
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, byte_buffer_slice(path), 4096, &buffer)
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edited") }, nullptr)
+        == STATUS_OK
+    );
+    BufferSaveInjection injection = { .deny_sibling = mode == 1 || mode >= 3,
+                                      .deny_state = mode == 3,
+                                      .fail_sibling_copy = mode == 2,
+                                      .fail_write = true };
+    if (mode == 4 || mode == 5) {
+        injection.state_sync_hook = fail_state_sync;
+    }
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, slice_empty(), false, &injection) == STATUS_ERR_IO
+    );
+    TEST_ASSERT(buffer_is_dirty(buffer));
+    ByteSlice recovery = buffer_recovery_path(buffer);
+    if (mode < 3 || mode == 5) {
+        ByteSlice prefix = byte_buffer_slice(state_dir);
+        if (mode == 0) {
+            prefix = byte_buffer_slice(root);
+        }
+        TEST_ASSERT(
+            recovery.len > prefix.len && slice_eq(slice_take(recovery, prefix.len), prefix)
+        );
+        Buffer* copy = nullptr;
+        TEST_ASSERT(
+            buffer_open_file(test_allocator(), scratch, recovery, 4096, &copy) == STATUS_OK
+        );
+        assert_buffer_eq(copy, SLICE_LIT("original"));
+        buffer_destroy(copy);
+        check_partial_write(scratch, byte_buffer_slice(path));
+        TEST_ASSERT(fs_unlink(scratch, recovery) == STATUS_OK);
+    } else {
+        check_no_recovery(buffer, scratch, byte_buffer_slice(path), mode, &injection);
+    }
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(alias)) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    byte_buffer_destroy(alias);
+    byte_buffer_destroy(path);
+}
+
+/** preserve recovery bytes after a partial write, or refuse without a safe copy. */
+static void test_recovery_locations(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* root = nullptr;
+    ByteBuffer* state = nullptr;
+    ByteBuffer* state_dir = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &state) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &state_dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, root) == STATUS_OK);
+    TEST_ASSERT(join_path(state, byte_buffer_slice(root), SLICE_LIT("state")) == STATUS_OK);
+    TEST_ASSERT(fs_mkdir(scratch, byte_buffer_slice(state), 0700) == STATUS_OK);
+    TEST_ASSERT(join_path(state_dir, byte_buffer_slice(state), SLICE_LIT("novus")) == STATUS_OK);
+    const char* state_name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(state), &state_name) == STATUS_OK);
+    const char* old_env = getenv("XDG_STATE_HOME");
+    const char* saved_env = nullptr;
+    if (old_env != nullptr) {
+        TEST_ASSERT(arena_push_cstr(scratch, slice_from_cstr(old_env), &saved_env) == STATUS_OK);
+    }
+    TEST_ASSERT(setenv("XDG_STATE_HOME", state_name, 1) == 0);
+    for (u32 mode = 0; mode < 4; mode += 1U) {
+        check_recovery_mode(scratch, root, state_dir, mode);
+    }
+    check_recovery_mode(scratch, root, state_dir, 5);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(state_dir)) == STATUS_OK);
+    check_recovery_mode(scratch, root, state_dir, 4);
+    if (saved_env != nullptr) {
+        TEST_ASSERT(setenv("XDG_STATE_HOME", saved_env, 1) == 0);
+    } else {
+        TEST_ASSERT(unsetenv("XDG_STATE_HOME") == 0);
+    }
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(state)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(root)) == STATUS_OK);
+    byte_buffer_destroy(state_dir);
+    byte_buffer_destroy(state);
+    byte_buffer_destroy(root);
+    arena_destroy(scratch);
+}
+
+/** refuse to publish through a symlink installed after a forced save check. */
+static void test_save_late_symlink(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    ByteBuffer* other = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &other) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("target")) == STATUS_OK);
+    TEST_ASSERT(join_path(other, byte_buffer_slice(directory), SLICE_LIT("other")) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(path), 0600) == STATUS_OK);
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(scratch, byte_buffer_slice(other), 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("keep")) == STATUS_OK);
+    fs_close(descriptor);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("buffer") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = {
+        .scratch = scratch,
+        .path = byte_buffer_slice(path),
+        .other_path = byte_buffer_slice(other),
+        .make_symlink = true,
+        .write_existing = true,
+    };
+    BufferSaveInjection injection = { .fallback_hook = inject_existing_link, .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, race.path, true, &injection) == STATUS_ERR_INVALID
+    );
+    bool is_link = false;
+    TEST_ASSERT(fs_is_symlink(scratch, race.path, &is_link) == STATUS_OK && is_link);
+    Buffer* preserved = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, race.other_path, 4096, &preserved) == STATUS_OK
+    );
+    assert_buffer_eq(preserved, SLICE_LIT("keep"));
+    buffer_destroy(preserved);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, race.path) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, race.other_path) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(other);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/** reject a late symlink when a hard link selects an in-place save. */
+static void test_inplace_late_symlink(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    ByteBuffer* other = nullptr;
+    ByteBuffer* alias = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &other) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &alias) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("target")) == STATUS_OK);
+    TEST_ASSERT(join_path(other, byte_buffer_slice(directory), SLICE_LIT("other")) == STATUS_OK);
+    TEST_ASSERT(join_path(alias, byte_buffer_slice(directory), SLICE_LIT("alias")) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(path), 0600) == STATUS_OK);
+    const char* target = nullptr;
+    const char* alias_name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(path), &target) == STATUS_OK);
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(alias), &alias_name) == STATUS_OK);
+    TEST_ASSERT(link(target, alias_name) == 0);
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(scratch, byte_buffer_slice(other), 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("keep")) == STATUS_OK);
+    fs_close(descriptor);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edit") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch,
+                      .path = byte_buffer_slice(path),
+                      .other_path = byte_buffer_slice(other),
+                      .make_symlink = true,
+                      .write_existing = true };
+    BufferSaveInjection injection = { .hook = inject_save_race, .context = &race };
+    TEST_ASSERT(buffer_save_with_hook(buffer, scratch, race.path, true, &injection) != STATUS_OK);
+    Buffer* preserved = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, race.other_path, 4096, &preserved) == STATUS_OK
+    );
+    assert_buffer_eq(preserved, SLICE_LIT("keep"));
+    buffer_destroy(preserved);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, race.path) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, race.other_path) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(alias)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(alias);
+    byte_buffer_destroy(other);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/** preserve a late symlink during forced publication fallback. */
+static void test_fallback_symlink(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    ByteBuffer* other = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &other) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("target")) == STATUS_OK);
+    TEST_ASSERT(join_path(other, byte_buffer_slice(directory), SLICE_LIT("other")) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(other), 0600) == STATUS_OK);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edit") }, nullptr)
+        == STATUS_OK
+    );
+    SaveRace race = { .scratch = scratch,
+                      .path = byte_buffer_slice(path),
+                      .other_path = byte_buffer_slice(other),
+                      .make_symlink = true };
+    BufferSaveInjection injection = { .fallback_hook = inject_fallback_link,
+                                      .unsupported_publish = true,
+                                      .context = &race };
+    TEST_ASSERT(
+        buffer_save_with_hook(buffer, scratch, race.path, true, &injection) == STATUS_ERR_INVALID
+    );
+    bool link = false;
+    TEST_ASSERT(fs_is_symlink(scratch, race.path, &link) == STATUS_OK && link);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, race.path) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, race.other_path) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(other);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
 /**
  * set special permission bits on the file used by the hard-link save test.
  *
@@ -532,9 +1701,26 @@ static void check_ro_dir_inplace(Arena* scratch, ByteSlice dir_path) {
         )
         == STATUS_OK
     );
+    ByteBuffer* state = nullptr;
+    ByteBuffer* state_dir = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &state) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &state_dir) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, state) == STATUS_OK);
+    const char* saved_env = set_state_root(scratch, byte_buffer_slice(state));
     TEST_ASSERT(fs_chmod_path(scratch, dir_path, 0500U) == STATUS_OK);
     TEST_ASSERT(buffer_save(buffer, scratch, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(!buffer_is_dirty(buffer));
     TEST_ASSERT(fs_chmod_path(scratch, dir_path, 0700U) == STATUS_OK);
+    if (saved_env != nullptr) {
+        TEST_ASSERT(setenv("XDG_STATE_HOME", saved_env, 1) == 0);
+    } else {
+        TEST_ASSERT(unsetenv("XDG_STATE_HOME") == 0);
+    }
+    TEST_ASSERT(join_path(state_dir, byte_buffer_slice(state), SLICE_LIT("novus")) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(state_dir)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(state)) == STATUS_OK);
+    byte_buffer_destroy(state_dir);
+    byte_buffer_destroy(state);
     buffer_destroy(buffer);
     buffer = nullptr;
 
@@ -1120,6 +2306,21 @@ int main(void) {
         { "undo_limit_and_compaction", test_undo_cap_compact },
         { "truncated_source", test_truncated_source },
         { "save_fifo", test_save_fifo },
+        { "save_publication_races", test_save_publication_races },
+        { "save_sync_failure", test_save_sync_failure },
+        { "save_real_sync_failure", test_real_sync_failure },
+        { "save_fallback_symlink", test_save_fallback_symlink },
+        { "save_postpub_write", test_save_postpub_write },
+        { "rename_refresh", test_rename_refresh },
+        { "save_inplace_race", test_save_inplace_race },
+        { "save_inplace_append_race", test_save_inplace_append },
+        { "inplace_retarget", test_inplace_retarget },
+        { "atomic_retarget", test_atomic_retarget },
+        { "new_retarget", test_new_retarget },
+        { "recovery_locations", test_recovery_locations },
+        { "inplace_late_symlink", test_inplace_late_symlink },
+        { "fallback_symlink", test_fallback_symlink },
+        { "save_late_symlink", test_save_late_symlink },
         { "atomic_mode", test_atomic_mode },
         { "smart_atomic_save_suite", test_atomic_save },
         { "text_source_slice", test_text_source_slice },

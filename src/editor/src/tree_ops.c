@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "tree_internal.h"
 
@@ -36,6 +36,7 @@ typedef struct {
     u32* ids;
     u32 count;
     BufferId dirty;
+    BufferId alias;
 } Affected;
 
 typedef struct {
@@ -346,16 +347,23 @@ static ExecStatus entry_real_path(
     assert(scratch != nullptr);
     assert(out != nullptr);
     u64 slash = 0;
+    bool has_slash = false;
     for (u64 index = 0; index < abs_path.len; index += 1U) {
         if (abs_path.ptr[index] == '/') {
             slash = index;
+            has_slash = true;
         }
     }
     ByteSlice parent = SLICE_LIT("/");
-    if (slash != 0) {
+    if (!has_slash) {
+        parent = SLICE_LIT(".");
+    } else if (slash != 0) {
         parent = slice_take(abs_path, slash);
     }
-    ByteSlice name = slice_drop(abs_path, slash + 1U);
+    ByteSlice name = abs_path;
+    if (has_slash) {
+        name = slice_drop(abs_path, slash + 1U);
+    }
     ByteBuffer* real = nullptr;
     TRY(byte_buffer_create(allocator, 0, &real));
     ExecStatus status = fs_resolve_path(scratch, parent, real);
@@ -382,38 +390,105 @@ static ExecStatus entry_real_path(
     return status;
 }
 
-/**
- * tests whether an open buffer maps to the target file or lies inside the
- * target directory.
- *
- * @param slot buffer slot to check, must not be null.
- * @param real resolved target path.
- * @param is_dir true when the target is a directory.
- * @return true when the buffer is affected by operations on the target.
- */
-static bool buffer_covered(const BufferSlot* slot, ByteSlice real, bool is_dir) {
-    assert(slot != nullptr);
-    ByteSlice have = byte_buffer_slice(slot->real_path);
-    if (have.len == 0) {
+/** identify parent components that require filesystem path resolution. */
+static bool has_parent_component(ByteSlice path) {
+    u64 start = 0;
+    for (u64 index = 0; index <= path.len; index += 1U) {
+        if (index == path.len || path.ptr[index] == '/') {
+            bool two_dots = index - start == 2U;
+            if (!two_dots) {
+                start = index + 1U;
+                continue;
+            }
+            if (path.ptr[start] == '.' && path.ptr[start + 1U] == '.') {
+                return true;
+            }
+            start = index + 1U;
+        }
+    }
+    return false;
+}
+
+/** normalize a path into the scratch arena without resolving filesystem entries. */
+static ExecStatus lexical_path(
+    Allocator allocator,
+    Arena* scratch,
+    ByteSlice path,
+    ByteSlice* out
+) {
+    ByteBuffer* normalized = nullptr;
+    TRY(byte_buffer_create(allocator, 0, &normalized));
+    ExecStatus status = fs_normalize_path(path, normalized);
+    if (status == STATUS_OK) {
+        status = arena_copy_slice(scratch, byte_buffer_slice(normalized), out);
+    }
+    byte_buffer_destroy(normalized);
+    return status;
+}
+
+/** check whether a file path is the target or lies inside a target directory. */
+static bool path_covered(ByteSlice path, ByteSlice target, bool is_dir) {
+    return slice_eq(path, target) || (is_dir && is_subdir_of(path, target));
+}
+
+/** lowercase one ASCII letter and leave every other byte unchanged. */
+static u8 fold_ascii(u8 byte) {
+    if (byte >= 'A' && byte <= 'Z') {
+        return byte | 0x20U;
+    }
+    return byte;
+}
+
+/** check whether two paths are equal when ASCII letter case is ignored. */
+static bool equal_folded(ByteSlice left, ByteSlice right) {
+    if (left.len != right.len) {
         return false;
     }
-    if (!is_dir) {
-        return slice_eq(have, real);
+    for (u64 index = 0; index < left.len; index += 1U) {
+        if (fold_ascii(left.ptr[index]) != fold_ascii(right.ptr[index])) {
+            return false;
+        }
     }
-    return is_subdir_of(have, real);
+    return true;
 }
 
 /**
- * gathers IDs of all open buffers covered by a target path and notes whether
- * any covered buffer has unsaved state.
+ * check whether path reaches target under a different spelling, as on a
+ * case-insensitive file system.
  *
- * @param workspace active workspace, must not be null.
- * @param scratch scratch arena for the ID array, must not be null.
- * @param real resolved path of the file or directory target.
- * @param is_dir true when the target is a directory.
- * @param out affected buffer summary output, must not be null.
- * @return success on completion, or an allocation error.
+ * @param scratch arena for path strings.
+ * @param path resolved buffer path.
+ * @param target resolved tree entry path.
+ * @param is_dir true when target is a directory that may contain path.
+ * @return true when only letter case differs and both name the same entry.
  */
+static bool case_alias(Arena* scratch, ByteSlice path, ByteSlice target, bool is_dir) {
+    if (path.len < target.len) {
+        return false;
+    }
+    bool below = path.len > target.len;
+    if (below && !is_dir) {
+        return false;
+    }
+    if (below && path.ptr[target.len] != '/') {
+        return false;
+    }
+    ByteSlice prefix = slice_sub(path, 0, target.len);
+    if (slice_eq(prefix, target) || !equal_folded(prefix, target)) {
+        return false;
+    }
+    FileStat left = { 0 };
+    FileStat right = { 0 };
+    if (fs_stat_path(scratch, prefix, &left) != STATUS_OK) {
+        return false;
+    }
+    if (fs_stat_path(scratch, target, &right) != STATUS_OK) {
+        return false;
+    }
+    return left.dev == right.dev && left.ino == right.ino;
+}
+
+/** collect affected buffers and refuse paths that cannot be safely rewritten. */
 static ExecStatus collect_affected(
     const Workspace* workspace,
     Arena* scratch,
@@ -421,27 +496,65 @@ static ExecStatus collect_affected(
     bool is_dir,
     Affected* out
 ) {
-    assert(workspace != nullptr);
-    assert(scratch != nullptr);
-    assert(out != nullptr);
     *out = (Affected){ 0 };
     u32 total = ws_buffer_count(workspace);
     void* raw = nullptr;
     TRY(arena_alloc(scratch, static_cast(u64, total) * 4U + 4U, 4, &raw));
     out->ids = raw;
+    ByteBuffer* resolved = nullptr;
+    TRY(byte_buffer_create(workspace->allocator, 0, &resolved));
+    ExecStatus status = STATUS_OK;
     for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
-        if (!buffer_covered(slot, real, is_dir)) {
+        ByteSlice name = buffer_file_path(slot->buf);
+        if (name.len == 0) {
             continue;
         }
-        out->ids[out->count] = id.raw;
-        out->count += 1U;
+        ByteSlice lexical = slice_empty();
+        status = lexical_path(workspace->allocator, scratch, name, &lexical);
+        if (status != STATUS_OK) {
+            break;
+        }
+        bool lexical_match = path_covered(lexical, real, is_dir);
+        status = fs_resolve_path(scratch, name, resolved);
+        if (status == STATUS_ERR_OOM) {
+            break;
+        }
+        bool resolved_match =
+            status == STATUS_OK && path_covered(byte_buffer_slice(resolved), real, is_dir);
+        if (status != STATUS_OK) {
+            status = STATUS_OK;
+            if (lexical_match) {
+                out->alias = id;
+            }
+            continue;
+        }
+        bool parent = has_parent_component(name);
+        bool alias = parent || !slice_eq(lexical, byte_buffer_slice(resolved));
+        bool contained = resolved_match || (lexical_match && !parent);
+        bool respelled = case_alias(scratch, byte_buffer_slice(resolved), real, is_dir);
+        bool aliased = alias && contained;
+        if (respelled || aliased) {
+            out->alias = id;
+            continue;
+        }
+        if (!resolved_match) {
+            continue;
+        }
+        out->ids[out->count++] = id.raw;
         if (slot->group_open || ws_buffer_dirty(workspace, id)) {
             out->dirty = id;
         }
     }
-    return STATUS_OK;
+    byte_buffer_destroy(resolved);
+    return status;
+}
+
+/** report an open alias that must be closed before changing the tree. */
+static void say_alias(Workspace* workspace, BufferId id) {
+    const BufferSlot* slot = ws_buffer_const(workspace, id);
+    tree_say(workspace, "open path ", buffer_file_path(slot->buf), ": close it first", true);
 }
 
 /**
@@ -560,6 +673,10 @@ static ExecStatus remember_target(Workspace* workspace, ByteSlice abs_path) {
     if (status != STATUS_OK) {
         return tree_soft_error(workspace, status, "cannot inspect path");
     }
+    if (!buffer_id_is_null(affected.alias)) {
+        say_alias(workspace, affected.alias);
+        return STATUS_OK;
+    }
     if (!buffer_id_is_null(affected.dirty)) {
         say_unsaved(workspace, affected.dirty);
         return STATUS_OK;
@@ -581,29 +698,123 @@ static ExecStatus remember_target(Workspace* workspace, ByteSlice abs_path) {
  * @param new_abs target absolute path after the rename.
  * @return success on completion, or an allocation error.
  */
+typedef struct {
+    ByteSlice old_real;
+    ByteSlice new_abs;
+} MovePaths;
+
+typedef struct {
+    ByteSlice path;
+    ByteSlice real;
+} PreparedPath;
+
+/** prepare and reserve every buffer path before moving the directory entry. */
+static ExecStatus rename_prepare_paths(
+    Workspace* workspace,
+    Arena* scratch,
+    const Affected* affected,
+    const MovePaths* move,
+    PreparedPath** out_paths
+) {
+    assert(workspace != nullptr);
+    assert(affected != nullptr);
+    void* paths = nullptr;
+    TRY(
+        arena_alloc(scratch, sizeof(PreparedPath) * affected->count, alignof(PreparedPath), &paths)
+    );
+    *out_paths = paths;
+    ByteSlice new_real = slice_empty();
+    TRY(entry_real_path(workspace->allocator, scratch, move->new_abs, &new_real));
+    for (u32 index = 0; index < affected->count; index += 1U) {
+        BufferId id = { .raw = affected->ids[index] };
+        const BufferSlot* slot = ws_buffer_const(workspace, id);
+        ByteSlice have = slice_empty();
+        TRY(lexical_path(workspace->allocator, scratch, buffer_file_path(slot->buf), &have));
+        ByteSlice suffix = slice_drop(have, move->old_real.len);
+        u64 total = move->new_abs.len + suffix.len;
+        TRY(buffer_reserve_path(slot->buf, total));
+        void* raw = nullptr;
+        TRY(arena_alloc(scratch, total, 1, &raw));
+        u8* dest = raw;
+        core_memcpy(dest, move->new_abs.ptr, move->new_abs.len);
+        core_memcpy(dest + move->new_abs.len, suffix.ptr, suffix.len);
+        (*out_paths)[index].path = slice_from_parts(dest, total);
+        u64 real_len = new_real.len + suffix.len;
+        void* raw_real = nullptr;
+        TRY(arena_alloc(scratch, real_len, 1, &raw_real));
+        u8* data = raw_real;
+        core_memcpy(data, new_real.ptr, new_real.len);
+        core_memcpy(data + new_real.len, suffix.ptr, suffix.len);
+        TRY(byte_buffer_reserve(slot->real_path, real_len));
+        (*out_paths)[index].real = slice_from_parts(data, real_len);
+    }
+    return STATUS_OK;
+}
+
+/** update every affected buffer after all destination paths have been prepared. */
 static ExecStatus rename_update_buffers(
     Workspace* workspace,
     Arena* scratch,
     const Affected* affected,
-    ByteSlice old_real,
-    ByteSlice new_abs
+    const PreparedPath* paths
 ) {
-    assert(workspace != nullptr);
-    assert(affected != nullptr);
+    ExecStatus result = STATUS_OK;
     for (u32 index = 0; index < affected->count; index += 1U) {
         BufferId id = { .raw = affected->ids[index] };
-        const BufferSlot* slot = ws_buffer_const(workspace, id);
-        ByteSlice have = byte_buffer_slice(slot->real_path);
-        ByteSlice suffix = slice_drop(have, old_real.len);
-        u64 total = new_abs.len + suffix.len;
-        void* raw = nullptr;
-        TRY(arena_alloc(scratch, total + 1U, 1, &raw));
-        u8* dest = raw;
-        core_memcpy(dest, new_abs.ptr, new_abs.len);
-        core_memcpy(dest + new_abs.len, suffix.ptr, suffix.len);
-        ByteSlice moved = slice_from_parts(dest, total);
-        TRY(ws_buffer_moved(workspace, id, scratch, moved));
+        ExecStatus status =
+            ws_buffer_moved_prepared(workspace, id, scratch, paths[index].path, paths[index].real);
+        if (status != STATUS_OK && result == STATUS_OK) {
+            result = status;
+        }
     }
+    return result;
+}
+
+typedef struct {
+    ByteSlice real_path;
+    Affected affected;
+    bool ready;
+} RenamePrepared;
+
+/**
+ * verify source existence and buffer state before a confirmed tree rename.
+ *
+ * @param workspace active workspace
+ * @param scratch scratch arena for path and metadata checks
+ * @param old_abs absolute source path
+ * @param prepared receives the resolved path, affected buffers, and readiness
+ * @return success or a tree error status
+ */
+static ExecStatus rename_prepare_source(
+    Workspace* workspace,
+    Arena* scratch,
+    ByteSlice old_abs,
+    RenamePrepared* prepared
+) {
+    prepared->ready = false;
+    FsKind kind = FS_KIND_NONE;
+    ExecStatus status = fs_path_kind(scratch, old_abs, &kind);
+    if (status != STATUS_OK || kind == FS_KIND_NONE) {
+        return tree_soft_error(workspace, status, "it no longer exists: refresh the tree with R");
+    }
+    status = entry_real_path(workspace->allocator, scratch, old_abs, &prepared->real_path);
+    if (status == STATUS_OK) {
+        status = collect_affected(
+            workspace, scratch, prepared->real_path, kind == FS_KIND_DIR, &prepared->affected
+        );
+    }
+    if (status != STATUS_OK) {
+        return tree_soft_error(workspace, status, "cannot inspect path");
+    }
+    if (!buffer_id_is_null(prepared->affected.alias)) {
+        say_alias(workspace, prepared->affected.alias);
+        return STATUS_OK;
+    }
+    if (!buffer_id_is_null(prepared->affected.dirty)) {
+        say_unsaved(workspace, prepared->affected.dirty);
+        return STATUS_OK;
+    }
+    prepared->ready = true;
     return STATUS_OK;
 }
 
@@ -616,7 +827,13 @@ static ExecStatus rename_update_buffers(
  * @param text new relative path submitted from the rename prompt.
  * @return success on completion, or an out-of-memory error.
  */
-static ExecStatus rename_confirm(Workspace* workspace, Arena* scratch, ByteSlice text) {
+static ExecStatus rename_confirm(
+    Workspace* workspace,
+    Arena* scratch,
+    ByteSlice text,
+    FsPublishHook hook,
+    void* context
+) {
     assert(workspace != nullptr);
     ByteSlice old_abs = slice_empty();
     TRY(arena_copy_slice(scratch, byte_buffer_slice(workspace->tree.op_path), &old_abs));
@@ -636,22 +853,12 @@ static ExecStatus rename_confirm(Workspace* workspace, Arena* scratch, ByteSlice
         ws_set_error(workspace, "cannot move a directory into itself");
         return STATUS_OK;
     }
-    FsKind kind = FS_KIND_NONE;
-    ExecStatus status = fs_path_kind(scratch, old_abs, &kind);
-    if (status != STATUS_OK || kind == FS_KIND_NONE) {
-        return tree_soft_error(workspace, status, "it no longer exists: refresh the tree with R");
-    }
-    ByteSlice old_real = slice_empty();
-    Affected affected = { 0 };
-    status = entry_real_path(workspace->allocator, scratch, old_abs, &old_real);
-    if (status == STATUS_OK) {
-        status = collect_affected(workspace, scratch, old_real, kind == FS_KIND_DIR, &affected);
-    }
+    RenamePrepared prepared = { 0 };
+    ExecStatus status = rename_prepare_source(workspace, scratch, old_abs, &prepared);
     if (status != STATUS_OK) {
-        return tree_soft_error(workspace, status, "cannot inspect path");
+        return status;
     }
-    if (!buffer_id_is_null(affected.dirty)) {
-        say_unsaved(workspace, affected.dirty);
+    if (!prepared.ready) {
         return STATUS_OK;
     }
     bool parents_ok = false;
@@ -659,16 +866,26 @@ static ExecStatus rename_confirm(Workspace* workspace, Arena* scratch, ByteSlice
     if (!parents_ok) {
         return STATUS_OK;
     }
-    status = fs_rename(scratch, old_abs, new_abs);
+    PreparedPath* moved_paths = nullptr;
+    MovePaths move = { .old_real = prepared.real_path, .new_abs = new_abs };
+    TRY(rename_prepare_paths(workspace, scratch, &prepared.affected, &move, &moved_paths));
+    status = fs_rename_hook(scratch, old_abs, new_abs, hook, context);
     if (status != STATUS_OK) {
         if (status == STATUS_ERR_CONFLICT) {
             tree_say(workspace, "already exists: ", path.comps[path.count - 1U], "", true);
             return STATUS_OK;
         }
+        if (status == STATUS_ERR_UNSUPPORTED) {
+            ws_set_error(workspace, "safe no-replace rename is unsupported");
+            return STATUS_OK;
+        }
         return tree_soft_error(workspace, status, "rename failed");
     }
-    TRY(rename_update_buffers(workspace, scratch, &affected, old_real, new_abs));
+    ExecStatus moved = rename_update_buffers(workspace, scratch, &prepared.affected, moved_paths);
     status = tree_refresh(workspace, scratch);
+    if (moved != STATUS_OK) {
+        return tree_soft_error(workspace, moved, "renamed, but buffer refresh failed");
+    }
     if (status == STATUS_OK) {
         reselect(workspace, scratch, new_abs);
         tree_say(workspace, "renamed to ", text, "", false);
@@ -729,6 +946,10 @@ static void append_label_name(MsgBuf* label, ByteSlice name) {
     }
     if (status != STATUS_OK) {
         return tree_soft_error(workspace, status, "cannot inspect path");
+    }
+    if (!buffer_id_is_null(affected.alias)) {
+        say_alias(workspace, affected.alias);
+        return STATUS_OK;
     }
     if (!buffer_id_is_null(affected.dirty)) {
         say_unsaved(workspace, affected.dirty);
@@ -957,6 +1178,10 @@ static ExecStatus delete_confirm(Workspace* workspace, Arena* scratch) {
     if (status != STATUS_OK) {
         return tree_soft_error(workspace, status, "cannot inspect path");
     }
+    if (!buffer_id_is_null(affected.alias)) {
+        say_alias(workspace, affected.alias);
+        return STATUS_OK;
+    }
     if (!buffer_id_is_null(affected.dirty)) {
         say_unsaved(workspace, affected.dirty);
         return STATUS_OK;
@@ -992,7 +1217,12 @@ static ExecStatus delete_confirm(Workspace* workspace, Arena* scratch) {
  * @param scratch scratch arena for filesystem work, must not be null.
  * @return success on completion, or an out-of-memory error.
  */
-[[nodiscard]] ExecStatus tree_prompt_confirm(Workspace* workspace, Arena* scratch) {
+[[nodiscard]] ExecStatus tree_prompt_confirm_hook(
+    Workspace* workspace,
+    Arena* scratch,
+    FsPublishHook hook,
+    void* context
+) {
     assert(workspace != nullptr);
     PromptKind kind = workspace->prompt.kind;
     ByteSlice text = slice_empty();
@@ -1002,7 +1232,7 @@ static ExecStatus delete_confirm(Workspace* workspace, Arena* scratch) {
     case PROMPT_TREE_ADD:
         return add_confirm(workspace, scratch, text);
     case PROMPT_TREE_RENAME:
-        return rename_confirm(workspace, scratch, text);
+        return rename_confirm(workspace, scratch, text, hook, context);
     case PROMPT_TREE_DELETE:
     case PROMPT_COMMAND:
     case PROMPT_SEARCH_FWD:
@@ -1018,6 +1248,17 @@ static ExecStatus delete_confirm(Workspace* workspace, Arena* scratch) {
         return STATUS_OK;
     }
     return STATUS_OK;
+}
+
+/**
+ * execute a confirmed tree prompt action without a publication injection.
+ *
+ * @param workspace active workspace with an open tree prompt
+ * @param scratch scratch arena for filesystem work
+ * @return success or the prompt action status
+ */
+[[nodiscard]] ExecStatus tree_prompt_confirm(Workspace* workspace, Arena* scratch) {
+    return tree_prompt_confirm_hook(workspace, scratch, nullptr, nullptr);
 }
 
 /**

@@ -20,6 +20,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+extern long int syscall(long int number, ...);
+#endif
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/xattr.h>
 #endif
@@ -133,7 +137,7 @@ static ExecStatus join_dir_base_buf(ByteBuffer* out, ByteSlice directory, ByteSl
  * STATUS_ERR_INVALID or STATUS_ERR_OVERFLOW or STATUS_ERR_OOM from arena encoding, or
  * STATUS_ERR_IO on other stat failures
  */
-[[nodiscard]] ExecStatus fs_stat_path(Arena* scratch, ByteSlice path, FileStat* out_stat) {
+static ExecStatus stat_path(Arena* scratch, ByteSlice path, FileStat* out_stat, bool follow) {
     assert(scratch != nullptr);
     assert(out_stat != nullptr);
     const char* cpath = nullptr;
@@ -142,7 +146,13 @@ static ExecStatus join_dir_base_buf(ByteBuffer* out, ByteSlice directory, ByteSl
         return st;
     }
     struct stat sb = { 0 };
-    if (stat(cpath, &sb) != 0) {
+    int result = 0;
+    if (follow) {
+        result = stat(cpath, &sb);
+    } else {
+        result = lstat(cpath, &sb);
+    }
+    if (result != 0) {
         if (errno == ENOENT) {
             return STATUS_ERR_NOT_FOUND;
         }
@@ -163,9 +173,13 @@ static ExecStatus join_dir_base_buf(ByteBuffer* out, ByteSlice directory, ByteSl
 #if defined(__APPLE__)
         .mtime_sec = static_cast(i64, sb.st_mtimespec.tv_sec),
         .mtime_nsec = static_cast(i64, sb.st_mtimespec.tv_nsec),
+        .ctime_sec = static_cast(i64, sb.st_ctimespec.tv_sec),
+        .ctime_nsec = static_cast(i64, sb.st_ctimespec.tv_nsec),
 #else
         .mtime_sec = static_cast(i64, sb.st_mtim.tv_sec),
         .mtime_nsec = static_cast(i64, sb.st_mtim.tv_nsec),
+        .ctime_sec = static_cast(i64, sb.st_ctim.tv_sec),
+        .ctime_nsec = static_cast(i64, sb.st_ctim.tv_nsec),
 #endif
         .nlink = static_cast(u64, sb.st_nlink),
         .mode = static_cast(u32, sb.st_mode),
@@ -173,6 +187,57 @@ static ExecStatus join_dir_base_buf(ByteBuffer* out, ByteSlice directory, ByteSl
         .gid = static_cast(u32, sb.st_gid),
         .is_reg = S_ISREG(sb.st_mode),
         .has_xattr = has_xattr,
+    };
+    return STATUS_OK;
+}
+
+/** retrieve path metadata following the final symbolic link. */
+[[nodiscard]] ExecStatus fs_stat_path(Arena* scratch, ByteSlice path, FileStat* out_stat) {
+    return stat_path(scratch, path, out_stat, true);
+}
+
+/** retrieve path metadata without following the final symbolic link. */
+[[nodiscard]] ExecStatus fs_lstat_path(Arena* scratch, ByteSlice path, FileStat* out_stat) {
+    return stat_path(scratch, path, out_stat, false);
+}
+
+/**
+ * retrieve metadata from an open descriptor without resolving a path again.
+ *
+ * @param descriptor open file descriptor
+ * @param out_stat non-null output receiving the populated metadata record
+ * @return execution status; STATUS_OK on success or STATUS_ERR_IO on fstat failure
+ */
+[[nodiscard]] ExecStatus fs_stat_fd(i32 descriptor, FileStat* out_stat) {
+    assert(out_stat != nullptr);
+    struct stat metadata = { 0 };
+    if (fstat(static_cast(int, descriptor), &metadata) != 0) {
+        return STATUS_ERR_IO;
+    }
+    u64 file_size = 0;
+    if (metadata.st_size >= 0) {
+        file_size = static_cast(u64, metadata.st_size);
+    }
+    *out_stat = (FileStat){
+        .dev = static_cast(u64, metadata.st_dev),
+        .ino = static_cast(u64, metadata.st_ino),
+        .size = file_size,
+#if defined(__APPLE__)
+        .mtime_sec = static_cast(i64, metadata.st_mtimespec.tv_sec),
+        .mtime_nsec = static_cast(i64, metadata.st_mtimespec.tv_nsec),
+        .ctime_sec = static_cast(i64, metadata.st_ctimespec.tv_sec),
+        .ctime_nsec = static_cast(i64, metadata.st_ctimespec.tv_nsec),
+#else
+        .mtime_sec = static_cast(i64, metadata.st_mtim.tv_sec),
+        .mtime_nsec = static_cast(i64, metadata.st_mtim.tv_nsec),
+        .ctime_sec = static_cast(i64, metadata.st_ctim.tv_sec),
+        .ctime_nsec = static_cast(i64, metadata.st_ctim.tv_nsec),
+#endif
+        .nlink = static_cast(u64, metadata.st_nlink),
+        .mode = static_cast(u32, metadata.st_mode),
+        .uid = static_cast(u32, metadata.st_uid),
+        .gid = static_cast(u32, metadata.st_gid),
+        .is_reg = S_ISREG(metadata.st_mode),
     };
     return STATUS_OK;
 }
@@ -237,6 +302,33 @@ static ExecStatus push_component(ByteBuffer* out, ByteSlice comp) {
         }
     }
     return byte_buffer_append(out, comp);
+}
+
+/** normalize a path lexically without inspecting its filesystem entries. */
+[[nodiscard]] ExecStatus fs_normalize_path(ByteSlice path, ByteBuffer* out) {
+    if (path.len == 0) {
+        return STATUS_ERR_INVALID;
+    }
+    byte_buffer_clear(out);
+    if (path.ptr[0] == '/') {
+        TRY(byte_buffer_append(out, SLICE_LIT("/")));
+    } else {
+        char cwd[FS_PATH_BUF_CAP] = { 0 };
+        if (getcwd(cwd, sizeof(cwd)) == nullptr) {
+            return STATUS_ERR_IO;
+        }
+        TRY(byte_buffer_append(out, slice_from_cstr(cwd)));
+    }
+    u64 start = 0;
+    while (start < path.len) {
+        u64 end = start;
+        while (end < path.len && path.ptr[end] != '/') {
+            end += 1U;
+        }
+        TRY(push_component(out, slice_sub(path, start, end)));
+        start = end + 1U;
+    }
+    return STATUS_OK;
 }
 
 typedef struct {
@@ -521,7 +613,7 @@ static ExecStatus probe_resolved_prefix(
 }
 
 /**
- * open or create a file for write-only in-place updates with close-on-exec enabled.
+ * open or create a file for read/write in-place updates with close-on-exec enabled.
  *
  * @param scratch non-null arena used for temporary path null-termination
  * @param path destination file path
@@ -544,11 +636,59 @@ static ExecStatus probe_resolved_prefix(
     }
     i32 descriptor = static_cast(
         i32, open(
-                 cpath, O_WRONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK,
+                 cpath, O_RDWR | O_CREAT | O_CLOEXEC | O_NONBLOCK,
                  static_cast(mode_t, create_mode & 07777U)
              )
     );
     if (descriptor < 0) {
+        return STATUS_ERR_IO;
+    }
+    struct stat metadata = { 0 };
+    if (fstat(static_cast(int, descriptor), &metadata) != 0) {
+        fs_close(descriptor);
+        return STATUS_ERR_IO;
+    }
+    if (!S_ISREG(metadata.st_mode)) {
+        fs_close(descriptor);
+        return STATUS_ERR_INVALID;
+    }
+    *out_descriptor = descriptor;
+    return STATUS_OK;
+}
+
+/**
+ * open an existing regular file for in-place updates without creating a replacement path.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path existing destination path
+ * @param out_descriptor non-null output receiving the open file descriptor
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when removed, or an error
+ */
+[[nodiscard]] ExecStatus fs_open_existing_inplace(
+    Arena* scratch,
+    ByteSlice path,
+    bool write_only,
+    i32* out_descriptor
+) {
+    assert(scratch != nullptr);
+    assert(out_descriptor != nullptr);
+    const char* cpath = nullptr;
+    ExecStatus status = arena_push_cstr(scratch, path, &cpath);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    i32 flags = O_RDWR;
+    if (write_only) {
+        flags = O_WRONLY;
+    }
+    i32 descriptor = static_cast(i32, open(cpath, flags | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+    if (descriptor < 0) {
+        if (errno == ELOOP) {
+            return STATUS_ERR_INVALID;
+        }
+        if (errno == ENOENT) {
+            return STATUS_ERR_NOT_FOUND;
+        }
         return STATUS_ERR_IO;
     }
     struct stat metadata = { 0 };
@@ -716,12 +856,11 @@ static ExecStatus probe_resolved_prefix(
 /**
  * synchronize the parent directory of target_path to make directory entry updates durable.
  *
- * ignores filesystems returning EINVAL, EBADF, or EROFS on directory fsync.
+ * reports unsupported and failed directory sync operations to the caller.
  *
  * @param scratch non-null arena used for temporary directory path null-termination
  * @param target_path file path whose parent directory should be synced
- * @return execution status; STATUS_OK on success or unsupported directory sync, or STATUS_ERR_IO
- * on open or fatal fsync failure
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on open or fsync failure
  */
 [[nodiscard]] ExecStatus fs_sync_parent(Arena* scratch, ByteSlice target_path) {
     assert(scratch != nullptr);
@@ -742,10 +881,6 @@ static ExecStatus probe_resolved_prefix(
     while (fsync(static_cast(int, dir_fd)) != 0) {
         if (errno == EINTR) {
             continue;
-        }
-        bool unsupported_sync = errno == EINVAL || errno == EBADF;
-        if (unsupported_sync || errno == EROFS) {
-            break;
         }
         res = STATUS_ERR_IO;
         break;
@@ -1619,28 +1754,160 @@ static ExecStatus create_status(i32 error_code) {
 /**
  * move source_path to dest_path without replacing an existing destination entry.
  *
- * performs an existence check before calling rename, so a path created concurrently between the
- * two calls may still be replaced.
- *
  * @param scratch non-null arena used for temporary path null-termination
  * @param source_path existing source path
  * @param dest_path destination path that must not already exist
- * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when dest_path exists,
- * STATUS_ERR_NOT_FOUND when source_path is missing, or STATUS_ERR_IO on other failures
+ * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when dest_path is occupied,
+ * STATUS_ERR_NOT_FOUND when source_path is missing, or STATUS_ERR_IO when safe publication fails
  */
 [[nodiscard]] ExecStatus fs_rename(Arena* scratch, ByteSlice source_path, ByteSlice dest_path) {
-    assert(scratch != nullptr);
-    FsKind kind = FS_KIND_NONE;
-    ExecStatus st = fs_path_kind(scratch, dest_path, &kind);
-    if (st != STATUS_OK) {
-        return st;
+    return fs_rename_hook(scratch, source_path, dest_path, nullptr, nullptr);
+}
+
+/**
+ * preserve case-only moves when both names resolve to the same directory entry.
+ *
+ * @param source null-terminated source name
+ * @param destination null-terminated destination name
+ * @return success when the rename completed, conflict when names differ, or I/O failure
+ */
+static ExecStatus rename_same_entry(const char* source, const char* destination) {
+    const unsigned char* left = reinterpret_cast(const unsigned char*, source);
+    const unsigned char* right = reinterpret_cast(const unsigned char*, destination);
+    while (*left != 0 && *right != 0) {
+        u8 a = *left++;
+        u8 b = *right++;
+        if (a >= 'A' && a <= 'Z') {
+            a += 'a' - 'A';
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b += 'a' - 'A';
+        }
+        if (a != b) {
+            return STATUS_ERR_CONFLICT;
+        }
     }
-    if (kind != FS_KIND_NONE) {
+    if (*left != *right) {
         return STATUS_ERR_CONFLICT;
     }
+    struct stat source_stat = { 0 };
+    struct stat destination_stat = { 0 };
+    if (lstat(source, &source_stat) != 0 || lstat(destination, &destination_stat) != 0) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (source_stat.st_dev != destination_stat.st_dev) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (source_stat.st_ino != destination_stat.st_ino) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (source_stat.st_nlink > 1 && !S_ISDIR(source_stat.st_mode)) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (rename(source, destination) == 0) {
+        return STATUS_OK;
+    }
+    return STATUS_ERR_IO;
+}
+
+/**
+ * move a path and invoke an optional test callback immediately before publication.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param source_path existing source path
+ * @param dest_path destination path that must not exist
+ * @param hook optional callback used to inject a concurrent destination
+ * @param context opaque callback context
+ * @return publication status, including STATUS_ERR_CONFLICT when the destination appears
+ */
+[[nodiscard]] ExecStatus fs_rename_hook(
+    Arena* scratch,
+    ByteSlice source_path,
+    ByteSlice dest_path,
+    FsPublishHook hook,
+    void* context
+) {
+    assert(scratch != nullptr);
     const char* src_c = nullptr;
     const char* dst_c = nullptr;
-    st = arena_push_cstr(scratch, source_path, &src_c);
+    TRY(arena_push_cstr(scratch, source_path, &src_c));
+    TRY(arena_push_cstr(scratch, dest_path, &dst_c));
+    struct stat destination_stat = { 0 };
+    if (lstat(dst_c, &destination_stat) == 0) {
+        return rename_same_entry(src_c, dst_c);
+    }
+    if (errno != ENOENT) {
+        return STATUS_ERR_IO;
+    }
+    if (hook != nullptr) {
+        hook(context);
+    }
+#if defined(__linux__) && defined(SYS_renameat2)
+    if (syscall(SYS_renameat2, AT_FDCWD, src_c, AT_FDCWD, dst_c, 1U) == 0) {
+        return STATUS_OK;
+    }
+    if (errno == EEXIST || errno == ENOTEMPTY) {
+        return STATUS_ERR_CONFLICT;
+    }
+    bool unsupported = errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP;
+    if (!unsupported) {
+        if (errno == ENOENT) {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        return STATUS_ERR_IO;
+    }
+#endif
+    if (rename(src_c, dst_c) == 0) {
+        return STATUS_OK;
+    }
+    if (errno == ENOENT) {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    return STATUS_ERR_IO;
+}
+
+/**
+ * publish source_path only when dest_path has no directory entry.
+ *
+ * uses atomic no-replace rename where available and an exclusive hard-link fallback for files.
+ * this is for publishing Novus temporary files, not moving user files.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param source_path existing source path
+ * @param dest_path destination path that must not exist
+ * @return execution status; STATUS_OK on publication, STATUS_ERR_CONFLICT when occupied, or
+ * STATUS_ERR_NOT_FOUND when a source or parent is missing, STATUS_ERR_UNSUPPORTED when no safe
+ * operation is available, or STATUS_ERR_IO on failure
+ */
+[[nodiscard]] ExecStatus fs_publish_noreplace(
+    Arena* scratch,
+    ByteSlice source_path,
+    ByteSlice dest_path
+) {
+    return fs_publish_hook(scratch, source_path, dest_path, nullptr, nullptr);
+}
+
+/**
+ * publish a path after an optional test callback injects a concurrent directory entry.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param source_path existing source path
+ * @param dest_path destination path that must not exist
+ * @param hook optional callback invoked immediately before no-replace publication
+ * @param context opaque callback context
+ * @return publication status, including STATUS_ERR_CONFLICT when the callback creates the target
+ */
+[[nodiscard]] ExecStatus fs_publish_hook(
+    Arena* scratch,
+    ByteSlice source_path,
+    ByteSlice dest_path,
+    FsPublishHook hook,
+    void* context
+) {
+    assert(scratch != nullptr);
+    const char* src_c = nullptr;
+    const char* dst_c = nullptr;
+    ExecStatus st = arena_push_cstr(scratch, source_path, &src_c);
     if (st != STATUS_OK) {
         return st;
     }
@@ -1648,13 +1915,48 @@ static ExecStatus create_status(i32 error_code) {
     if (st != STATUS_OK) {
         return st;
     }
-    if (rename(src_c, dst_c) != 0) {
+    if (hook != nullptr) {
+        hook(context);
+    }
+#if defined(__linux__) && defined(SYS_renameat2)
+    if (syscall(SYS_renameat2, AT_FDCWD, src_c, AT_FDCWD, dst_c, 1U) == 0) {
+        return STATUS_OK;
+    }
+    if (errno == EEXIST || errno == ENOTEMPTY) {
+        return STATUS_ERR_CONFLICT;
+    }
+    bool unsupported = errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP;
+    if (!unsupported) {
         if (errno == ENOENT) {
             return STATUS_ERR_NOT_FOUND;
         }
         return STATUS_ERR_IO;
     }
-    return STATUS_OK;
+#endif
+    struct stat source_stat = { 0 };
+    if (lstat(src_c, &source_stat) != 0) {
+        if (errno == ENOENT) {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        return STATUS_ERR_IO;
+    }
+    if (S_ISREG(source_stat.st_mode) || S_ISLNK(source_stat.st_mode)) {
+        if (linkat(AT_FDCWD, src_c, AT_FDCWD, dst_c, 0) != 0) {
+            if (errno == EEXIST) {
+                return STATUS_ERR_CONFLICT;
+            }
+            if (errno == ENOENT) {
+                return STATUS_ERR_NOT_FOUND;
+            }
+            bool link_unsupported = errno == EOPNOTSUPP || errno == ENOSYS || errno == EPERM;
+            if (link_unsupported) {
+                return STATUS_ERR_UNSUPPORTED;
+            }
+            return STATUS_ERR_IO;
+        }
+        return STATUS_OK;
+    }
+    return STATUS_ERR_UNSUPPORTED;
 }
 
 /**

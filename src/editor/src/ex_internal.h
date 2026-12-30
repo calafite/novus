@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -47,6 +47,31 @@ typedef struct ExCmdCtx {
     Arena* scratch;
     const ExCommand* command;
 } ExCmdCtx;
+
+typedef ExecStatus (*ExSaveHook)(
+    void* context,
+    Workspace* workspace,
+    BufferId id,
+    Arena* scratch,
+    bool force
+);
+
+typedef struct {
+    ExSaveHook hook;
+    void* context;
+} ExSaveInjection;
+
+/** report a save error and any retained recovery copy. */
+void ex_report_save_error(Workspace* workspace, const Buffer* buffer, ExecStatus status);
+
+/** save all dirty named buffers with an optional injected save operation. */
+[[nodiscard]] ExecStatus ex_write_all_hook(
+    Workspace* workspace,
+    Arena* scratch,
+    bool bang,
+    bool* warning,
+    const ExSaveInjection* injection
+);
 
 typedef struct {
     u8* data;

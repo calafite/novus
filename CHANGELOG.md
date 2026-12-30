@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reject special files on save without waiting for a FIFO reader.
 - Reading a FIFO reports an error instead of blocking the editor.
 - A Ruby error inside a nested `:eval` no longer unwinds past the editor code that ran it.
+- Publish new saves without replacing names created concurrently; file-tree moves use the same
+  protection where atomic no-replace rename is supported.
+- Keep a synced recovery copy while rewriting hard-linked or extended-attribute files in place.
+- Report failed directory syncs after replacement as durability warnings.
+- Refuse tree changes that would invalidate open paths through symlinks or `..`.
 
 ## [0.3.0] - 2026-12-29
 

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-12
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "msgbuf.h"
 
@@ -70,4 +70,17 @@ void msgbuf_publish(Workspace* workspace, const MsgBuf* message) {
     assert(message->len <= EDITOR_MESSAGE_CAP);
 
     ws_post_message(workspace, slice_from_parts(message->data, message->len));
+}
+
+/**
+ * publish a composed status message with error styling.
+ *
+ * @param workspace target workspace, must not be null.
+ * @param message completed message buffer, must not be null.
+ */
+void msgbuf_publish_error(Workspace* workspace, const MsgBuf* message) {
+    assert(workspace != nullptr);
+    assert(message != nullptr);
+    assert(message->len <= EDITOR_MESSAGE_CAP);
+    ws_post_error(workspace, slice_from_parts(message->data, message->len));
 }

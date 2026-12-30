@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "editor.h"
 #include "editor_internal.h"
@@ -23,6 +23,7 @@
 #include "job.h"
 #include "keymap.h"
 #include "lsp_cmd.h"
+#include "msgbuf.h"
 #include "picker.h"
 #include "search.h"
 #include "structural.h"
@@ -489,15 +490,20 @@ void editor_toggle_wrap(EditCtx* context) {
  * arm overwrite confirmation on external modification conflicts.
  *
  * @param context active edit context, must not be null.
+ * @param id saved buffer, must be live.
  * @param status status returned by buffer save.
  * @param forced true when the caller already armed forced overwrite.
  */
-static void report_save(EditCtx* context, ExecStatus status, bool forced) {
+static void report_save(EditCtx* context, BufferId id, ExecStatus status, bool forced) {
     assert(context != nullptr);
 
     switch (status) {
     case STATUS_OK:
-        feedback_file(context->ws, context->view->buffer, "saved");
+        if (buffer_durability_unknown(ws_buffer_const(context->ws, id)->buf)) {
+            ws_set_message(context->ws, "file replaced; may not survive a power loss");
+        } else {
+            feedback_file(context->ws, id, "saved");
+        }
         break;
     case STATUS_ERR_CONFLICT:
         ws_set_error(context->ws, "file changed on disk: Ctrl-S again to overwrite");
@@ -505,6 +511,9 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
         break;
     case STATUS_ERR_INVALID:
         ws_set_error(context->ws, "save failed: no usable file name");
+        break;
+    case STATUS_ERR_UNSUPPORTED:
+        ws_set_error(context->ws, "safe file publication is unsupported");
         break;
     case STATUS_ERR_NOT_FOUND:
         ws_set_error(context->ws, "save failed: path not found");
@@ -521,7 +530,27 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
 }
 
 /**
- * commit any open insert group and write the focused buffer to disk.
+ * append the retained recovery path to a failed save message.
+ *
+ * @param context active edit context
+ * @param id saved buffer, must be live.
+ */
+static void report_save_recovery(EditCtx* context, BufferId id) {
+    const Buffer* buffer = ws_buffer_const(context->ws, id)->buf;
+    ByteSlice path = buffer_recovery_path(buffer);
+    if (path.len == 0) {
+        return;
+    }
+    MsgBuf message = { 0 };
+    msgbuf_append(&message, SLICE_LIT("save failed; recovery copy: "));
+    msgbuf_append(&message, path);
+    msgbuf_publish_error(context->ws, &message);
+}
+
+/**
+ * commit any open insert group and write the focused buffer to disk. a save
+ * callback may close the view or the buffer, so neither is read afterwards
+ * unless the buffer is still live.
  *
  * @param context active edit context, must not be null.
  * @param dispatch dispatch context carrying scratch arena and armed flags.
@@ -532,10 +561,21 @@ static void report_save(EditCtx* context, ExecStatus status, bool forced) {
     assert(dispatch != nullptr);
 
     TRY(ins_commit(context));
-    ExecStatus status = ws_save_buffer(
-        context->ws, context->view->buffer, dispatch->frame, slice_empty(), dispatch->save_was
-    );
-    report_save(context, status, dispatch->save_was);
+    Workspace* workspace = context->ws;
+    const BufferId id = context->view->buffer;
+    const u64 identity = ws_buffer_const(workspace, id)->identity;
+    ExecStatus status =
+        ws_save_buffer(workspace, id, dispatch->frame, slice_empty(), dispatch->save_was);
+    if (!session_buffer_live(workspace->session, id.raw)) {
+        return STATUS_OK;
+    }
+    if (ws_buffer_const(workspace, id)->identity != identity) {
+        return STATUS_OK;
+    }
+    report_save(context, id, status, dispatch->save_was);
+    if (status != STATUS_OK) {
+        report_save_recovery(context, id);
+    }
     return STATUS_OK;
 }
 

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -89,7 +89,7 @@ typedef struct {
     ExecStatus (*line_text)(void* context, u32 buffer_id, u64 line_idx, ByteBuffer* out_text);
     ExecStatus (*slice)(void* context, u32 buffer_id, ByteRange range, ByteBuffer* out_text);
     ExecStatus (*apply_edits)(void* context, u32 buffer_id, const ScriptTextEdit* edits, u32 count);
-    ExecStatus (*save)(void* context, u32 buffer_id, bool force);
+    ExecStatus (*save)(void* context, u32 buffer_id, bool force, ByteSlice* out_error);
     ExecStatus (*open_file)(void* context, ByteSlice path, u32* out_buf_id);
     ExecStatus (*language)(void* context, u32 buffer_id, ByteBuffer* out_name);
 } ScriptBufferPort;

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #include "command.h"
 #include "workspace_internal.h"
@@ -611,6 +611,7 @@ static void ast_hist_push(AstHist* hist, Selection prev, ByteRange after) {
     case STATUS_ERR_OVERFLOW:
     case STATUS_ERR_BUSY:
     case STATUS_ERR_CONFLICT:
+    case STATUS_ERR_UNSUPPORTED:
         return status;
     case STATUS_OK:
         break;

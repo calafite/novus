@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "config_bridge.h"
 
@@ -23,6 +23,7 @@
 #include "grammar/catalog.h"
 #include "grammar/grammar.h"
 #include "lsp/feature.h"
+#include "msgbuf.h"
 #include "lsp/lsp.h"
 #include "term/layout.h"
 #include "ui/theme.h"
@@ -358,6 +359,41 @@ static void bridge_cancel_formatter(void* context) {
 }
 
 /**
+ * report whether a buffer save replaced its file without confirming directory durability.
+ *
+ * @param context workspace owning the buffer
+ * @param buffer_id raw live buffer identifier
+ * @return true when directory sync failed after replacement
+ */
+[[nodiscard]] static bool bridge_durability_unknown(void* context, u32 buffer_id) {
+    Workspace* workspace = reinterpret_cast(Workspace*, context);
+    const BufferSlot* slot = ws_buffer_const(workspace, (BufferId){ .raw = buffer_id });
+    return slot != nullptr && buffer_durability_unknown(slot->buf);
+}
+
+/**
+ * append a failed in-place save's retained recovery path to workspace feedback.
+ *
+ * @param context workspace owning the saved buffer
+ * @param buffer_id raw live buffer identifier
+ */
+static void bridge_report_recovery(void* context, u32 buffer_id) {
+    Workspace* workspace = reinterpret_cast(Workspace*, context);
+    const BufferSlot* slot = ws_buffer_const(workspace, (BufferId){ .raw = buffer_id });
+    if (slot == nullptr) {
+        return;
+    }
+    ByteSlice path = buffer_recovery_path(slot->buf);
+    if (path.len == 0) {
+        return;
+    }
+    MsgBuf message = { 0 };
+    msgbuf_append(&message, SLICE_LIT("save failed; recovery copy: "));
+    msgbuf_append(&message, path);
+    msgbuf_publish_error(workspace, &message);
+}
+
+/**
  * close the focused split or quit the editor after a deferred :wq save.
  */
 [[nodiscard]] static ExecStatus bridge_request_quit(void* context, bool force) {
@@ -414,6 +450,8 @@ static void bridge_cancel_formatter(void* context) {
             .start_formatter = bridge_start_formatter,
             .cancel_formatter = bridge_cancel_formatter,
             .save_buffer = bridge_save_buffer,
+            .durability_unknown = bridge_durability_unknown,
+            .report_recovery = bridge_report_recovery,
             .request_quit = bridge_request_quit,
         },
     };

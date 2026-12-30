@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -206,6 +206,9 @@ void buffer_mark_format(Buffer* buffer, bool dirty);
  */
 [[nodiscard]] ExecStatus buffer_set_path(Buffer* buffer, ByteSlice path);
 
+/** reserve enough space for a later path update without changing the path. */
+[[nodiscard]] ExecStatus buffer_reserve_path(Buffer* buffer, u64 length);
+
 /**
  * report whether a buffer carries a recorded on-disk stat snapshot.
  *
@@ -221,6 +224,41 @@ void buffer_mark_format(Buffer* buffer, bool dirty);
  * @return copy of the cached file stat metadata
  */
 [[nodiscard]] FileStat buffer_disk_stat(const Buffer* buffer);
+
+/**
+ * refresh the accepted disk snapshot after an editor-controlled path rename.
+ *
+ * @param buffer buffer whose file was renamed without changing its contents
+ * @param scratch scratch arena for path stat operations
+ * @param path new path of the same regular file
+ * @return execution status; STATUS_OK on success or a filesystem error
+ */
+[[nodiscard]] ExecStatus buffer_refresh_disk_stat(Buffer* buffer, Arena* scratch, ByteSlice path);
+/**
+ * confirm that the saved file snapshot still matches its current path.
+ *
+ * @param buffer non-null buffer handle
+ * @param scratch scratch arena for path stat operations
+ * @param path current path of the saved file
+ * @return STATUS_OK when unchanged, STATUS_ERR_CONFLICT when disk state differs
+ */
+[[nodiscard]] ExecStatus buffer_check_disk(Buffer* buffer, Arena* scratch, ByteSlice path);
+
+/**
+ * report whether the last replacement could not confirm directory durability.
+ *
+ * @param buffer non-null buffer handle
+ * @return true when the file was replaced but directory sync failed
+ */
+[[nodiscard]] bool buffer_durability_unknown(const Buffer* buffer);
+
+/**
+ * return the path of a recovery copy retained after a failed in-place save.
+ *
+ * @param buffer non-null buffer handle
+ * @return recovery path, or an empty slice when no recovery copy is retained
+ */
+[[nodiscard]] ByteSlice buffer_recovery_path(const Buffer* buffer);
 
 /**
  * return a read-only pointer to the buffer undo tree.

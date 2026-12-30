@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-04
- * modified: 2026-12-27
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -37,6 +37,7 @@ typedef enum : u8 {
     STATUS_ERR_OVERFLOW,
     STATUS_ERR_BUSY,
     STATUS_ERR_CONFLICT,
+    STATUS_ERR_UNSUPPORTED,
 } ExecStatus;
 
 typedef struct {
