@@ -49,7 +49,7 @@ Contents: [Start-up](#start-up) | [Configuration](#configuration) | [Language se
 
 * `Esc` feels slow: Novus waits a short moment to tell `Esc` from an Alt or arrow key sequence.
 * A key does nothing: the terminal may not send it. `Ctrl-i` is `Tab`, `Ctrl-m` is `Enter`, `Ctrl-[` is `Esc`; some terminals send no distinct code for other Ctrl combinations. Use `:?` to find the binding, and `:map` to move it.
-* Clipboard: yanking to the `+` register uses the OSC 52 escape sequence; enable it in your terminal (and in tmux: `set -g set-clipboard on`).
+* Clipboard: yanking to the `+` register uses the OSC 52 escape sequence; enable it in your terminal. In tmux, `set -s set-clipboard on` is needed: the default, `external`, silently drops copies from programs inside tmux. Plain `y` stays inside Novus unless you `set clipboard`.
 
 ## Building
 

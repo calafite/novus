@@ -37,6 +37,7 @@ typedef struct {
     bool clock;
     bool powerline;
     bool mouse;
+    bool clipboard;
     bool which_key;
     bool git_signs;
     bool first_run_hint;

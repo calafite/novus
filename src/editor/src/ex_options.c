@@ -59,6 +59,7 @@ typedef enum : u8 {
     EX_BOOL_WHICH_KEY,
     EX_BOOL_GIT_SIGNS,
     EX_BOOL_FIRST_RUN_HINT,
+    EX_BOOL_CLIPBOARD,
     EX_BOOL_EXPANDTAB,
     EX_BOOL_WRAP,
     EX_BOOL_WORDWRAP,
@@ -166,6 +167,8 @@ static bool* bool_slot(WsOptions* options, ExBoolField field) {
         return &options->ui.git_signs;
     case EX_BOOL_FIRST_RUN_HINT:
         return &options->ui.first_run_hint;
+    case EX_BOOL_CLIPBOARD:
+        return &options->ui.clipboard;
     case EX_BOOL_EXPANDTAB:
         return &options->expandtab;
     case EX_BOOL_WRAP:
@@ -593,6 +596,7 @@ static const ExOptionSpec OPTION_SPECS[] = {
         .flags = EX_OPT_NO_VALUE_COMP | EX_OPT_NEGATED_VALUE,
         .set = set_bom,
     },
+    BOOL_SPEC("clipboard", "noclipboard", EX_BOOL_CLIPBOARD, 0U),
     BOOL_SPEC("clock", "noclock", EX_BOOL_CLOCK, EX_OPT_LAYOUT),
     UINT_SPEC(
         "completion_delay",

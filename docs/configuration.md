@@ -118,6 +118,7 @@ An invalid value leaves the option unchanged and reports why. Bad option names r
 | `tree_width` | integer 12 to 80 | `30` | Width of the [file tree](file-tree.md) sidebar in columns. |
 | `tree_hidden` | boolean | `false` | List dotfiles and files ignored by `.gitignore` in the tree. |
 | `tree_follow` | boolean | `true` | The tree reveals and selects the focused buffer's file. |
+| `clipboard` | boolean | `false` | Copy to the system clipboard with plain `y` as well, see [Registers](editing.md#registers). |
 | `mouse` | boolean | `true` | React to mouse events, see [Mouse](mouse.md). |
 | `which_key` | boolean | `true` | Show a floating popup listing available keys or registers when a prefix (`g`, `m`, `Space`, `Ctrl-w`, `]`, `[`, `"`) is pending. |
 

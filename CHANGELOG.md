@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Example plugin `docs/examples/plugins/headers.rb`.
 - Time limits for Ruby code: snippet blocks and event hooks are stopped after 2 seconds of processor
   time, everything else after 10. See [docs/plugins.md](docs/plugins.md#time-limits).
+- Option `clipboard`: plain `y` also copies to the system clipboard.
 
 ### Fixed
 
