@@ -60,7 +60,7 @@ jobs:
           echo "VERSION=${version}" >> "$GITHUB_ENV"
 
       - name: Configure
-        run: meson setup build --buildtype=release -Dstrip=true
+        run: meson setup build --buildtype=release --prefix=/usr -Dstrip=true
 
       - name: Build
         run: meson compile -C build
@@ -71,12 +71,70 @@ jobs:
       - name: Package
         run: |
           name="novus-${VERSION}-linux-x86_64"
-          mkdir -p "dist/${name}"
-          cp build/novus README.md LICENSE "dist/${name}/"
-          cp -r docs "dist/${name}/docs"
+          mkdir -p dist
+          meson install -C build --destdir "${PWD}/dist/${name}"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
           echo "ARCHIVE=dist/${name}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Smoke test staged release archive
+        run: |
+          name="novus-${VERSION}-linux-x86_64"
+          scratch="${RUNNER_TEMP}/release-smoke"
+          mkdir -p "${scratch}"
+          tar -xzf "dist/${name}.tar.gz" -C "${scratch}"
+          binary="${scratch}/${name}/usr/bin/novus"
+          test "$("${binary}" --version)" = "novus ${VERSION}"
+          test -x "${binary}"
+          runtime_floor="$(sed -nE 's/.*require glibc ([0-9]+\.[0-9]+) or newer.*/\1/p' README.md)"
+          imported_floor="$(readelf --version-info "${binary}" | sed -nE 's/.*Name: GLIBC_([0-9]+(\.[0-9]+)+).*/\1/p' | sort -Vu | tail -n 1)"
+          test -n "${runtime_floor}"
+          test -n "${imported_floor}"
+          python3 -c 'import sys; floor=tuple(map(int,sys.argv[1].split("."))); imported=tuple(map(int,sys.argv[2].split("."))); sys.exit(imported > floor)' "${runtime_floor}" "${imported_floor}"
+          test -f "${scratch}/${name}/usr/share/man/man1/novus.1"
+          for doc in README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md DEVELOPMENT.md \
+            docs/getting-started.md docs/troubleshooting.md docs/building.md; do
+            test -f "${scratch}/${name}/usr/share/doc/novus/${doc}"
+          done
+          docdir="${scratch}/${name}/usr/share/doc/novus"
+          notices="${docdir}/THIRD_PARTY_NOTICES"
+          test -s "${notices}"
+          cmp -s THIRD_PARTY_NOTICES "${notices}"
+          for wrap in subprojects/*.wrap; do
+            entry="$(awk -v wrap="${wrap}" '
+              index($0, wrap ":") == 1 {
+                count += 1
+                value = substr($0, length(wrap) + 2)
+                if (value !~ /^ licenses\/[^[:space:]]+([,] licenses\/[^[:space:]]+)*$/) {
+                  invalid = 1
+                }
+              }
+              END {
+                if (count == 0 || invalid) {
+                  exit 1
+                }
+              }
+            ' "${notices}")" || {
+              echo "missing or invalid license manifest entry for ${wrap}" >&2
+              exit 1
+            }
+          done
+          while IFS= read -r entry; do
+            case "${entry}" in
+              *": licenses/"*)
+                IFS=, read -ra licenses <<< "${entry#*: }"
+                for license in "${licenses[@]}"; do
+                  license="${license# }"
+                  test -s "${docdir}/${license}"
+                  test "$(wc -c < "${docdir}/${license}")" -gt 100
+                done
+                ;;
+            esac
+          done < "${notices}"
+          awk '$0 == "## [Unreleased]" {active=1; next} /^## / && active{exit} active && NF{found=1} END{exit found ? 1 : 0}' CHANGELOG.md
+          awk -v heading="## [${VERSION}]" \
+            '$0 == heading || index($0, heading " - ") == 1 { found = 1 } END { exit !found }' \
+            CHANGELOG.md
 
       - name: Create GitHub release
         env:
