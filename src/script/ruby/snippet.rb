@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-29
-# modified: 2026-12-29
+# modified: 2026-12-30
 
 # frozen_string_literal: true
 
@@ -81,7 +81,13 @@ module Novus
     raise ArgumentError, 'snippet needs a block' unless block
 
     languages = [language || ''].flatten.map(&:to_s)
-    __snippet(name.to_s, languages, detail.to_s) { Expansion.new.render(&block) }
+    callback = __snippet_block(&block)
+    __snippet(name.to_s, languages, detail.to_s, &callback)
+  end
+
+  # prepares the callback before registration so its closure can be detached first.
+  def self.__snippet_block(&block)
+    proc { Expansion.new.render(&block) }
   end
 
   # defines a snippet holding the text of a file, which is read on every

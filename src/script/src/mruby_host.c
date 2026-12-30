@@ -484,6 +484,46 @@ static mrb_value plugin_call_body(mrb_state* mrb, void* user_data) {
 }
 
 /**
+ * finish plugin registration and re-raise a failed definition block.
+ *
+ * the plugin transaction is rolled back on failure and committed on success.
+ * exception formatting is protected so a broken exception string conversion
+ * cannot prevent the rollback.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param vm runtime owning the plugin transaction.
+ * @param body_ctx plugin identity and wrapper captured for the definition block.
+ * @param failed true when the definition block raised or exceeded its budget.
+ * @param outcome protected block result or raised exception.
+ * @return plugin object on success; raises the original exception on failure.
+ */
+static mrb_value finish_plugin_body(
+    mrb_state* mrb,
+    ScriptVm* vm,
+    const PluginBodyCtx* body_ctx,
+    bool failed,
+    mrb_value outcome
+) {
+    if (!failed) {
+        vm->port.plugin.end(vm->port.context, body_ctx->plugin_id, true, slice_empty());
+        return body_ctx->plugin_obj;
+    }
+    FormatExcCtx fmt_ctx = { .exc_val = outcome };
+    mrb_bool fmt_failed = false;
+    mrb_value err_str = mrb_protect_error(mrb, format_exc_body, &fmt_ctx, &fmt_failed);
+    ByteSlice err_slice = SLICE_LIT("plugin error");
+    bool fmt_ok = !fmt_failed && mrb->exc == nullptr;
+    if (fmt_ok && mrb_string_p(err_str)) {
+        err_slice = slice_from_mrb(RSTRING_PTR(err_str), RSTRING_LEN(err_str));
+    } else {
+        mrb->exc = nullptr;
+    }
+    vm->port.plugin.end(vm->port.context, body_ctx->plugin_id, false, err_slice);
+    mrb_exc_raise(mrb, outcome);
+    return mrb_nil_value();
+}
+
+/**
  * parse optional version and description from positional args or a metadata hash.
  *
  * @param mrb active mruby interpreter state.
@@ -531,6 +571,7 @@ static bool parse_plugin_meta(
  *
  * rolls back every command, event hook, and keymap registered inside the block
  * if the block raises any Ruby exception.
+ * a spent processor budget also fails registration if the block rescues timeout.
  *
  * @param mrb active mruby interpreter state.
  * @param self receiver module object.
@@ -583,23 +624,11 @@ static mrb_value rb_plugin(mrb_state* mrb, mrb_value self) {
         mrb->exc = nullptr;
         failed = true;
     }
-    if (failed) {
-        FormatExcCtx fmt_ctx = { .exc_val = outcome };
-        mrb_bool fmt_failed = false;
-        mrb_value err_str = mrb_protect_error(mrb, format_exc_body, &fmt_ctx, &fmt_failed);
-        ByteSlice err_slice = SLICE_LIT("plugin error");
-        bool fmt_ok = !fmt_failed && mrb->exc == nullptr;
-        if (fmt_ok && mrb_string_p(err_str)) {
-            err_slice = slice_from_mrb(RSTRING_PTR(err_str), RSTRING_LEN(err_str));
-        } else {
-            mrb->exc = nullptr;
-        }
-        vm->port.plugin.end(vm->port.context, plugin_id, false, err_slice);
-        mrb_exc_raise(mrb, outcome);
-        return mrb_nil_value();
+    const bool raise_timeout = !failed && mrb->exc == nullptr && vm->budget.spent;
+    if (raise_timeout) {
+        outcome = mrb_protect_error(mrb, script_raise_timeout, nullptr, &failed);
     }
-    vm->port.plugin.end(vm->port.context, plugin_id, true, slice_empty());
-    return body_ctx.plugin_obj;
+    return finish_plugin_body(mrb, vm, &body_ctx, failed, outcome);
 }
 
 /**
@@ -689,8 +718,12 @@ static mrb_value rb_plug_unload(mrb_state* mrb, mrb_value self) {
     if (script_store_cb(vm, block, &callback_id) != STATUS_OK) {
         return raise_host_error(mrb, "failed to store unload callback");
     }
-    if (vm->port.plugin.add_unload(vm->port.context, plugin_id, callback_id) != STATUS_OK) {
+    ExecStatus status = vm->port.plugin.add_unload(vm->port.context, plugin_id, callback_id);
+    if (status != STATUS_OK) {
         script_vm_release_callback(vm, callback_id);
+        if (status == STATUS_ERR_CONFLICT) {
+            return raise_host_error(mrb, "plugin is unloading");
+        }
         return raise_host_error(mrb, "failed to register unload callback");
     }
     return mrb_nil_value();

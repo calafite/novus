@@ -41,6 +41,8 @@ MRuby::Build.new('host', ENV.fetch('MRUBY_BUILD_DIR')) do |config|
   config.cc.flags << '-fPIC'
   config.cc.flags << '-w'
   config.cc.defines << 'MRB_NO_STDIO'
+  # changes the layout of mrb_state, so meson.build passes it to users of the header too.
+  config.cc.defines << 'MRB_USE_DEBUG_HOOK'
 
   MRUBY_GEMS.each do |gem_name|
     config.gem core: gem_name

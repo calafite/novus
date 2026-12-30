@@ -62,6 +62,32 @@ u32 clock_minute_wait(void) {
 }
 
 /**
+ * read the processor time used by the calling thread, which excludes time spent waiting.
+ *
+ * @return nanoseconds of processor time, or zero if the clock cannot be read
+ */
+[[nodiscard]] u64 clock_cpu_ns(void) {
+    struct timespec used = { 0 };
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used) != 0) {
+        return 0U;
+    }
+    return static_cast(u64, used.tv_sec) * 1000000000ULL + static_cast(u64, used.tv_nsec);
+}
+
+/**
+ * return the time of a clock that never goes back.
+ *
+ * @return nanoseconds since an arbitrary start, or zero if unavailable.
+ */
+[[nodiscard]] u64 clock_mono_ns(void) {
+    struct timespec now = { 0 };
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return 0U;
+    }
+    return static_cast(u64, now.tv_sec) * 1000000000ULL + static_cast(u64, now.tv_nsec);
+}
+
+/**
  * format the current local time with the given strftime directives.
  *
  * the formatter reports both an empty result and a full buffer as zero bytes, so a leading

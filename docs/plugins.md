@@ -94,13 +94,13 @@ The block argument is a `Novus::Expansion`:
 Rules:
 
 - A name is made of ASCII letters, digits, and underscores.
-- `language` is a language name or a list of them. With `nil`, the snippet is offered everywhere. A language-specific snippet hides a global one of the same name.
+- `language` is a language name or a list of them. With `nil`, the snippet is offered everywhere. Within one source, a language-specific snippet hides a global one of the same name.
 - Language names are the ones buffers report. Without a declared `cpp` grammar, C++ files report `c`. Languages with no built-in lexer, such as `ruby`, are known only once [declared](languages.md#how-a-file-gets-its-language) or installed.
-- Defining the same name and language again replaces the definition. Between different owners (plugins, or your own scripts) the newest wins, and unloading it reveals the previous one. Reloading a plugin makes its definitions the newest, ahead of `init.rb`.
+- Defining the same name and language again, from the same plugin or from your own code, replaces the definition. Definitions use one precedence order: user code first, then plugins, then the snippets folder; within a source, a language-specific definition beats a global one; otherwise the newest registration wins. Owners do not affect precedence. Unloading a winner reveals the next definition in that order.
 - Each line after the first takes the indentation of the line the snippet was accepted on, and newlines follow the buffer's line-ending style.
 - One expansion is at most 1 MiB, and one accept inserts at most 16 MiB across all cursors. A NUL byte is rejected.
 - A block that raises, or returns something other than a `String`, leaves the buffer unchanged and shows the error.
-- A block runs in the middle of an edit. It can read the editor and report messages, but editing, opening or saving buffers, moving cursors, running ex commands, and registering or removing anything raise `cannot change the editor while a snippet expands`. There is no time limit: a block that never returns hangs the editor, as any Ruby command does.
+- A block runs in the middle of an edit. It can read the editor and report messages, but editing, opening or saving buffers, moving cursors, running ex commands, and registering or removing anything raise `cannot change the editor while a snippet expands`. A block that never returns is stopped at its [time limit](#time-limits).
 
 ### File snippets
 
@@ -110,7 +110,7 @@ A file snippet is data, never code: its bytes are inserted as they are, minus on
 
 ### The snippets folder
 
-If `snippets/` exists in the config directory (`~/.config/novus/snippets/`, possibly a symlink), Novus loads it with `snippet_dir` at startup. Every file in it is snippet text, including `.rb` files, which are inserted and never executed. It loads before plugins and `init.rb`, so either can override a file by defining the same name for the same language. For `main.c` that means `language: 'c'`; a definition without `language` does not hide it.
+If `snippets/` exists in the config directory (`~/.config/novus/snippets/`, possibly a symlink), Novus loads it with `snippet_dir` at startup. Every file in it is snippet text, including `.rb` files, which are inserted and never executed. It loads before plugins and `init.rb`, so either can override a file by defining the same name, with or without a `language`.
 
 ## Ruby API reference
 
@@ -226,7 +226,7 @@ Exposed as the block argument to `Novus.plugin`: `id`, `name`, `version`, `descr
 | `:plugin-reload` | `<name>` | Unload and reload the plugin from its recorded source path while preserving stored options. |
 | `:inspect plugins` | | Show the same `[plugins]` summary section inside `*inspect*` (also included in `:inspect all`). |
 | `:eval` | `<ruby>` | Evaluate Ruby source verbatim inside the embedded mruby VM. |
-| `:ruby-load` | `<path>` | Load and evaluate a Ruby script file (alias of the same loader path used by `:plugin-load`). |
+| `:ruby-load` | `<path>` | Load and evaluate a Ruby script file (alias of the same loader path used by `:plugin-load`). The loaded file inherits the author of the code that invoked the command. |
 
 With `-Dmruby=disabled`, these commands remain registered: `:eval`, `:ruby-load`, and `:plugin-load` report `mruby support is disabled`, `:plugins` and `:inspect plugins` show `count: 0`, and `:plugin-unload` and `:plugin-reload` report `unknown plugin`.
 
@@ -239,6 +239,25 @@ If an exception escapes the `Novus.plugin` block, every command, event hook, key
 ### Hot-reload
 
 `:plugin-reload <name>` unloads the active plugin (running `on_unload` hooks and removing its commands, hooks, keymaps, and snippets) and reloads its source file from disk. Stored options carry across the reload so user overrides set via `Novus.plugin_option` remain intact without re-applying defaults, and event hooks are not duplicated.
+
+Reload evaluates the recorded source as a user file or a plugin file, according to where it was declared. A plugin declared by user code retains user precedence, including through nested plugins, `require_relative`, and `:ruby-load`. Reload does not depend on the declaring plugin remaining loaded.
+
+### Time limits
+
+Ruby runs on the editor's only thread, so code that never finishes would freeze it. Novus stops it after a set amount of processor time:
+
+| Code | Limit |
+| :--- | :--- |
+| Snippet blocks and event hooks | 2 seconds |
+| Commands, key maps, pickers, `:eval`, and loading a file | 10 seconds |
+
+- Only processor time counts. Shell commands started with `Novus.exec` run in the background and never count.
+- The code raises `Novus::Timeout`. It is not a `StandardError`, so a plain `rescue` does not catch it. `ensure` blocks get a moment to clean up. Rescuing it does not help: the code is stopped again, and counts as failed.
+- A stopped snippet changes nothing, and a plugin stopped while loading is rolled back.
+- An event hook that uses up its own limit is removed, because some events fire on every key. A hook that times out under an enclosing call’s earlier deadline remains subscribed. Reload the plugin to restore a removed hook, or restart Novus for a hook from `init.rb`.
+- Code called from a timed block shares its limit.
+- The limit is checked every 128 Ruby instructions, so a long built-in call, such as sorting a huge array, finishes first, and code made of slow calls can run somewhat over.
+- If code returns after its deadline but before the next 128-instruction sample, its result is kept.
 
 ### Sandbox guarantees
 

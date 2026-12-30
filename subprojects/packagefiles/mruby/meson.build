@@ -85,13 +85,14 @@ mruby_lib = custom_target(
         ' '.join(mrb_ldflags),
         rake_path,
     ],
+    depend_files: files('build_config/novus.rb', 'build_mruby.rb'),
     build_by_default: true,
     console: false,
 )
 
 mruby_dep = declare_dependency(
     sources: [mruby_lib[1]],
-    compile_args: ['-isystem', mrb_inc_dir],
+    compile_args: ['-isystem', mrb_inc_dir, '-DMRB_USE_DEBUG_HOOK'],
     link_args: [mruby_lib[0].full_path()],
     dependencies: [m_dep],
 )

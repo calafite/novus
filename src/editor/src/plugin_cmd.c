@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "plugin_mgr.h"
 #include "script_bridge.h"
@@ -91,12 +91,16 @@ static ByteSlice parent_dir(ByteSlice abs_path) {
  * @param workspace non-null workspace handle.
  * @param scratch temporary arena for path resolution and file reads.
  * @param raw_path file or directory path to load.
+ * @param root lookup root, or empty to use the source file's parent.
+ * @param author author of code outside a plugin block: the user or PLUGIN_AUTHOR_FILE.
  * @return success status STATUS_OK, or an I/O, invalid, not-found, or script error.
  */
-[[nodiscard]] ExecStatus plugin_mgr_load_path(
+[[nodiscard]] ExecStatus plugin_mgr_load_root(
     Workspace* workspace,
     Arena* scratch,
-    ByteSlice raw_path
+    ByteSlice raw_path,
+    ByteSlice root,
+    u32 author
 ) {
     assert(workspace != nullptr);
     assert(scratch != nullptr);
@@ -112,16 +116,40 @@ static ByteSlice parent_dir(ByteSlice abs_path) {
     }
     if (status == STATUS_OK) {
         ByteSlice src = byte_buffer_slice(resolved);
-        ByteSlice root_dir = parent_dir(src);
+        ByteSlice root_dir = root;
+        if (root_dir.len == 0U) {
+            root_dir = parent_dir(src);
+        }
         PluginManager* mgr = workspace->script->plugins;
-        status = plugin_mgr_push_scope(mgr, src, root_dir);
+        status = plugin_mgr_push_scope(mgr, 0U, src, root_dir, author);
         if (status == STATUS_OK) {
-            status = script_vm_load_file(workspace->script->vm, scratch, src);
+            ScriptVm* vm = workspace->script->vm;
+            const u32 previous = script_vm_set_author(vm, author);
+            status = script_vm_load_file(vm, scratch, src);
+            static_cast(void, script_vm_set_author(vm, previous));
             plugin_mgr_pop_scope(mgr);
         }
     }
     byte_buffer_destroy(resolved);
     return status;
+}
+
+/**
+ * load a source file with its parent as the lookup root.
+ *
+ * @param workspace active workspace.
+ * @param scratch temporary storage.
+ * @param raw_path file or directory to load.
+ * @param author current execution author.
+ * @return load status.
+ */
+[[nodiscard]] ExecStatus plugin_mgr_load_path(
+    Workspace* workspace,
+    Arena* scratch,
+    ByteSlice raw_path,
+    u32 author
+) {
+    return plugin_mgr_load_root(workspace, scratch, raw_path, slice_empty(), author);
 }
 
 /**
@@ -209,7 +237,9 @@ static ExecStatus cmd_plugins(void* user_data, const ExCmdCtx* context) {
  */
 static ExecStatus cmd_plugin_load(void* user_data, const ExCmdCtx* context) {
     Workspace* workspace = static_cast(Workspace*, user_data);
-    return plugin_mgr_load_path(workspace, context->scratch, context->command->args[0]);
+    return plugin_mgr_load_path(
+        workspace, context->scratch, context->command->args[0], PLUGIN_AUTHOR_FILE
+    );
 }
 
 /**
@@ -349,7 +379,8 @@ static ExecStatus cmd_plugin_reload(void* user_data, const ExCmdCtx* context) {
         }
     }
     if (status == STATUS_OK) {
-        status = plugin_mgr_load_path(workspace, scratch, byte_buffer_slice(path));
+        status =
+            plugin_mgr_load_path(workspace, scratch, byte_buffer_slice(path), PLUGIN_AUTHOR_FILE);
     }
     byte_buffer_destroy(path);
     return status;
@@ -476,9 +507,12 @@ static ExecStatus cmd_plugin_reload(void* user_data, const ExCmdCtx* context) {
         return STATUS_OK;
     }
     TRY(script_ensure_bridge(workspace));
-    return script_vm_eval(
+    workspace->script->loading_folder = true;
+    const ExecStatus status = script_vm_eval(
         workspace->script->vm, SLICE_LIT("Novus.snippet_dir(\"#{Novus.config_dir}/snippets\")")
     );
+    workspace->script->loading_folder = false;
+    return status;
 }
 
 /**
@@ -499,7 +533,7 @@ static ExecStatus cmd_plugin_reload(void* user_data, const ExCmdCtx* context) {
     if (kind != FS_KIND_FILE) {
         return STATUS_OK;
     }
-    return plugin_mgr_load_path(workspace, scratch, byte_buffer_slice(path));
+    return plugin_mgr_load_path(workspace, scratch, byte_buffer_slice(path), SCRIPT_AUTHOR_USER);
 }
 
 /**

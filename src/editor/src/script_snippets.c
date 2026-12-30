@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-29
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "script_snippets.h"
 
@@ -263,7 +263,24 @@ static ExecStatus provide(void* context, u32 token, SnipExpansion* out) {
 }
 
 /**
- * register a script definition under the plugin that is loading, if any.
+ * tell where a definition being registered comes from.
+ *
+ * @param bridge active script bridge.
+ * @param author author of the code registering it.
+ * @return origin that decides which definitions it hides.
+ */
+static SnipOrigin origin_of(const ScriptBridge* bridge, u32 author) {
+    if (bridge->loading_folder) {
+        return SNIP_FROM_FOLDER;
+    }
+    if (author == SCRIPT_AUTHOR_USER || plugin_mgr_by_user(bridge->plugins, author)) {
+        return SNIP_FROM_USER;
+    }
+    return SNIP_FROM_PLUGIN;
+}
+
+/**
+ * register a script definition under the plugin whose code asked for it, if any.
  *
  * @param context workspace handle.
  * @param spec definition naming the callback that expands it.
@@ -273,26 +290,76 @@ static ExecStatus provide(void* context, u32 token, SnipExpansion* out) {
 static ExecStatus port_add(void* context, const ScriptSnippetSpec* spec, u32* out_id) {
     Workspace* workspace = static_cast(Workspace*, context);
     ScriptBridge* bridge = workspace->script;
+    const u32 author = script_vm_author(bridge->vm);
     const SnipSpec entry = {
         .name = spec->name,
         .lang = spec->lang,
         .detail = spec->detail,
-        .owner = plugin_mgr_active_id(bridge->plugins),
+        .owner = author,
         .token = spec->callback_id,
         .expand = provide,
         .context = workspace,
+        .origin = origin_of(bridge, author),
     };
+    bool is_plugin = author != SCRIPT_AUTHOR_USER && author != PLUGIN_AUTHOR_FILE;
+    if (is_plugin) {
+        TRY(plugin_mgr_reserve_snips(bridge->plugins, author, 1U));
+    }
     u32 replaced = 0U;
     TRY(snip_reg_put(workspace->snippets, &entry, out_id, &replaced));
+    if (is_plugin && replaced == 0U) {
+        plugin_mgr_track_snip(bridge->plugins, author, *out_id);
+    }
     script_vm_release_callback(bridge->vm, replaced);
-    if (entry.owner == 0U) {
-        return STATUS_OK;
+    return STATUS_OK;
+}
+
+/**
+ * register a language group before releasing any replaced callback roots.
+ *
+ * @param context workspace handle.
+ * @param specs definitions naming their callback ids.
+ * @param count number of definitions.
+ * @param out_ids destination array for definition ids.
+ * @param out_old_callbacks destination array for replaced callback ids.
+ * @return success or the first validation, overflow, or allocation error.
+ */
+static ExecStatus port_add_many(
+    void* context,
+    const ScriptSnippetSpec* specs,
+    u32 count,
+    u32* out_ids,
+    u32* out_old_callbacks
+) {
+    Workspace* workspace = static_cast(Workspace*, context);
+    ScriptBridge* bridge = workspace->script;
+    SnipSpec entries[64] = { 0 };
+    for (u32 index = 0U; index < count; index += 1U) {
+        const u32 author = script_vm_author(bridge->vm);
+        entries[index] = (SnipSpec){
+            .name = specs[index].name,
+            .lang = specs[index].lang,
+            .detail = specs[index].detail,
+            .owner = author,
+            .token = specs[index].callback_id,
+            .expand = provide,
+            .context = workspace,
+            .origin = origin_of(bridge, author),
+        };
     }
-    ExecStatus status = plugin_mgr_track_snip(bridge->plugins, entry.owner, *out_id);
-    if (status != STATUS_OK) {
-        script_snippets_remove(workspace, *out_id);
+    const u32 author = script_vm_author(bridge->vm);
+    bool is_plugin = author != SCRIPT_AUTHOR_USER && author != PLUGIN_AUTHOR_FILE;
+    if (is_plugin) {
+        TRY(plugin_mgr_reserve_snips(bridge->plugins, author, count));
     }
-    return status;
+    TRY(snip_reg_put_batch(workspace->snippets, entries, count, out_ids, out_old_callbacks));
+    for (u32 index = 0U; index < count; index += 1U) {
+        if (is_plugin && out_old_callbacks[index] == 0U) {
+            plugin_mgr_track_snip(bridge->plugins, author, out_ids[index]);
+        }
+        script_vm_release_callback(bridge->vm, out_old_callbacks[index]);
+    }
+    return STATUS_OK;
 }
 
 /**
@@ -317,6 +384,7 @@ void script_snippets_remove(void* context, u32 snippet_id) {
 void script_snippets_bind(ScriptPort* port) {
     port->buffer.language = port_language;
     port->snippet.add = port_add;
+    port->snippet.add_many = port_add_many;
     port->snippet.remove = script_snippets_remove;
     port->host.local_time = port_time;
     port->host.read_file = port_read;

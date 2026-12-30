@@ -469,6 +469,7 @@ if mruby_dep.found()
     script_sources += [
         generated_prelude,
         'src/script/src/mruby_vm.c',
+        'src/script/src/mruby_budget.c',
         'src/script/src/mruby_api.c',
         'src/script/src/mruby_host.c',
         'src/script/src/mruby_snippet.c',

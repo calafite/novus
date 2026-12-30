@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "mruby_internal.h"
 #include "script/script.h"
@@ -27,6 +27,23 @@ static constexpr u64 SCRIPT_MAX_FILE_BYTES = 4ULL * 1024ULL * 1024ULL;
 
 static thread_local Allocator active_allocator = { 0 };
 
+/**
+ * initialize the script API and its timeout guard inside a protected call.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data unused.
+ * @return nil after initialization.
+ */
+static mrb_value init_vm_body(mrb_state* mrb, void* user_data) {
+    static_cast(void, user_data);
+    ScriptVm* vm = vm_from_mrb(mrb);
+    script_init_api(vm);
+    if (script_init_budget(vm) != STATUS_OK) {
+        mrb_raise(mrb, E_RUNTIME_ERROR, "cannot initialize Ruby timeout guard");
+    }
+    return mrb_nil_value();
+}
+
 typedef struct {
     Allocator allocator;
     u64 size;
@@ -48,6 +65,12 @@ typedef struct {
 typedef struct {
     ByteSlice slice;
 } StrBufCtx;
+
+typedef struct {
+    ByteSlice source;
+    const char* filename;
+    mrb_ccontext* options;
+} LoadCtx;
 
 typedef struct {
     mrb_value block;
@@ -117,6 +140,30 @@ void* mrb_basic_alloc_func(void* memory, usize size) {
 }
 
 /**
+ * convert an exception to text inside mrb_protect_error.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data pointer to the exception value.
+ * @return result of calling to_s on the exception.
+ */
+static mrb_value exc_text_body(mrb_state* mrb, void* user_data) {
+    const mrb_value* exception = reinterpret_cast(const mrb_value*, user_data);
+    return mrb_funcall(mrb, *exception, "to_s", 0);
+}
+
+/**
+ * inspect an exception inside mrb_protect_error.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data pointer to the exception value.
+ * @return result of inspecting the exception.
+ */
+static mrb_value exc_inspect_body(mrb_state* mrb, void* user_data) {
+    const mrb_value* exception = reinterpret_cast(const mrb_value*, user_data);
+    return mrb_inspect(mrb, *exception);
+}
+
+/**
  * convert an mruby exception value or pending exception into a host UI error.
  *
  * clears vm->mrb->exc before returning. prefers exc_val when non-nil.
@@ -138,13 +185,12 @@ static ExecStatus report_exc(ScriptVm* vm, mrb_value exc_val) {
         exc_value = mrb_obj_value(exc_obj);
     }
     int arena_idx = mrb_gc_arena_save(mrb);
-    mrb_value text_value = mrb_funcall(mrb, exc_value, "to_s", 0);
-    if (mrb->exc != nullptr) {
-        mrb->exc = nullptr;
-        text_value = mrb_inspect(mrb, exc_value);
+    mrb_bool failed = false;
+    mrb_value text_value = mrb_protect_error(mrb, exc_text_body, &exc_value, &failed);
+    if (failed) {
+        text_value = mrb_protect_error(mrb, exc_inspect_body, &exc_value, &failed);
     }
-    if (mrb->exc != nullptr || !mrb_string_p(text_value)) {
-        mrb->exc = nullptr;
+    if (failed || !mrb_string_p(text_value)) {
         vm->port.ui.post_error(vm->port.context, SLICE_LIT("ruby error"));
         mrb_gc_arena_restore(mrb, arena_idx);
         return STATUS_ERR_INVALID;
@@ -256,6 +302,7 @@ static ExecStatus grow_callbacks(ScriptVm* vm) {
     mrb_gc_register(vm->mrb, block);
     vm->callbacks[vm->cb_count] = (ScriptCallback){
         .id = assigned,
+        .author = vm->author,
         .block = block,
     };
     vm->cb_count += 1U;
@@ -308,21 +355,32 @@ static mrb_value invoke_event_body(mrb_state* mrb, void* user_data) {
 
 /**
  * executes a Ruby body with protected exception reporting and GC arena cleanup.
+ * a body that used up its time has failed, even if it rescued the timeout.
  *
  * @param vm active scripting runtime, must not be null.
+ * @param limit_ms processor time allowed in milliseconds, or zero for no limit.
+ * @param author author the body runs as.
  * @param body protected Ruby body to invoke.
  * @param context body-specific input owned by the caller.
  * @return success status, or STATUS_ERR_INVALID after reporting a Ruby error.
  */
 [[nodiscard]] static ExecStatus invoke_protected(
     ScriptVm* vm,
+    u32 limit_ms,
+    u32 author,
     mrb_protect_error_func* body,
     void* context
 ) {
     mrb_state* mrb = vm->mrb;
+    const ScriptBudget previous = script_budget_begin(vm, limit_ms);
+    const u32 previous_author = script_vm_set_author(vm, author);
     int arena_idx = mrb_gc_arena_save(mrb);
     mrb_bool failed = false;
     mrb_value outcome = mrb_protect_error(mrb, body, context, &failed);
+    const bool raise_timeout = !failed && mrb->exc == nullptr && vm->budget.spent;
+    if (raise_timeout) {
+        outcome = mrb_protect_error(mrb, script_raise_timeout, nullptr, &failed);
+    }
     ExecStatus status = STATUS_OK;
     if (failed || mrb->exc != nullptr) {
         mrb_value exc_val = mrb_nil_value();
@@ -332,7 +390,34 @@ static mrb_value invoke_event_body(mrb_state* mrb, void* user_data) {
         status = report_exc(vm, exc_val);
     }
     mrb_gc_arena_restore(mrb, arena_idx);
+    const bool own_limit = vm->budget.deadline_ns != previous.deadline_ns;
+    vm->timed_out = own_limit && vm->budget.spent;
+    script_budget_end(vm, previous);
+    static_cast(void, script_vm_set_author(vm, previous_author));
     return status;
+}
+
+/**
+ * change who is recorded as the author of the Ruby code about to run.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @param author host-defined identifier, or SCRIPT_AUTHOR_USER.
+ * @return previous author, to be restored by the caller.
+ */
+u32 script_vm_set_author(ScriptVm* vm, u32 author) {
+    const u32 previous = vm->author;
+    vm->author = author;
+    return previous;
+}
+
+/**
+ * return the author of the Ruby code that is running.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @return host-defined identifier, or SCRIPT_AUTHOR_USER.
+ */
+[[nodiscard]] u32 script_vm_author(const ScriptVm* vm) {
+    return vm->author;
 }
 
 /**
@@ -378,10 +463,11 @@ static mrb_value invoke_event_body(mrb_state* mrb, void* user_data) {
     }
     vm->mrb->ud = vm;
     int arena_idx = mrb_gc_arena_save(vm->mrb);
-    script_init_api(vm);
+    mrb_bool failed = false;
+    static_cast(void, mrb_protect_error(vm->mrb, init_vm_body, nullptr, &failed));
     ExecStatus status = STATUS_OK;
-    if (vm->mrb->exc != nullptr) {
-        status = report_exc(vm, mrb_nil_value());
+    if (failed) {
+        status = STATUS_ERR_OOM;
     }
     mrb_gc_arena_restore(vm->mrb, arena_idx);
     active_allocator = previous;
@@ -423,6 +509,28 @@ void script_vm_destroy(ScriptVm* vm) {
 }
 
 /**
+ * compile and run Ruby source inside mrb_protect_error, so that a failure in a
+ * nested evaluation cannot unwind past the host code that started it.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data pointer to LoadCtx carrying the source and compiler options.
+ * @return value of the last expression.
+ */
+static mrb_value load_body(mrb_state* mrb, void* user_data) {
+    LoadCtx* ctx = reinterpret_cast(LoadCtx*, user_data);
+    ctx->options = mrb_ccontext_new(mrb);
+    if (ctx->options == nullptr) {
+        mrb_raise(mrb, E_RUNTIME_ERROR, "cannot allocate compiler context");
+        return mrb_nil_value();
+    }
+    if (ctx->filename != nullptr && ctx->filename[0] != '\0') {
+        mrb_ccontext_filename(mrb, ctx->options, ctx->filename);
+    }
+    const char* text = reinterpret_cast(const char*, ctx->source.ptr);
+    return mrb_load_nstring_cxt(mrb, text, ctx->source.len, ctx->options);
+}
+
+/**
  * evaluate Ruby source inside vm with an optional filename label for diagnostics.
  *
  * @param vm non-null scripting runtime handle.
@@ -441,22 +549,10 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, const char* fil
     active_allocator = vm->allocator;
     mrb_state* mrb = vm->mrb;
     int arena_idx = mrb_gc_arena_save(mrb);
-    mrb_ccontext* cxt = mrb_ccontext_new(mrb);
-    if (cxt == nullptr) {
-        mrb_gc_arena_restore(mrb, arena_idx);
-        active_allocator = previous;
-        return STATUS_ERR_OOM;
-    }
-    if (filename_cstr != nullptr && filename_cstr[0] != '\0') {
-        mrb_ccontext_filename(mrb, cxt, filename_cstr);
-    }
-    static_cast(
-        void, mrb_load_nstring_cxt(mrb, reinterpret_cast(const char*, source.ptr), source.len, cxt)
-    );
-    mrb_ccontext_free(mrb, cxt);
-    ExecStatus status = STATUS_OK;
-    if (mrb->exc != nullptr) {
-        status = report_exc(vm, mrb_nil_value());
+    LoadCtx ctx = { .source = source, .filename = filename_cstr };
+    ExecStatus status = invoke_protected(vm, vm->limits.command_ms, vm->author, load_body, &ctx);
+    if (ctx.options != nullptr) {
+        mrb_ccontext_free(mrb, ctx.options);
     }
     mrb_gc_arena_restore(mrb, arena_idx);
     active_allocator = previous;
@@ -529,12 +625,13 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, const char* fil
     }
     Allocator previous = active_allocator;
     active_allocator = vm->allocator;
+    const u32 author = vm->callbacks[slot].author;
     InvokeCtx invoke = {
         .vm = vm,
         .block = vm->callbacks[slot].block,
         .payload = payload,
     };
-    ExecStatus status = invoke_protected(vm, invoke_body, &invoke);
+    ExecStatus status = invoke_protected(vm, vm->limits.command_ms, author, invoke_body, &invoke);
     active_allocator = previous;
     return status;
 }
@@ -545,7 +642,7 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, const char* fil
  * @param vm non-null scripting runtime handle.
  * @param callback_id nonzero callback identifier registered earlier.
  * @param event non-null event payload wrapped as a Ruby Novus::Event object.
- * @return success status STATUS_OK, STATUS_ERR_NOT_FOUND if absent, or STATUS_ERR_INVALID on error.
+ * @return success, absence, STATUS_ERR_OVERFLOW at the time limit, or STATUS_ERR_INVALID on error.
  */
 [[nodiscard]] ExecStatus script_vm_invoke_event(
     ScriptVm* vm,
@@ -564,13 +661,17 @@ static ExecStatus eval_with_name(ScriptVm* vm, ByteSlice source, const char* fil
     }
     Allocator previous = active_allocator;
     active_allocator = vm->allocator;
+    const u32 author = vm->callbacks[slot].author;
     EventCtx ctx = {
         .vm = vm,
         .block = vm->callbacks[slot].block,
         .event = event,
     };
-    ExecStatus status = invoke_protected(vm, invoke_event_body, &ctx);
+    ExecStatus status = invoke_protected(vm, vm->limits.event_ms, author, invoke_event_body, &ctx);
     active_allocator = previous;
+    if (status != STATUS_OK && vm->timed_out) {
+        return STATUS_ERR_OVERFLOW;
+    }
     return status;
 }
 
@@ -646,12 +747,13 @@ static mrb_value expand_body(mrb_state* mrb, void* user_data) {
         return STATUS_ERR_NOT_FOUND;
     }
     byte_buffer_clear(out->text);
+    const u32 author = vm->callbacks[slot].author;
     ExpandCtx ctx = { .block = vm->callbacks[slot].block, .out = out, .status = STATUS_OK };
     Allocator previous = active_allocator;
     active_allocator = vm->allocator;
     const bool was_expanding = vm->expanding;
     vm->expanding = true;
-    ExecStatus status = invoke_protected(vm, expand_body, &ctx);
+    ExecStatus status = invoke_protected(vm, vm->limits.snippet_ms, author, expand_body, &ctx);
     vm->expanding = was_expanding;
     active_allocator = previous;
     if (status != STATUS_OK) {

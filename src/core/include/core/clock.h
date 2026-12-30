@@ -33,6 +33,21 @@ constexpr u64 CLOCK_TEXT_MAX = 256U;
 u32 clock_minute_wait(void);
 
 /**
+ * read the processor time used by the calling thread, which excludes time spent waiting.
+ *
+ * @return nanoseconds of processor time, or zero if the clock cannot be read
+ */
+[[nodiscard]] u64 clock_cpu_ns(void);
+
+/**
+ * return the time of a clock that never goes back. much cheaper to read than
+ * clock_cpu_ns, and never behind it over the same span.
+ *
+ * @return nanoseconds since an arbitrary start, or zero if unavailable.
+ */
+[[nodiscard]] u64 clock_mono_ns(void);
+
+/**
  * format the current local time with the given strftime directives.
  *
  * the output buffer is cleared first. an empty format gives empty text.

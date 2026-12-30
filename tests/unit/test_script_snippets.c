@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-29
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "core/arena.h"
 #include "core/byte_buffer.h"
@@ -11,6 +11,7 @@
 #include "core/types.h"
 #include "editor_test_util.h"
 #include "ex.h"
+#include "fault_allocator.h"
 #include "plugin_mgr.h"
 #include "script/script.h"
 #include "script_bridge.h"
@@ -18,6 +19,7 @@
 #include "snippet.h"
 #include "test_harness.h"
 #include "workspace_internal.h"
+#include "ws_bus.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -641,6 +643,64 @@ static void test_define_errors(void) {
 }
 
 /**
+ * verify allocation failure leaves the previous plugin callback usable.
+ */
+static void test_plugin_batch_oom(void) {
+    bool saw_failure = false;
+    for (u64 point = 0U; point < 100U; point += 1U) {
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        Fx fx = { .now = FX_SECOND_NS };
+        TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+        TEST_ASSERT(
+            ws_create(
+                fault_allocator_iface(&fault), fx.frame,
+                (WsOpenSpec){ .rows = FX_ROWS, .cols = FX_COLS }, &fx.ws
+            )
+            == STATUS_OK
+        );
+        fx_pin_classic_look(fx.ws);
+        TEST_ASSERT(cell_grid_create(test_allocator(), FX_ROWS, FX_COLS, &fx.grid) == STATUS_OK);
+        ruby_ok(
+            &fx, "$started = false\n$committed = false\n"
+                 "Novus.plugin('p') do |p|\n"
+                 "  Novus.snippet('mine', language: 'c') { 'old' }\n"
+                 "  %w[a b d].each { |n| Novus.snippet(n) { n } }\n"
+                 "  p.command('replace') do\n"
+                 "    $started = true\n"
+                 "    Novus.snippet('mine', language: %w[c python]) { 'new' }\n"
+                 "    $committed = true\n"
+                 "  end\n"
+                 "end\n"
+        );
+        fault_allocator_arm(&fault, point);
+        ExecStatus status = ex_exec_line(fx.ws, fx.frame, SLICE_LIT("replace"));
+        fault_allocator_disarm(&fault);
+        bool started = ruby(&fx, "raise unless $started") == STATUS_OK;
+        bool committed = ruby(&fx, "raise unless $committed") == STATUS_OK;
+        if (started && !committed) {
+            TEST_ASSERT(status != STATUS_OK);
+            saw_failure = true;
+            SnipView view = { 0 };
+            u32 matches = definitions(&fx, "mine", &view);
+            TEST_ASSERT(matches == 1U);
+            ByteBuffer* text = nullptr;
+            TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text) == STATUS_OK);
+            ScriptExpansion out = { .text = text };
+            TEST_ASSERT(script_vm_expand(fx.ws->script->vm, view.token, &out) == STATUS_OK);
+            TEST_ASSERT(slice_eq(byte_buffer_slice(text), SLICE_LIT("old")));
+            byte_buffer_destroy(text);
+        }
+        fx_destroy(&fx);
+        if (committed) {
+            break;
+        }
+        static_cast(void, status);
+    }
+    TEST_ASSERT(saw_failure);
+}
+
+/**
  * verify redefining a snippet releases the replaced block.
  */
 static void test_replace_releases(void) {
@@ -1036,6 +1096,607 @@ static void test_startup_order(void) {
 }
 
 /**
+ * verify init.rb wins over a reloaded plugin and a language-specific file, even
+ * without naming a language itself.
+ */
+static void test_init_wins(void) {
+    Startup env;
+    startup_init(&env);
+    tree_dir(&env.tree, "novus/snippets");
+    tree_file(&env.tree, "novus/snippets/mine.c", "folder");
+    tree_dir(&env.tree, "novus/plugins");
+    tree_file(
+        &env.tree, "novus/plugins/p.rb",
+        "Novus.plugin('p') do |plugin|\n"
+        "  Novus.snippet('mine', language: 'c') { 'plugin' }\n"
+        "  plugin.option(:cache, 'default')\n"
+        "  plugin.on_unload do\n"
+        "    $unload_config = plugin.config(:cache)\n"
+        "    Novus.snippet('fallback', language: 'c') { 'fallback' }\n"
+        "    $unload_finished = true\n"
+        "  end\n"
+        "end\n"
+    );
+    tree_file(&env.tree, "novus/init.rb", "Novus.snippet('mine', language: 'c') { 'init' }\n");
+    tree_file(&env.tree, "a.c", "");
+    TEST_ASSERT(startup_load(&env) == STATUS_OK);
+    ruby_ok(&env.fx, "Novus.plugin_option('p', :cache, 'saved')");
+    TEST_ASSERT(ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-reload p")) == STATUS_OK);
+    expect_value(&env.fx, "$unload_config", "saved");
+    publish_root(&env.fx, &env.tree);
+    ruby_ok(&env.fx, "Novus.open(\"#{$root}/a.c\")");
+    keys(&env.fx, "i@mine<Tab><Esc>");
+    FX_TEXT(&env.fx, "init");
+    startup_destroy(&env);
+}
+
+/**
+ * verify ruby-load inherits the author of the code that invoked it.
+ */
+static void test_ruby_load_author(void) {
+    Startup env;
+    startup_init(&env);
+    tree_dir(&env.tree, "novus/plugins");
+    char source[SOURCE_CAP];
+    int length = snprintf(
+        source, sizeof(source), "Novus.plugin('p') { |_p| Novus.exec('ruby-load %s/helper.rb') }\n",
+        env.tree.root
+    );
+    TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(source));
+    tree_file(&env.tree, "novus/plugins/p.rb", source);
+    tree_file(&env.tree, "novus/init.rb", "Novus.snippet('mine') { 'init' }\n");
+    tree_file(&env.tree, "helper.rb", "Novus.snippet('mine', language: 'c') { 'helper' }\n");
+    tree_file(&env.tree, "a.c", "");
+    TEST_ASSERT(startup_load(&env) == STATUS_OK);
+    publish_root(&env.fx, &env.tree);
+    ruby_ok(&env.fx, "Novus.open(\"#{$root}/a.c\")");
+    keys(&env.fx, "i@mine<Tab><Esc>");
+    FX_TEXT(&env.fx, "init");
+    startup_destroy(&env);
+}
+
+/**
+ * verify repeated reloads work with and without file-level snippets.
+ */
+static void test_repeat_reload(void) {
+    for (u32 variant = 0U; variant < 2U; variant += 1U) {
+        Startup env;
+        startup_init(&env);
+        tree_dir(&env.tree, "novus/plugins");
+        const char* source = "Novus.plugin('p') { |_p| }\n";
+        if (variant != 0U) {
+            source = "Novus.snippet('file') { 'file' }\nNovus.plugin('p') { |_p| }\n";
+        }
+        tree_file(&env.tree, "novus/plugins/p.rb", source);
+        TEST_ASSERT(startup_load(&env) == STATUS_OK);
+        for (u32 index = 0U; index < 3U; index += 1U) {
+            TEST_ASSERT(
+                ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-reload p")) == STATUS_OK
+            );
+        }
+        startup_destroy(&env);
+    }
+}
+
+/**
+ * verify nested file lookup remains rooted at the plugin directory.
+ */
+static void test_nested_require_root(void) {
+    Startup env;
+    startup_init(&env);
+    tree_dir(&env.tree, "novus/plugins");
+    tree_dir(&env.tree, "novus/plugins/lib");
+    tree_file(
+        &env.tree, "novus/plugins/p.rb",
+        "Novus.plugin('p') { |p| p.require_relative('lib/setup') }\n"
+    );
+    tree_file(
+        &env.tree, "novus/plugins/lib/setup.rb",
+        "Novus.plugin('inner') { |_p| Novus.require_relative('shared') }\n"
+    );
+    tree_file(&env.tree, "novus/plugins/shared.rb", "$root_lookup = 'yes'\n");
+    TEST_ASSERT(startup_load(&env) == STATUS_OK);
+    expect_value(&env.fx, "$root_lookup", "yes");
+    TEST_ASSERT(
+        ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-reload inner")) == STATUS_OK
+    );
+    startup_destroy(&env);
+}
+
+/**
+ * verify a user plugin's required child retains user precedence.
+ */
+static void test_required_user_child(void) {
+    Startup env;
+    startup_init(&env);
+    tree_dir(&env.tree, "novus/plugins");
+    tree_file(
+        &env.tree, "novus/plugins/p.rb",
+        "Novus.plugin('p') { |_p| Novus.snippet('mine', language: 'c') { 'plugin' } }\n"
+    );
+    tree_file(
+        &env.tree, "novus/init.rb", "Novus.plugin('outer') { |p| p.require_relative('child') }\n"
+    );
+    tree_file(
+        &env.tree, "novus/child.rb",
+        "Novus.plugin('inner') { |_p| Novus.snippet('mine') { 'user' } }\n"
+    );
+    tree_file(&env.tree, "a.c", "");
+    TEST_ASSERT(startup_load(&env) == STATUS_OK);
+    publish_root(&env.fx, &env.tree);
+    ruby_ok(&env.fx, "Novus.open(\"#{$root}/a.c\")");
+    keys(&env.fx, "i@mine<Tab><Esc>");
+    FX_TEXT(&env.fx, "user");
+    startup_destroy(&env);
+}
+
+/**
+ * preserve user priority when reloading a plugin from a file loaded by a user plugin.
+ */
+static void test_user_child_reload(void) {
+    Startup env;
+    startup_init(&env);
+    tree_dir(&env.tree, "novus/plugins");
+    tree_file(
+        &env.tree, "novus/plugins/p.rb",
+        "Novus.plugin('p') { |_p| Novus.snippet('mine', language: 'c') { 'plugin' } }\n"
+    );
+    char source[SOURCE_CAP];
+    int length = snprintf(
+        source, sizeof(source),
+        "Novus.plugin('outer') { |_p| Novus.exec('ruby-load %s/child.rb') }\n", env.tree.root
+    );
+    TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(source));
+    tree_file(&env.tree, "novus/init.rb", source);
+    tree_file(
+        &env.tree, "child.rb",
+        "Novus.plugin('inner') { |_p| }\n"
+        "Novus.plugin('sibling') { |_p| Novus.snippet('mine') { 'user' } }\n"
+    );
+    tree_file(&env.tree, "a.c", "");
+    TEST_ASSERT(startup_load(&env) == STATUS_OK);
+    TEST_ASSERT(
+        ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-reload inner")) == STATUS_OK
+    );
+    publish_root(&env.fx, &env.tree);
+    ruby_ok(&env.fx, "Novus.open(\"#{$root}/a.c\")");
+    keys(&env.fx, "i@mine<Tab><Esc>");
+    FX_TEXT(&env.fx, "user");
+    startup_destroy(&env);
+}
+
+/**
+ * verify reload keeps helper registrations under the plugin that loaded them.
+ */
+static void test_helper_reload_author(void) {
+    Startup env;
+    startup_init(&env);
+    tree_dir(&env.tree, "novus/plugins");
+    char source[SOURCE_CAP];
+    int length = snprintf(
+        source, sizeof(source), "Novus.plugin('p') { |_p| Novus.exec('ruby-load %s/helper.rb') }\n",
+        env.tree.root
+    );
+    TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(source));
+    tree_file(&env.tree, "novus/plugins/p.rb", source);
+    tree_file(
+        &env.tree, "helper.rb",
+        "Novus.plugin('child') { |_child| }\nNovus.snippet('mine', language: 'c') { 'old helper' "
+        "}\n"
+    );
+    tree_file(&env.tree, "a.c", "");
+    TEST_ASSERT(startup_load(&env) == STATUS_OK);
+    tree_file(
+        &env.tree, "helper.rb",
+        "Novus.plugin('child') { |_child| }\nNovus.snippet('mine', language: 'c') { 'new helper' "
+        "}\n"
+    );
+    ExecStatus reload_status =
+        ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-reload child"));
+    if (reload_status != STATUS_OK) {
+        fprintf(
+            stderr, "reload error: %.*s\n", static_cast(int, env.fx.ws->msg_log->message_len),
+            env.fx.ws->msg_log->message
+        );
+    }
+    TEST_ASSERT(reload_status == STATUS_OK);
+    publish_root(&env.fx, &env.tree);
+    ruby_ok(&env.fx, "Novus.open(\"#{$root}/a.c\")");
+    keys(&env.fx, "i@mine<Tab><Esc>");
+    FX_TEXT(&env.fx, "new helper");
+    TEST_ASSERT(ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-unload p")) == STATUS_OK);
+    SnipView view = { 0 };
+    TEST_ASSERT(definitions(&env.fx, "mine", &view) == 1U);
+    TEST_ASSERT(
+        ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-reload child")) == STATUS_OK
+    );
+    startup_destroy(&env);
+}
+
+/**
+ * verify reloading a plugin declared in init.rb preserves init.rb authorship.
+ */
+static void test_nested_reload_author(void) {
+    Startup env;
+    startup_init(&env);
+    tree_dir(&env.tree, "novus/plugins");
+    tree_file(
+        &env.tree, "novus/plugins/p.rb",
+        "Novus.plugin('p') { |_p| Novus.snippet('mine', language: 'c') { 'plugin' } }\n"
+    );
+    tree_file(
+        &env.tree, "novus/init.rb",
+        "Novus.plugin('outer') do |_p|\n"
+        "  Novus.plugin('inner') { |_q| Novus.snippet('mine') { 'init' } }\n"
+        "end\n"
+    );
+    tree_file(&env.tree, "a.c", "");
+    TEST_ASSERT(startup_load(&env) == STATUS_OK);
+    TEST_ASSERT(
+        ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-reload inner")) == STATUS_OK
+    );
+    tree_file(
+        &env.tree, "novus/init.rb",
+        "Novus.plugin('outer') do |_p|\n"
+        "  Novus.plugin('inner') { |_q| Novus.snippet('mine') { 'updated init' } }\n"
+        "end\n"
+    );
+    TEST_ASSERT(
+        ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-reload inner")) == STATUS_OK
+    );
+    publish_root(&env.fx, &env.tree);
+    ruby_ok(&env.fx, "Novus.open(\"#{$root}/a.c\")");
+    keys(&env.fx, "i@mine<Tab><Esc>");
+    FX_TEXT(&env.fx, "updated init");
+    startup_destroy(&env);
+}
+
+/**
+ * verify unload callbacks can register fallback snippets but cannot extend teardown.
+ */
+static void test_unload_snippet(void) {
+    Fx fx;
+    snip_fx(&fx, "");
+    ruby_ok(
+        &fx, "$unload_count = 0\nNovus.plugin('p') do |plugin|\n"
+             "  plugin.option(:cache, 'default')\n"
+             "  plugin.on_unload do\n"
+             "    $unload_config = plugin.config(:cache)\n"
+             "    Novus.snippet('fallback') { 'ready' }\n"
+             "    begin; plugin.on_unload { $late_unload = true }; rescue RuntimeError => error;\n"
+             "      $late_error = error.message\n"
+             "    end\n"
+             "    $unload_count += 1\n"
+             "  end\n"
+             "end"
+    );
+    ruby_ok(&fx, "Novus.plugin_option('p', :cache, 'saved')");
+    ruby_ok(
+        &fx, "$unload_count = 0\nNovus.plugin('p') do |plugin|\n"
+             "  plugin.option(:cache, 'default')\n"
+             "  plugin.on_unload do\n"
+             "    $unload_config = plugin.config(:cache)\n"
+             "    Novus.snippet('fallback') { 'ready' }\n"
+             "    begin; plugin.on_unload { $late_unload = true }; rescue RuntimeError => error;\n"
+             "      $late_error = error.message\n"
+             "    end\n"
+             "    $unload_count += 1\n"
+             "  end\n"
+             "end"
+    );
+    expect_value(&fx, "$unload_count", "1");
+    expect_value(&fx, "$unload_config", "saved");
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, SLICE_LIT("plugin-unload p")) == STATUS_OK);
+    expect_value(&fx, "$unload_count", "2");
+    expect_value(&fx, "$late_unload", "");
+    expect_value(&fx, "$late_error", "plugin is unloading");
+    ruby_ok(&fx, "GC.start");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify language specificity outranks a later global plugin definition.
+ */
+static void test_plugin_recency(void) {
+    Startup env;
+    startup_init(&env);
+    tree_dir(&env.tree, "novus/plugins");
+    tree_file(
+        &env.tree, "novus/plugins/a.rb",
+        "Novus.plugin('a') do |_plugin|\n"
+        "  Novus.snippet('pick', language: 'c') { 'older' }\n"
+        "  Novus.snippet('pick') { 'latest for a' }\n"
+        "end\n"
+    );
+    tree_file(
+        &env.tree, "novus/plugins/b.rb",
+        "Novus.plugin('b') { |_plugin| Novus.snippet('pick') { 'newer' } }\n"
+    );
+    tree_file(&env.tree, "a.c", "");
+    TEST_ASSERT(startup_load(&env) == STATUS_OK);
+    publish_root(&env.fx, &env.tree);
+    ruby_ok(&env.fx, "Novus.open(\"#{$root}/a.c\")");
+    keys(&env.fx, "i@pick<Tab><Esc>");
+    FX_TEXT(&env.fx, "older");
+    startup_destroy(&env);
+}
+
+/**
+ * verify neither plugin callbacks nor loose code in a plugin file can replace
+ * or hide a definition from init.rb, and that unloading removes the former.
+ */
+static void test_init_beats_code(void) {
+    Startup env;
+    startup_init(&env);
+    tree_dir(&env.tree, "novus/plugins");
+    tree_file(
+        &env.tree, "novus/plugins/p.rb",
+        "Novus.plugin('p') do |plugin|\n"
+        "  plugin.on(:theme_changed) do\n"
+        "    Novus.snippet('mine') { 'hook' }\n    Novus.snippet('extra') { 'hook' }\n"
+        "  end\n"
+        "end\n"
+        "Novus.snippet('mine', language: 'c') { 'loose' }\n"
+    );
+    tree_file(
+        &env.tree, "novus/init.rb",
+        "Novus.snippet('mine') { 'init' }\n"
+        "Novus.plugin('own') { |_p| Novus.snippet('extra') { 'own' } }\n"
+    );
+    tree_file(&env.tree, "a.c", "");
+    TEST_ASSERT(startup_load(&env) == STATUS_OK);
+    const WsEvent event = { .kind = WS_EVT_THEME_CHANGED };
+    ws_bus_emit(env.fx.ws->bus, &event);
+    ws_bus_emit(env.fx.ws->bus, &event);
+    SnipView view = { 0 };
+    TEST_ASSERT(definitions(&env.fx, "mine", &view) == 3U);
+    TEST_ASSERT(definitions(&env.fx, "extra", &view) == 2U);
+    publish_root(&env.fx, &env.tree);
+    ruby_ok(&env.fx, "Novus.open(\"#{$root}/a.c\")");
+    keys(&env.fx, "i@mine<Tab> @extra<Tab><Esc>");
+    FX_TEXT(&env.fx, "init own");
+    TEST_ASSERT(ex_exec_line(env.fx.ws, env.fx.frame, SLICE_LIT("plugin-unload p")) == STATUS_OK);
+    TEST_ASSERT(definitions(&env.fx, "mine", &view) == 2U);
+    TEST_ASSERT(definitions(&env.fx, "extra", &view) == 1U);
+    startup_destroy(&env);
+}
+
+static const char TIMEOUT_TEXT[] = "stopped: Ruby code used more than 50 ms of processor time";
+
+/**
+ * create a fixture whose Ruby code may run for 50 milliseconds.
+ *
+ * @param fx destination fixture.
+ */
+static void limited_fx(Fx* fx) {
+    snip_fx(fx, "");
+    TEST_ASSERT(script_ensure_bridge(fx->ws) == STATUS_OK);
+    const ScriptLimits limits = { .snippet_ms = 50U, .event_ms = 50U, .command_ms = 50U };
+    script_vm_set_limits(fx->ws->script->vm, limits);
+}
+
+/**
+ * snippet bodies that never finish on their own.
+ */
+static const char* const ENDLESS[] = {
+    "while true; end",
+    "loop { 1 }",
+    "[1].each { |item| item += 1 while true }",
+    "begin; while true; end; rescue StandardError; 'caught'; end",
+    "begin; while true; end; rescue Exception; retry; end",
+    "begin; while true; end; rescue Exception; 'swallowed'; end",
+    "[1].each { begin; while true; end; ensure; next; end }; 'next'",
+    "while true; begin; while true; end; rescue Exception; 1; end; end",
+    "begin; while true; end; ensure; while true; end; end",
+    "begin; begin; while true; end; ensure; $a = 1; end; ensure; while true; end; end",
+    "Enumerator.new { |y| y << 1 while true }.each { |item| item }",
+    "Enumerator.new { |_y| while true; end }.next",
+};
+
+/**
+ * verify every endless block is stopped, changes nothing, and leaves both
+ * snippets and editing usable.
+ */
+static void test_endless_stopped(void) {
+    for (u64 index = 0U; index < sizeof(ENDLESS) / sizeof(ENDLESS[0]); index += 1U) {
+        Fx fx;
+        limited_fx(&fx);
+        char definition[SOURCE_CAP];
+        int length =
+            snprintf(definition, sizeof(definition), "Novus.snippet('t') { %s }", ENDLESS[index]);
+        TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(definition));
+        fprintf(stderr, "endless: %s\n", ENDLESS[index]);
+        accept_snippet(&fx, definition);
+        expect_message(&fx, TIMEOUT_TEXT);
+        FX_TEXT(&fx, "@t");
+        ruby_ok(&fx, "Novus.snippet('good') { 'fine' }");
+        keys(&fx, " @good<Tab><Esc>");
+        FX_TEXT(&fx, "@t fine");
+        fx_destroy(&fx);
+    }
+}
+
+/**
+ * verify an ensure block still cleans up after a stop.
+ */
+static void test_endless_ensure(void) {
+    Fx fx;
+    limited_fx(&fx);
+    accept_snippet(
+        &fx, "Novus.snippet('t') { begin; while true; end; ensure; $clean = 'yes'; end }"
+    );
+    expect_message(&fx, TIMEOUT_TEXT);
+    expect_value(&fx, "$clean", "yes");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify an exception whose message never finishes is still reported.
+ */
+static void test_endless_report(void) {
+    Fx fx;
+    limited_fx(&fx);
+    ruby_ok(&fx, "class Slow < StandardError\n  def to_s\n    while true; end\n  end\nend");
+    accept_snippet(&fx, "Novus.snippet('t') { raise Slow }");
+    FX_TEXT(&fx, "@t");
+    expect_value(&fx, "1 + 1", "2");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify an endless script is stopped and a plugin it was loading is undone.
+ */
+static void test_endless_plugin(void) {
+    Fx fx;
+    limited_fx(&fx);
+    TEST_ASSERT(
+        ruby(&fx, "Novus.plugin('p') { |_p| Novus.snippet('gone') { 'x' }; while true; end }")
+        == STATUS_ERR_INVALID
+    );
+    expect_message(&fx, TIMEOUT_TEXT);
+    SnipView view = { 0 };
+    TEST_ASSERT(definitions(&fx, "gone", &view) == 0U);
+    TEST_ASSERT(
+        ruby(
+            &fx, "Novus.plugin('q') do |_p|\n  Novus.snippet('gone') { 'x' }\n"
+                 "  begin; while true; end; rescue Exception; 1; end\nend"
+        )
+        == STATUS_ERR_INVALID
+    );
+    TEST_ASSERT(definitions(&fx, "gone", &view) == 0U);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify slow built-in calls cannot stretch the limit far.
+ */
+static void test_endless_builtin(void) {
+    Fx fx;
+    limited_fx(&fx);
+    const u64 start = clock_cpu_ns();
+    accept_snippet(&fx, "Novus.snippet('t') { s = 'x' * 1_000_000; loop { s.upcase } }");
+    expect_message(&fx, TIMEOUT_TEXT);
+    TEST_ASSERT(clock_cpu_ns() - start < 5000000000ULL);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify the runtime survives a script that removes the timeout constant.
+ */
+static void test_timeout_removed(void) {
+    Fx fx;
+    limited_fx(&fx);
+    ruby_ok(&fx, "Novus.send(:remove_const, :Timeout)\nGC.start");
+    accept_snippet(&fx, "Novus.snippet('t') { while true; end }");
+    expect_message(&fx, TIMEOUT_TEXT);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify an endless event hook is stopped once and then removed, and that the
+ * script which triggered it carries on.
+ */
+static void test_endless_hook(void) {
+    Fx fx;
+    limited_fx(&fx);
+    script_vm_set_limits(fx.ws->script->vm, (ScriptLimits){ .event_ms = 50U });
+    ruby_ok(
+        &fx, "$runs = 0\nNovus.on(:theme_changed) do\n  $runs += 1\n"
+             "  begin; while true; end; rescue Exception; 1; end\nend"
+    );
+    const WsEvent event = { .kind = WS_EVT_THEME_CHANGED };
+    ws_bus_emit(fx.ws->bus, &event);
+    expect_message(&fx, "removed an event hook that ran for too long");
+    TEST_ASSERT(fx.ws->script->events == nullptr);
+    ws_bus_emit(fx.ws->bus, &event);
+    expect_value(&fx, "$runs", "1");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify a hook is kept when the command around it is what ran out of time.
+ */
+static void test_hook_kept(void) {
+    Fx fx;
+    limited_fx(&fx);
+    script_vm_set_limits(fx.ws->script->vm, (ScriptLimits){ .event_ms = 5000U, .command_ms = 50U });
+    ruby_ok(&fx, "Novus.on(:cursor_moved) { index = 0; index += 1 while index < 2000 }");
+    ruby_ok(&fx, "Novus.buffer.insert(0, 'abc')");
+    TEST_ASSERT(
+        ruby(&fx, "step = 0\nNovus.view.cursor = (step += 1) % 3 while true") == STATUS_ERR_INVALID
+    );
+    expect_message(&fx, TIMEOUT_TEXT);
+    TEST_ASSERT(fx.ws->script->events != nullptr);
+    fx_destroy(&fx);
+}
+
+/**
+ * verify a failure in a nested evaluation returns to the script that ran it,
+ * while a nested endless loop uses up the time of the outer one.
+ */
+static void test_nested_eval(void) {
+    Fx fx;
+    limited_fx(&fx);
+    ruby_ok(&fx, "begin; Novus.exec(\"eval raise 'inner'\"); rescue => e; $done = e.message; end");
+    expect_value(&fx, "$done", "command execution failed");
+    TEST_ASSERT(
+        ruby(
+            &fx, "$done = 'no'\nbegin; Novus.exec('eval while true; end'); rescue; end\n"
+                 "$done = 'late'\nwhile true; end"
+        )
+        == STATUS_ERR_INVALID
+    );
+    expect_message(&fx, TIMEOUT_TEXT);
+    expect_value(&fx, "$done", "late");
+    expect_value(&fx, "2 + 2", "4");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify nested file load failures restore the host scope and runtime.
+ */
+static void test_nested_load_oom(void) {
+    Tree tree;
+    tree_init(&tree);
+    tree_file(&tree, "nested.rb", "$nested_loaded = true\n");
+    char source[SOURCE_CAP];
+    int length = snprintf(
+        source, sizeof(source),
+        "Novus.command('nested') { Novus.exec('plugin-load %s/nested.rb') }", tree.root
+    );
+    TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(source));
+    u32 failures = 0U;
+    for (u64 point = 0U; point < 14U; point += 1U) {
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        Fx fx = { .now = FX_SECOND_NS };
+        TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+        TEST_ASSERT(
+            ws_create(
+                fault_allocator_iface(&fault), fx.frame,
+                (WsOpenSpec){ .rows = FX_ROWS, .cols = FX_COLS }, &fx.ws
+            )
+            == STATUS_OK
+        );
+        TEST_ASSERT(cell_grid_create(test_allocator(), FX_ROWS, FX_COLS, &fx.grid) == STATUS_OK);
+        ruby_ok(&fx, source);
+        fault_allocator_arm(&fault, point);
+        ExecStatus status = ex_exec_line(fx.ws, fx.frame, SLICE_LIT("nested"));
+        fault_allocator_disarm(&fault);
+        TEST_ASSERT(plugin_mgr_req_rel(fx.ws, SLICE_LIT("nested")) == STATUS_ERR_INVALID);
+        expect_value(&fx, "2 + 2", "4");
+        fx_destroy(&fx);
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+        if (status == STATUS_OK) {
+            break;
+        }
+        failures += 1U;
+    }
+    TEST_ASSERT(failures > 10U);
+    tree_destroy(&tree);
+}
+
+/**
  * accept @headers in a new file and compare it with the dated header. ruby has
  * no built-in lexer, so that language is declared first.
  *
@@ -1060,7 +1721,10 @@ static void expect_header(
     int length = snprintf(source, sizeof(source), "Novus.open(\"#{$root}/%s\")", leaf);
     TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(source));
     const char* example = NOVUS_SOURCE_DIR "/docs/examples/plugins/headers.rb";
-    TEST_ASSERT(plugin_mgr_load_path(fx.ws, fx.frame, slice_from_cstr(example)) == STATUS_OK);
+    TEST_ASSERT(
+        plugin_mgr_load_path(fx.ws, fx.frame, slice_from_cstr(example), PLUGIN_AUTHOR_FILE)
+        == STATUS_OK
+    );
     TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, SLICE_LIT("language ruby ext rb")) == STATUS_OK);
     ruby_ok(&fx, source);
 
@@ -1123,6 +1787,27 @@ int main(void) {
         { "startup_folder", test_startup_folder },
         { "startup_symlink", test_startup_symlink },
         { "startup_order", test_startup_order },
+        { "init_wins", test_init_wins },
+        { "ruby_load_author", test_ruby_load_author },
+        { "repeat_reload", test_repeat_reload },
+        { "nested_require_root", test_nested_require_root },
+        { "required_user_child", test_required_user_child },
+        { "user_loaded_child_reload", test_user_child_reload },
+        { "helper_reload_author", test_helper_reload_author },
+        { "nested_reload_author", test_nested_reload_author },
+        { "unload_snippet", test_unload_snippet },
+        { "plugin_recency", test_plugin_recency },
+        { "init_beats_code", test_init_beats_code },
+        { "endless_stopped", test_endless_stopped },
+        { "endless_ensure", test_endless_ensure },
+        { "endless_report", test_endless_report },
+        { "endless_plugin", test_endless_plugin },
+        { "endless_hook", test_endless_hook },
+        { "endless_builtin", test_endless_builtin },
+        { "timeout_removed", test_timeout_removed },
+        { "hook_kept", test_hook_kept },
+        { "nested_eval", test_nested_eval },
+        { "nested_load_oom", test_nested_load_oom },
         { "example_headers", test_example_headers },
         { "guard_refuses", test_guard_refuses },
         { "snippet_file", test_snippet_file },
@@ -1135,6 +1820,7 @@ int main(void) {
         { "snippet_dir_missing", test_snippet_dir_missing },
         { "guard_allows_reads", test_guard_allows_reads },
         { "guard_covers_report", test_guard_covers_report },
+        { "plugin_batch_oom", test_plugin_batch_oom },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

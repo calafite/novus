@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-29
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "snippet.h"
 
@@ -17,6 +17,12 @@ typedef struct {
     u64 precedence;
 } SnipEntry;
 
+typedef struct {
+    SnipEntry entries[64];
+    u32 replaces[64];
+    u32 add_count;
+} SnipBatch;
+
 struct SnipRegistry {
     Allocator allocator;
     SnipEntry* entries;
@@ -25,6 +31,13 @@ struct SnipRegistry {
     u32 next_id;
     u64 next_precedence;
 };
+
+[[nodiscard]] static ExecStatus build_entry(
+    SnipRegistry* registry,
+    const SnipSpec* spec,
+    u32 id,
+    SnipEntry* out
+);
 
 /**
  * validate one byte from the ASCII snippet-name alphabet.
@@ -87,7 +100,7 @@ struct SnipRegistry {
 }
 
 /**
- * find a same-owner definition by name and language.
+ * find a same-owner and same-origin definition by name and language.
  *
  * @param registry registry being searched.
  * @param spec candidate definition.
@@ -96,7 +109,7 @@ struct SnipRegistry {
 [[nodiscard]] static u32 find_owned(const SnipRegistry* registry, const SnipSpec* spec) {
     for (u32 index = 0U; index < registry->count; index += 1U) {
         const SnipEntry* entry = &registry->entries[index];
-        if (entry->view.owner != spec->owner) {
+        if (entry->view.owner != spec->owner || entry->view.origin != spec->origin) {
             continue;
         }
         if (slice_eq(entry->view.name, spec->name) && slice_eq(entry->view.lang, spec->lang)) {
@@ -112,16 +125,23 @@ struct SnipRegistry {
  * @param registry registry to grow.
  * @return success, overflow, or allocation failure.
  */
-[[nodiscard]] static ExecStatus grow_registry(SnipRegistry* registry) {
-    if (registry->count < registry->cap) {
+[[nodiscard]] static ExecStatus grow_registry(SnipRegistry* registry, u32 needed) {
+    if (needed <= registry->cap) {
         return STATUS_OK;
     }
     u32 cap = 16U;
     if (registry->cap > 0U) {
-        if (registry->cap > UINT32_MAX / 2U) {
-            return STATUS_ERR_OVERFLOW;
+        cap = registry->cap;
+        while (cap < needed) {
+            if (cap > UINT32_MAX / 2U) {
+                return STATUS_ERR_OVERFLOW;
+            }
+            cap *= 2U;
         }
-        cap = registry->cap * 2U;
+    } else {
+        while (cap < needed) {
+            cap *= 2U;
+        }
     }
     ReallocSpec resize = {
         .memory = registry->entries,
@@ -133,6 +153,64 @@ struct SnipRegistry {
     TRY(allocator_realloc(registry->allocator, resize, &memory));
     registry->entries = static_cast(SnipEntry*, memory);
     registry->cap = cap;
+    return STATUS_OK;
+}
+
+/**
+ * release every prepared entry that was not committed.
+ *
+ * @param registry storage owner.
+ * @param entries prepared entries.
+ * @param count number of entries to release.
+ */
+static void free_batch(SnipRegistry* registry, SnipBatch* batch, u32 count) {
+    for (u32 index = 0U; index < count; index += 1U) {
+        allocator_free(
+            registry->allocator, batch->entries[index].text, batch->entries[index].text_len
+        );
+    }
+}
+
+/**
+ * build every owned entry before the registry is mutated.
+ *
+ * @param registry storage owner.
+ * @param specs definitions to prepare.
+ * @param count number of definitions.
+ * @param batch destination for prepared data and replacement indexes.
+ * @return success, invalid input, overflow, or allocation failure.
+ */
+[[nodiscard]] static ExecStatus prepare_batch(
+    SnipRegistry* registry,
+    const SnipSpec* specs,
+    u32 count,
+    SnipBatch* batch
+) {
+    bool ids_overflow = count > UINT32_MAX - registry->next_id;
+    bool order_overflow = count > UINT64_MAX - registry->next_precedence;
+    if (ids_overflow || order_overflow) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    for (u32 index = 0U; index < count; index += 1U) {
+        if (!spec_valid(&specs[index])) {
+            free_batch(registry, batch, index);
+            return STATUS_ERR_INVALID;
+        }
+        u32 replace = find_owned(registry, &specs[index]);
+        batch->replaces[index] = replace;
+        u32 id = registry->next_id + batch->add_count;
+        if (replace != UINT32_MAX) {
+            id = registry->entries[replace].view.id;
+        } else {
+            batch->add_count += 1U;
+        }
+        ExecStatus status = build_entry(registry, &specs[index], id, &batch->entries[index]);
+        if (status != STATUS_OK) {
+            free_batch(registry, batch, index);
+            return status;
+        }
+        batch->entries[index].precedence = registry->next_precedence + index;
+    }
     return STATUS_OK;
 }
 
@@ -185,6 +263,7 @@ struct SnipRegistry {
             .token = spec->token,
             .expand = spec->expand,
             .context = spec->context,
+            .origin = spec->origin,
         },
         .text = text,
         .text_len = size,
@@ -262,7 +341,7 @@ void snip_reg_destroy(SnipRegistry* registry) {
     TRY(build_entry(registry, spec, id, &entry));
     entry.precedence = registry->next_precedence;
     if (replace == UINT32_MAX) {
-        ExecStatus status = grow_registry(registry);
+        ExecStatus status = grow_registry(registry, registry->count + 1U);
         if (status != STATUS_OK) {
             allocator_free(registry->allocator, entry.text, entry.text_len);
             return status;
@@ -279,6 +358,60 @@ void snip_reg_destroy(SnipRegistry* registry) {
     }
     registry->next_precedence += 1U;
     *out_id = id;
+    return STATUS_OK;
+}
+
+/**
+ * prepare every replacement before changing the registry, then commit the group.
+ *
+ * @param registry mutable registry.
+ * @param specs distinct definition keys to register.
+ * @param count number of entries in each array.
+ * @param out_ids destination array for stable definition ids.
+ * @param out_old_tokens destination array for replaced callbacks, or zero.
+ * @return success, invalid input, overflow, or allocation failure without changes.
+ */
+[[nodiscard]] ExecStatus snip_reg_put_batch(
+    SnipRegistry* registry,
+    const SnipSpec* specs,
+    u32 count,
+    u32* out_ids,
+    u32* out_old_tokens
+) {
+    bool bad_ptr = registry == nullptr || specs == nullptr || out_ids == nullptr;
+    bool bad_output = out_old_tokens == nullptr || count == 0U || count > 64U;
+    if (bad_ptr || bad_output) {
+        return STATUS_ERR_INVALID;
+    }
+    SnipBatch batch = { 0 };
+    TRY(prepare_batch(registry, specs, count, &batch));
+    if (batch.add_count > UINT32_MAX - registry->count) {
+        free_batch(registry, &batch, count);
+        return STATUS_ERR_OVERFLOW;
+    }
+    {
+        ExecStatus status = grow_registry(registry, registry->count + batch.add_count);
+        if (status != STATUS_OK) {
+            free_batch(registry, &batch, count);
+            return status;
+        }
+    }
+    for (u32 index = 0U; index < count; index += 1U) {
+        u32 replace = batch.replaces[index];
+        if (replace == UINT32_MAX) {
+            registry->entries[registry->count] = batch.entries[index];
+            registry->count += 1U;
+            out_old_tokens[index] = 0U;
+        } else {
+            SnipEntry* old = &registry->entries[replace];
+            out_old_tokens[index] = old->view.token;
+            allocator_free(registry->allocator, old->text, old->text_len);
+            *old = batch.entries[index];
+        }
+        out_ids[index] = batch.entries[index].view.id;
+    }
+    registry->next_id += batch.add_count;
+    registry->next_precedence += count;
     return STATUS_OK;
 }
 
@@ -325,14 +458,17 @@ void snip_reg_destroy(SnipRegistry* registry) {
 /**
  * report whether one applicable definition outranks another of the same name.
  *
- * a language-specific definition beats a global one; otherwise the most recent
- * registration wins.
+ * source decides first, then language specificity, then registration order.
+ * owners never affect precedence.
  *
  * @param rival definition that may take priority.
  * @param entry definition being compared.
  * @return true when rival hides entry.
  */
 [[nodiscard]] static bool outranks(const SnipEntry* rival, const SnipEntry* entry) {
+    if (rival->view.origin != entry->view.origin) {
+        return rival->view.origin > entry->view.origin;
+    }
     const bool rival_specific = rival->view.lang.len > 0U;
     const bool entry_specific = entry->view.lang.len > 0U;
     if (rival_specific != entry_specific) {
@@ -356,10 +492,15 @@ void snip_reg_destroy(SnipRegistry* registry) {
 ) {
     for (u32 index = 0U; index < registry->count; index += 1U) {
         const SnipEntry* rival = &registry->entries[index];
-        if (!slice_eq(rival->view.name, entry->view.name)) {
+        bool same_name = slice_eq(rival->view.name, entry->view.name);
+        bool applies = applies_to(rival, language);
+        if (rival == entry) {
             continue;
         }
-        if (applies_to(rival, language) && outranks(rival, entry)) {
+        if (!same_name || !applies) {
+            continue;
+        }
+        if (outranks(rival, entry)) {
             return true;
         }
     }

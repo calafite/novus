@@ -19,11 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ruby primitives `Novus.time`, `Novus.read` (read-only, 1 MiB cap), `Novus.list_dir`,
   `Novus.language_for`, `Novus.config_dir`, and `Novus::Buffer#language`.
 - Example plugin `docs/examples/plugins/headers.rb`.
+- Time limits for Ruby code: snippet blocks and event hooks are stopped after 2 seconds of processor
+  time, everything else after 10. See [docs/plugins.md](docs/plugins.md#time-limits).
 
 ### Fixed
 
 - Make the `:languages` report clean after opening it.
 - Reading a FIFO reports an error instead of blocking the editor.
+- A Ruby error inside a nested `:eval` no longer unwinds past the editor code that ran it.
 
 ## [0.3.0] - 2026-12-29
 
