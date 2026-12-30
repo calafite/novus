@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-26
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #include "editor/app.h"
 
@@ -26,7 +26,7 @@
 #include "relex.h"
 #include "render.h"
 #include "script_bridge.h"
-#include "workspace.h"
+#include "workspace_internal.h"
 #include "grammar/grammar.h"
 #include "lsp/host.h"
 #include "lsp/lsp.h"
@@ -37,6 +37,10 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+
+#ifndef NOVUS_VERSION
+#define NOVUS_VERSION "unknown"
+#endif
 
 static constexpr u64 FRAME_ARENA_BLOCK = 1ULL << 20;
 static constexpr u64 ARGS_MIN_BLOCK = 4096ULL;
@@ -84,9 +88,18 @@ typedef struct {
     bool skip_rc;
     bool has_languages_flag;
     bool skip_languages_flag;
+    bool show_help;
+    bool show_version;
     bool end_of_flags;
     const char* error_message;
 } CliState;
+
+typedef struct {
+    AppConfig config;
+    bool show_help;
+    bool show_version;
+    const char* error_message;
+} CliResult;
 
 /**
  * read the current monotonic timestamp in nanoseconds from the active host.
@@ -630,6 +643,28 @@ typedef struct {
 }
 
 /**
+ * report whether empty startup can show the hint without hiding a file,
+ * user content or an earlier startup error.
+ *
+ * @param app active application with an initialized workspace.
+ * @param path_count number of command-line paths.
+ * @return true when every open buffer is empty and no startup error is shown.
+ */
+[[nodiscard]] static bool app_can_show_hint(const App* app, u32 path_count) {
+    if (path_count != 0U || !ws_options(app->ws)->ui.first_run_hint) {
+        return false;
+    }
+    for (BufferId id = session_next_buffer(app->ws->session, BUFFER_NULL); !buffer_id_is_null(id);
+         id = session_next_buffer(app->ws->session, id)) {
+        const BufferSlot* buffer = session_buffer_ref(app->ws->session, id);
+        if (buffer_file_path(buffer->buf).len != 0U || buffer_total_bytes(buffer->buf) != 0U) {
+            return false;
+        }
+    }
+    return !app->ws->msg_log->message_is_error;
+}
+
+/**
  * initialize all application subsystems in dependency order and record the
  * highest completed stage for deterministic reverse teardown.
  *
@@ -684,6 +719,9 @@ typedef struct {
         first_path = config->paths[0];
     }
     TRY(setup_terminal(app, first_path));
+    if (app_can_show_hint(app, config->path_count)) {
+        ws_set_message(app->ws, ":? help, :q quit");
+    }
     const u16 rows = app->host.term.rows(app->host.context);
     const u16 cols = app->host.term.cols(app->host.context);
     TRY(composer_create(app->host.allocator, rows, cols, &app->comp));
@@ -1026,6 +1064,36 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
 }
 
 /**
+ * report whether one argument names a supported help flag.
+ *
+ * @param argument null-terminated process argument.
+ * @return true for long or short help flags.
+ */
+[[nodiscard]] static bool cli_is_help(const char* argument) {
+    return strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0;
+}
+
+/**
+ * report whether an argument has option syntax before the literal separator.
+ *
+ * @param argument null-terminated process argument.
+ * @param end_of_flags true after the literal separator.
+ * @return true for an unrecognized option-shaped argument.
+ */
+[[nodiscard]] static bool cli_is_unknown(const char* argument, bool end_of_flags) {
+    if (end_of_flags) {
+        return false;
+    }
+    if (argument[0] != '-') {
+        return false;
+    }
+    if (argument[1] == '\0') {
+        return false;
+    }
+    return true;
+}
+
+/**
  * parse one argv entry into CliState, advancing index when a flag consumes a value.
  *
  * @param state mutable CLI parser state.
@@ -1043,6 +1111,14 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
     const char* current = argument_values[*index];
     if (!state->end_of_flags && strcmp(current, "--") == 0) {
         state->end_of_flags = true;
+        return true;
+    }
+    if (!state->end_of_flags && cli_is_help(current)) {
+        state->show_help = true;
+        return true;
+    }
+    if (!state->end_of_flags && strcmp(current, "--version") == 0) {
+        state->show_version = true;
         return true;
     }
     if (!state->end_of_flags && strcmp(current, "-u") == 0) {
@@ -1067,6 +1143,10 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
         );
         return true;
     }
+    if (cli_is_unknown(current, state->end_of_flags)) {
+        state->error_message = "novus: unknown option\n";
+        return false;
+    }
     state->paths[state->path_count] = slice_from_cstr(current);
     state->path_count += 1U;
     return true;
@@ -1078,16 +1158,15 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
  * @param argument_count process argument count.
  * @param argument_values process argument vector.
  * @param paths caller array holding up to argument_count path slices.
- * @param out_config destination receiving populated configuration.
- * @param out_error destination receiving a static usage error string on failure.
+ * @param out_result destination receiving configuration, informational flags,
+ * and a static usage error string on failure.
  * @return success on valid arguments, or invalid status on usage errors.
  */
 [[nodiscard]] static ExecStatus cli_parse(
     int argument_count,
     char** argument_values,
     ByteSlice* paths,
-    AppConfig* out_config,
-    const char** out_error
+    CliResult* out_result
 ) {
     CliState state = {
         .paths = paths,
@@ -1096,7 +1175,7 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
     };
     for (int index = 1; index < argument_count; index += 1) {
         if (!parse_one_arg(&state, argument_count, argument_values, &index)) {
-            *out_error = state.error_message;
+            out_result->error_message = state.error_message;
             return STATUS_ERR_INVALID;
         }
     }
@@ -1104,7 +1183,7 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
     if (state.has_languages_flag) {
         skip_languages = state.skip_languages_flag;
     }
-    *out_config = (AppConfig){
+    out_result->config = (AppConfig){
         .paths = state.paths,
         .path_count = state.path_count,
         .rc_path = state.rc_path,
@@ -1112,6 +1191,8 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
         .skip_rc = state.skip_rc,
         .skip_languages = skip_languages,
     };
+    out_result->show_help = state.show_help;
+    out_result->show_version = state.show_version;
     return STATUS_OK;
 }
 
@@ -1122,16 +1203,10 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
  *
  * @param argument_count process argument count.
  * @param argument_values process argument vector.
- * @return zero on normal exit, or one on usage, terminal, or runtime failure.
+ * @return zero on informational or normal exit, two on usage errors, or one
+ * on terminal or runtime failure.
  */
 [[nodiscard]] int app_main(int argument_count, char** argument_values) {
-    if (!tty_is_interactive()) {
-        fputs("novus: stdin and stdout must be a terminal\n", stderr);
-        return 1;
-    }
-    grammar_runtime_init();
-    toml_runtime_init();
-
     u32 max_paths = 0U;
     if (argument_count > 1) {
         max_paths = static_cast(u32, argument_count - 1);
@@ -1148,18 +1223,34 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
         fputs("novus: out of memory\n", stderr);
         return 1;
     }
-
-    AppConfig config = { 0 };
-    const char* error_message = nullptr;
+    CliResult cli_result = { 0 };
     ByteSlice* paths = raw;
-    status = cli_parse(argument_count, argument_values, paths, &config, &error_message);
+    status = cli_parse(argument_count, argument_values, paths, &cli_result);
     if (status != STATUS_OK) {
         arena_destroy(args_arena);
-        fputs(error_message, stderr);
+        fputs(cli_result.error_message, stderr);
+        return 2;
+    }
+    if (cli_result.show_help) {
+        arena_destroy(args_arena);
+        fputs("usage: novus [-u <rc>|NONE] [-L <languages.toml>|NONE] [--] [file...]\n", stdout);
+        fputs("       novus --help | --version\n", stdout);
+        return 0;
+    }
+    if (cli_result.show_version) {
+        arena_destroy(args_arena);
+        printf("novus %s\n", NOVUS_VERSION);
+        return 0;
+    }
+    if (!tty_is_interactive()) {
+        arena_destroy(args_arena);
+        fputs("novus: stdin and stdout must be a terminal\n", stderr);
         return 1;
     }
+    grammar_runtime_init();
+    toml_runtime_init();
 
-    status = app_run_config(&config);
+    status = app_run_config(&cli_result.config);
     arena_destroy(args_arena);
     if (status != STATUS_OK) {
         fprintf(stderr, "novus: %s\n", status_text(status));

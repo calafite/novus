@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #include "grammar_cmd.h"
 
@@ -103,7 +103,7 @@ static ExecStatus append_language_line(
 }
 
 /**
- * open a read-only buffer listing built-in lexers and catalogued grammars.
+ * open a clean scratch buffer listing built-in lexers and catalogued grammars.
  *
  * @param workspace active workspace where the report buffer is created and focused.
  * @return success or a recoverable allocation or buffer-edit failure.
@@ -135,16 +135,27 @@ static ExecStatus append_language_line(
         status = append_text(text, "\nTree-sitter support was disabled in this build.\n");
     }
     BufferId buffer_id = BUFFER_NULL;
+    bool buffer_created = false;
     if (status == STATUS_OK) {
         status = ws_new_scratch(workspace, &buffer_id);
+        buffer_created = status == STATUS_OK;
     }
     if (status == STATUS_OK) {
         BufferApplySpec spec = { .text = byte_buffer_slice(text) };
         status = buffer_apply_edit(ws_buffer(workspace, buffer_id)->buf, spec, nullptr);
+        if (status == STATUS_OK) {
+            buffer_mark_saved(ws_buffer(workspace, buffer_id)->buf);
+        }
     }
     byte_buffer_destroy(text);
     if (status == STATUS_OK) {
         status = ws_bind_buffer(workspace, session_focus(workspace->session), buffer_id);
+    }
+    if (status != STATUS_OK && buffer_created) {
+        ExecStatus close_status = ws_close_buffer(workspace, buffer_id, true);
+        if (close_status != STATUS_OK) {
+            return close_status;
+        }
     }
     return status;
 }

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #include "ex_internal.h"
 
@@ -58,6 +58,7 @@ typedef enum : u8 {
     EX_BOOL_MOUSE,
     EX_BOOL_WHICH_KEY,
     EX_BOOL_GIT_SIGNS,
+    EX_BOOL_FIRST_RUN_HINT,
     EX_BOOL_EXPANDTAB,
     EX_BOOL_WRAP,
     EX_BOOL_WORDWRAP,
@@ -163,6 +164,8 @@ static bool* bool_slot(WsOptions* options, ExBoolField field) {
         return &options->ui.which_key;
     case EX_BOOL_GIT_SIGNS:
         return &options->ui.git_signs;
+    case EX_BOOL_FIRST_RUN_HINT:
+        return &options->ui.first_run_hint;
     case EX_BOOL_EXPANDTAB:
         return &options->expandtab;
     case EX_BOOL_WRAP:
@@ -638,6 +641,7 @@ static const ExOptionSpec OPTION_SPECS[] = {
         .set = set_baseline,
     },
     BOOL_SPEC("git_signs", "nogit_signs", EX_BOOL_GIT_SIGNS, EX_OPT_LAYOUT),
+    BOOL_SPEC("first_run_hint", "nofirst_run_hint", EX_BOOL_FIRST_RUN_HINT, 0U),
     BOOL_SPEC("icons", "noicons", EX_BOOL_ICONS, EX_OPT_LAYOUT),
     BOOL_SPEC("indent_guides", "noindent_guides", EX_BOOL_INDENT_GUIDES, EX_OPT_LAYOUT),
     BOOL_SPEC("inlay_hints", "noinlay_hints", EX_BOOL_INLAY_HINTS, EX_OPT_LAYOUT),

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-30
  */
 #include "ui/ui_options.h"
 
@@ -30,6 +30,7 @@ static const char* const TABLINE_NAMES[] = { "always", "multiple", "never" };
         .mouse = true,
         .which_key = true,
         .git_signs = true,
+        .first_run_hint = true,
         .git_sign_baseline = GIT_SIGN_BASELINE_INDEX,
     };
 }

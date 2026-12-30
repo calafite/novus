@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "app_port.h"
 #include "core/slice.h"
@@ -9,9 +9,12 @@
 #include "fault_allocator.h"
 #include "test_harness.h"
 
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 constexpr u64 NS_PER_MS = 1000000ULL;
 constexpr u64 ESC_WAIT_NS = 30ULL * NS_PER_MS;
@@ -624,11 +627,164 @@ static void test_dirty_quit_warning(void) {
 }
 
 /**
+ * poll a normal quit command and return one input-ready result.
+ *
+ * @param host fake host state receiving the command.
+ * @param timeout_ms unused requested timeout.
+ * @param out_flags output readiness bitmask.
+ * @return success after the command is queued.
+ */
+[[nodiscard]] static ExecStatus poll_clean_quit(FakeHost* host, i32 timeout_ms, u32* out_flags) {
+    static_cast(void, timeout_ms);
+    TEST_ASSERT(host->poll_step == 0U);
+    fake_feed(host, SLICE_LIT(":q\r"));
+    *out_flags = TTY_POLL_INPUT;
+    return STATUS_OK;
+}
+
+/**
+ * verify an empty startup shows the hint and remains clean enough for :q.
+ */
+static void test_first_run_hint(void) {
+    const AppConfig config = headless_config();
+    FakeHost host;
+    fake_init(&host, poll_clean_quit);
+    const AppHostPort port = fake_port(&host);
+    TEST_ASSERT(app_run_with_host(&config, &port) == STATUS_OK);
+    TEST_ASSERT(fake_has_ansi(&host, SLICE_LIT(":? help, :q quit")));
+    TEST_ASSERT(fault_allocator_is_clean(&host.fault));
+}
+
+/**
+ * verify an ordinary rc confirmation does not hide the empty-startup hint.
+ */
+static void test_hint_rc_message(void) {
+    char path[] = "/tmp/novus-rc-XXXXXX";
+    i32 descriptor = mkstemp(path);
+    TEST_ASSERT(descriptor >= 0);
+    const char commands[] = "set tabstop 2\n";
+    ssize_t written = write(descriptor, commands, sizeof(commands) - 1U);
+    TEST_ASSERT(written == static_cast(ssize_t, sizeof(commands) - 1U));
+    TEST_ASSERT(close(descriptor) == 0);
+
+    const AppConfig config = {
+        .paths = nullptr,
+        .path_count = 0U,
+        .rc_path = slice_from_cstr(path),
+        .languages_path = slice_empty(),
+        .skip_rc = false,
+        .skip_languages = true,
+    };
+    FakeHost host;
+    fake_init(&host, poll_clean_quit);
+    const AppHostPort port = fake_port(&host);
+    TEST_ASSERT(app_run_with_host(&config, &port) == STATUS_OK);
+    TEST_ASSERT(fake_has_ansi(&host, SLICE_LIT(":? help, :q quit")));
+    TEST_ASSERT(fault_allocator_is_clean(&host.fault));
+    TEST_ASSERT(unlink(path) == 0);
+}
+
+/**
+ * verify the rc option disables the empty-startup hint.
+ */
+static void test_hint_disabled(void) {
+    char path[] = "/tmp/novus-rc-XXXXXX";
+    i32 descriptor = mkstemp(path);
+    TEST_ASSERT(descriptor >= 0);
+    const char setting[] = "set nofirst_run_hint\n";
+    ssize_t written = write(descriptor, setting, sizeof(setting) - 1U);
+    TEST_ASSERT(written == static_cast(ssize_t, sizeof(setting) - 1U));
+    TEST_ASSERT(close(descriptor) == 0);
+
+    const AppConfig config = {
+        .paths = nullptr,
+        .path_count = 0U,
+        .rc_path = slice_from_cstr(path),
+        .languages_path = slice_empty(),
+        .skip_rc = false,
+        .skip_languages = true,
+    };
+    FakeHost host;
+    fake_init(&host, poll_clean_quit);
+    host.cols = 160U;
+    const AppHostPort port = fake_port(&host);
+    TEST_ASSERT(app_run_with_host(&config, &port) == STATUS_OK);
+    TEST_ASSERT(!fake_has_ansi(&host, SLICE_LIT(":? help, :q quit")));
+    TEST_ASSERT(!fake_has_ansi(&host, SLICE_LIT("config:")));
+    TEST_ASSERT(fault_allocator_is_clean(&host.fault));
+    TEST_ASSERT(unlink(path) == 0);
+}
+
+/**
+ * verify an rc-opened file suppresses the empty-startup hint.
+ */
+static void test_hint_file(void) {
+    char directory[] = "/tmp/novus-startup-XXXXXX";
+    TEST_ASSERT(mkdtemp(directory) != nullptr);
+    char file_path[256];
+    char rc_path[256];
+    i32 path_len = snprintf(file_path, sizeof(file_path), "%s/note.txt", directory);
+    TEST_ASSERT(path_len > 0 && static_cast(usize, path_len) < sizeof(file_path));
+    path_len = snprintf(rc_path, sizeof(rc_path), "%s/rc", directory);
+    TEST_ASSERT(path_len > 0 && static_cast(usize, path_len) < sizeof(rc_path));
+    i32 file = open(file_path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    TEST_ASSERT(file >= 0);
+    const char content[] = "startup-file-content\n";
+    ssize_t written = write(file, content, sizeof(content) - 1U);
+    TEST_ASSERT(written == static_cast(ssize_t, sizeof(content) - 1U));
+    TEST_ASSERT(close(file) == 0);
+    i32 rc = open(rc_path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    TEST_ASSERT(rc >= 0);
+    char command[512];
+    i32 length = snprintf(command, sizeof(command), "e %s\nenew\n\n", file_path);
+    TEST_ASSERT(length > 0 && static_cast(usize, length) < sizeof(command));
+    written = write(rc, command, static_cast(usize, length));
+    TEST_ASSERT(written == static_cast(ssize_t, length));
+    TEST_ASSERT(close(rc) == 0);
+
+    const AppConfig config = {
+        .paths = nullptr,
+        .path_count = 0U,
+        .rc_path = slice_from_cstr(rc_path),
+        .languages_path = slice_empty(),
+        .skip_rc = false,
+        .skip_languages = true,
+    };
+    FakeHost host;
+    fake_init(&host, poll_clean_quit);
+    const AppHostPort port = fake_port(&host);
+    TEST_ASSERT(app_run_with_host(&config, &port) == STATUS_OK);
+    TEST_ASSERT(fake_has_ansi(&host, SLICE_LIT("note.txt")));
+    TEST_ASSERT(!fake_has_ansi(&host, SLICE_LIT(":? help, :q quit")));
+    TEST_ASSERT(fault_allocator_is_clean(&host.fault));
+    TEST_ASSERT(unlink(rc_path) == 0);
+    TEST_ASSERT(unlink(file_path) == 0);
+    TEST_ASSERT(rmdir(directory) == 0);
+}
+
+/**
+ * verify the complete startup hint fits a narrow terminal.
+ */
+static void test_hint_narrow_terminal(void) {
+    const AppConfig config = headless_config();
+    FakeHost host;
+    fake_init(&host, poll_clean_quit);
+    host.cols = 35U;
+    const AppHostPort port = fake_port(&host);
+    TEST_ASSERT(app_run_with_host(&config, &port) == STATUS_OK);
+    TEST_ASSERT(fake_has_ansi(&host, SLICE_LIT(":? help, :q quit")));
+    TEST_ASSERT(fault_allocator_is_clean(&host.fault));
+}
+
+/**
  * execute all deterministic headless app loop test cases.
  *
  * @return zero on success.
  */
 int main(void) {
+    char config_home[] = "/tmp/novus-test-config-XXXXXX";
+    TEST_ASSERT(mkdtemp(config_home) != nullptr);
+    TEST_ASSERT(setenv("XDG_CONFIG_HOME", config_home, 1) == 0);
     const TestCase cases[] = {
         { "oom_startup", test_oom_startup },
         { "init_rollback", test_init_rollback },
@@ -636,8 +792,14 @@ int main(void) {
         { "escape_timeout", test_escape_timeout },
         { "insert_and_quit", test_insert_and_quit },
         { "dirty_quit_warning", test_dirty_quit_warning },
+        { "first_run_hint", test_first_run_hint },
+        { "hint_rc_message", test_hint_rc_message },
+        { "hint_disabled", test_hint_disabled },
+        { "hint_file", test_hint_file },
+        { "hint_narrow_terminal", test_hint_narrow_terminal },
     };
     const u32 count = static_cast(u32, sizeof(cases) / sizeof(cases[0]));
     test_run_all(cases, count);
+    TEST_ASSERT(rmdir(config_home) == 0);
     return 0;
 }

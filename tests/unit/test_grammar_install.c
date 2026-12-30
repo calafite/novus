@@ -414,6 +414,8 @@ static void test_languages_command(const InstallArgs* args) {
     const char* rust_row = strstr(report_text, "rust - ");
     TEST_ASSERT(rust_row != nullptr);
     TEST_ASSERT(strstr(rust_row + strlen("rust - "), "rust - ") == nullptr);
+    TEST_ASSERT(!session_buffer_dirty(fx.ws->session, ws_focused_view_const(fx.ws)->buffer));
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, slice_from_cstr("q")) == STATUS_OK);
     fx_destroy(&fx);
 }
 
