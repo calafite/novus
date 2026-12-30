@@ -104,6 +104,9 @@ static void feed(ChildProcess* proc, Run* run) {
 /**
  * pump child stdio streams until the process exits and is reaped.
  *
+ * feeds stdin once more afterwards, because the child can be reaped before poll
+ * reports that its stdin was closed.
+ *
  * @param proc active child process
  * @param run run state collecting output and exit metadata
  */
@@ -151,6 +154,7 @@ static void run_to_exit(ChildProcess* proc, Run* run) {
             static_cast(void, process_poll_exit(proc));
         }
     }
+    feed(proc, run);
     run->exit = process_exit_status(proc);
     process_close_all(proc);
 }
