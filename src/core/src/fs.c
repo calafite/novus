@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "core/fs.h"
 
@@ -484,7 +484,7 @@ static ExecStatus probe_resolved_prefix(
 }
 
 /**
- * open an existing file for reading with close-on-exec enabled.
+ * open an existing regular file for reading without blocking on special files.
  *
  * @param scratch non-null arena used for temporary path null-termination
  * @param path path to the file to open
@@ -500,12 +500,21 @@ static ExecStatus probe_resolved_prefix(
     if (st != STATUS_OK) {
         return st;
     }
-    i32 descriptor = static_cast(i32, open(cpath, O_RDONLY | O_CLOEXEC));
+    i32 descriptor = static_cast(i32, open(cpath, O_RDONLY | O_CLOEXEC | O_NONBLOCK));
     if (descriptor < 0) {
         if (errno == ENOENT) {
             return STATUS_ERR_NOT_FOUND;
         }
         return STATUS_ERR_IO;
+    }
+    struct stat metadata = { 0 };
+    if (fstat(static_cast(int, descriptor), &metadata) != 0) {
+        fs_close(descriptor);
+        return STATUS_ERR_IO;
+    }
+    if (!S_ISREG(metadata.st_mode)) {
+        fs_close(descriptor);
+        return STATUS_ERR_INVALID;
     }
     *out_descriptor = descriptor;
     return STATUS_OK;
@@ -534,10 +543,22 @@ static ExecStatus probe_resolved_prefix(
         return status;
     }
     i32 descriptor = static_cast(
-        i32, open(cpath, O_WRONLY | O_CREAT | O_CLOEXEC, static_cast(mode_t, create_mode & 07777U))
+        i32, open(
+                 cpath, O_WRONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK,
+                 static_cast(mode_t, create_mode & 07777U)
+             )
     );
     if (descriptor < 0) {
         return STATUS_ERR_IO;
+    }
+    struct stat metadata = { 0 };
+    if (fstat(static_cast(int, descriptor), &metadata) != 0) {
+        fs_close(descriptor);
+        return STATUS_ERR_IO;
+    }
+    if (!S_ISREG(metadata.st_mode)) {
+        fs_close(descriptor);
+        return STATUS_ERR_INVALID;
     }
     *out_descriptor = descriptor;
     return STATUS_OK;
@@ -630,6 +651,27 @@ static ExecStatus probe_resolved_prefix(
             return STATUS_ERR_IO;
         }
         written += static_cast(u64, n);
+    }
+    return STATUS_OK;
+}
+
+/**
+ * restore permission bits cleared by a write to an open file.
+ *
+ * @param descriptor open file descriptor
+ * @param mode permission and special bits to restore
+ * @return execution status; STATUS_OK on success or STATUS_ERR_IO on failure
+ */
+[[nodiscard]] ExecStatus fs_set_mode(i32 descriptor, u32 mode) {
+    struct stat metadata = { 0 };
+    if (fstat(static_cast(int, descriptor), &metadata) != 0) {
+        return STATUS_ERR_IO;
+    }
+    if ((static_cast(u32, metadata.st_mode) & 07777U) == (mode & 07777U)) {
+        return STATUS_OK;
+    }
+    if (fchmod(static_cast(int, descriptor), static_cast(mode_t, mode & 07777U)) != 0) {
+        return STATUS_ERR_IO;
     }
     return STATUS_OK;
 }
@@ -732,9 +774,6 @@ static ExecStatus probe_resolved_prefix(
     assert(file_stat != nullptr);
     assert(out_owner_ok != nullptr);
     *out_owner_ok = true;
-    if (fchmod(static_cast(int, descriptor), static_cast(mode_t, file_stat->mode & 07777U)) != 0) {
-        return STATUS_ERR_IO;
-    }
     if (fchown(
             static_cast(int, descriptor), static_cast(uid_t, file_stat->uid),
             static_cast(gid_t, file_stat->gid)
@@ -744,6 +783,9 @@ static ExecStatus probe_resolved_prefix(
             *out_owner_ok = false;
             return STATUS_OK;
         }
+        return STATUS_ERR_IO;
+    }
+    if (fchmod(static_cast(int, descriptor), static_cast(mode_t, file_stat->mode & 07777U)) != 0) {
         return STATUS_ERR_IO;
     }
     return STATUS_OK;

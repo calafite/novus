@@ -85,7 +85,7 @@ constexpr u64 DEFAULT_MMAP_THRESHOLD = 1024ULL * 1024ULL;
  * @param allocator valid allocator owning the buffer handle and its managed state
  * @param scratch non-null scratch arena for filesystem path resolution
  * @param path non-empty file path byte slice
- * @param mmap_threshold byte size threshold at or above which file data is memory-mapped
+ * @param mmap_threshold retained for compatibility; editable data is always copied
  * @param out_buffer non-null output receiving the created buffer handle
  * @return execution status; STATUS_OK on success or error status describing failure
  */
