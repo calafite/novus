@@ -65,7 +65,9 @@ u32 clock_minute_wait(void) {
  * format the current local time with the given strftime directives.
  *
  * the formatter reports both an empty result and a full buffer as zero bytes, so a leading
- * marker byte is added to every format and dropped from the result.
+ * marker byte is added to every format and dropped from the result. the format comes from the
+ * user at run time, so the compiler check for literal formats is off for that one call; a bad
+ * directive can only give odd text, since the output is bounded and no arguments are read.
  *
  * @param format directives without a NUL, at most CLOCK_FORMAT_MAX bytes
  * @param out non-null buffer receiving the formatted text
@@ -90,7 +92,10 @@ u32 clock_minute_wait(void) {
         return STATUS_ERR_IO;
     }
     char text[CLOCK_TEXT_MAX + 2U];
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
     usize length = strftime(text, sizeof(text), pattern, &local);
+#pragma GCC diagnostic pop
     if (length == 0U) {
         return STATUS_ERR_OVERFLOW;
     }
