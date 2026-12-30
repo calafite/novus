@@ -595,7 +595,7 @@ version_data = configuration_data()
 version_data.set('VERSION', meson.project_version())
 manpage = configure_file(input: 'docs/novus.1', output: 'novus.1', configuration: version_data)
 install_man(manpage)
-install_data('README.md', 'LICENSE', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'DEVELOPMENT.md', 'THIRD_PARTY_NOTICES', install_dir: docdir)
+install_data('README.md', 'LICENSE', 'CHANGELOG.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'DEVELOPMENT.md', 'THIRD_PARTY_NOTICES', install_dir: docdir)
 install_subdir('docs', install_dir: docdir, exclude_files: ['novus.1'])
 install_subdir('licenses', install_dir: docdir)
 

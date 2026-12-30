@@ -2,6 +2,7 @@
 
 Thanks for taking an interest. Bug reports, fixes and focused features are welcome.
 For security problems see [SECURITY.md](SECURITY.md) instead of opening an issue.
+Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Building
 
