@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-27
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -39,6 +39,7 @@ typedef struct {
     bool mouse;
     bool which_key;
     bool git_signs;
+    bool first_run_hint;
     GitSignBaseline git_sign_baseline;
 } UiOptions;
 

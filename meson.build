@@ -5,8 +5,8 @@
 project(
     'novus',
     'c',
-    version: '0.3.0',
-    meson_version: '>=1.1',
+    version: '0.3.1',
+    meson_version: '>=1.9.2',
     default_options: [
         'c_std=c23',
         'buildtype=release',
@@ -566,6 +566,7 @@ novus_editor = static_library(
     ],
     include_directories: [inc_editor_public, inc_editor_private],
     dependencies: [novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, novus_lsp_dep, novus_config_dep, novus_script_dep],
+    c_args: ['-DNOVUS_VERSION="' + meson.project_version() + '"'],
 )
 
 novus_editor_dep = declare_dependency(
@@ -587,10 +588,16 @@ novus_exe = executable(
     install: true,
 )
 
+test('cli', find_program('python3'), args: [files('tests/unit/test_cli.py'), novus_exe])
+
 docdir = get_option('datadir') / 'doc' / 'novus'
-install_man('docs/novus.1')
-install_data('README.md', 'LICENSE', install_dir: docdir)
+version_data = configuration_data()
+version_data.set('VERSION', meson.project_version())
+manpage = configure_file(input: 'docs/novus.1', output: 'novus.1', configuration: version_data)
+install_man(manpage)
+install_data('README.md', 'LICENSE', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'DEVELOPMENT.md', 'THIRD_PARTY_NOTICES', install_dir: docdir)
 install_subdir('docs', install_dir: docdir, exclude_files: ['novus.1'])
+install_subdir('licenses', install_dir: docdir)
 
 test_core = executable(
     'test_core',
