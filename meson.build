@@ -450,7 +450,11 @@ if mruby_dep.found()
     prelude_python = find_program('python3')
     generated_prelude = custom_target(
         'mruby_prelude',
-        input: files('src/script/ruby/prelude.rb', 'src/script/ruby/string.rb'),
+        input: files(
+            'src/script/ruby/prelude.rb',
+            'src/script/ruby/snippet.rb',
+            'src/script/ruby/string.rb',
+        ),
         output: 'mruby_prelude.h',
         command: [
             prelude_python,
@@ -467,6 +471,7 @@ if mruby_dep.found()
         'src/script/src/mruby_vm.c',
         'src/script/src/mruby_api.c',
         'src/script/src/mruby_host.c',
+        'src/script/src/mruby_snippet.c',
     ]
 else
     script_sources += ['src/script/src/stub.c']
@@ -515,6 +520,7 @@ novus_editor = static_library(
         'src/editor/src/plugin_mgr.c',
         'src/editor/src/script_bridge.c',
         'src/editor/src/script_hooks.c',
+        'src/editor/src/script_snippets.c',
         'src/editor/src/githunk.c',
         'src/editor/src/gitsigns.c',
         'src/editor/src/jump.c',
@@ -1144,6 +1150,13 @@ if mruby_dep.found()
         dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_buffer_dep, novus_script_dep],
     )
     test('plugins', test_plugins, priority: 60)
+    test_script_snippets = executable(
+        'test_script_snippets',
+        ['tests/unit/test_script_snippets.c'],
+        c_args: ['-DNOVUS_SOURCE_DIR="' + meson.project_source_root() + '"'],
+        dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_buffer_dep, novus_script_dep],
+    )
+    test('script_snippets', test_script_snippets, priority: 60)
     test(
         'prelude_generator',
         prelude_python,

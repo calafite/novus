@@ -15,6 +15,7 @@
 #include "script/script_port.h"
 
 #include <mruby.h>
+#include <mruby/array.h>
 #include <mruby/compile.h>
 #include <mruby/error.h>
 #include <mruby/string.h>
@@ -47,6 +48,12 @@ typedef struct {
 typedef struct {
     ByteSlice slice;
 } StrBufCtx;
+
+typedef struct {
+    mrb_value block;
+    ScriptExpansion* out;
+    ExecStatus status;
+} ExpandCtx;
 
 /**
  * allocate, resize, or free mruby heap blocks strictly through Novus Allocator.
@@ -592,4 +599,63 @@ void script_vm_release_callback(ScriptVm* vm, u32 callback_id) {
         vm->callbacks[slot] = vm->callbacks[last];
     }
     vm->cb_count = last;
+}
+
+/**
+ * run a snippet block and copy its [text, cursor] pair while it is still rooted.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data pointer to ExpandCtx carrying the block and destination.
+ * @return nil.
+ */
+static mrb_value expand_body(mrb_state* mrb, void* user_data) {
+    ExpandCtx* ctx = reinterpret_cast(ExpandCtx*, user_data);
+    mrb_value pair = mrb_yield_argv(mrb, ctx->block, 0, nullptr);
+    if (!mrb_array_p(pair) || RARRAY_LEN(pair) != 2) {
+        mrb_raise(mrb, E_TYPE_ERROR, "snippet block returned no expansion");
+    }
+    mrb_value text = mrb_ary_ref(mrb, pair, 0);
+    mrb_value cursor = mrb_ary_ref(mrb, pair, 1);
+    const bool typed = mrb_string_p(text) && mrb_integer_p(cursor);
+    if (!typed || mrb_integer(cursor) < 0) {
+        mrb_raise(mrb, E_TYPE_ERROR, "snippet block returned no expansion");
+    }
+    ByteSlice bytes = slice_from_mrb(RSTRING_PTR(text), RSTRING_LEN(text));
+    ctx->out->cursor = static_cast(u64, mrb_integer(cursor));
+    ctx->status = byte_buffer_append(ctx->out->text, bytes);
+    return mrb_nil_value();
+}
+
+/**
+ * run a registered snippet block and copy its result out of the runtime.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @param callback_id nonzero identifier of the snippet block.
+ * @param out destination with a non-null text buffer.
+ * @return success, absence, a reported Ruby error, or an allocation error.
+ */
+[[nodiscard]] ExecStatus script_vm_expand(ScriptVm* vm, u32 callback_id, ScriptExpansion* out) {
+    if (vm == nullptr || vm->mrb == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    if (out == nullptr || out->text == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    u32 slot = find_callback_slot(vm, callback_id);
+    if (slot >= vm->cb_count) {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    byte_buffer_clear(out->text);
+    ExpandCtx ctx = { .block = vm->callbacks[slot].block, .out = out, .status = STATUS_OK };
+    Allocator previous = active_allocator;
+    active_allocator = vm->allocator;
+    const bool was_expanding = vm->expanding;
+    vm->expanding = true;
+    ExecStatus status = invoke_protected(vm, expand_body, &ctx);
+    vm->expanding = was_expanding;
+    active_allocator = previous;
+    if (status != STATUS_OK) {
+        return status;
+    }
+    return ctx.status;
 }

@@ -1,10 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-01
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "core/clock.h"
 
+#include "core/byte_buffer.h"
+#include "core/slice.h"
 #include "core/types.h"
 
 #include <assert.h>
@@ -57,4 +59,42 @@ u32 clock_minute_wait(void) {
     u64 into_minute_ms = (static_cast(u64, now_spec.tv_sec) % CLOCK_SECONDS_PER_MINUTE) * 1000ULL
                          + static_cast(u64, now_spec.tv_nsec) / CLOCK_NS_PER_MS;
     return u32_from_u64(static_cast(u64, CLOCK_MS_PER_MINUTE) - into_minute_ms);
+}
+
+/**
+ * format the current local time with the given strftime directives.
+ *
+ * the formatter reports both an empty result and a full buffer as zero bytes, so a leading
+ * marker byte is added to every format and dropped from the result.
+ *
+ * @param format directives without a NUL, at most CLOCK_FORMAT_MAX bytes
+ * @param out non-null buffer receiving the formatted text
+ * @return success, or an invalid, overflow, clock, or allocation error
+ */
+[[nodiscard]] ExecStatus clock_format_local(ByteSlice format, ByteBuffer* out) {
+    assert(out != nullptr);
+    byte_buffer_clear(out);
+    if (format.len > CLOCK_FORMAT_MAX) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    char pattern[CLOCK_FORMAT_MAX + 2U] = { '.' };
+    for (u64 index = 0U; index < format.len; index += 1U) {
+        if (format.ptr[index] == 0U) {
+            return STATUS_ERR_INVALID;
+        }
+        pattern[index + 1U] = static_cast(char, format.ptr[index]);
+    }
+    time_t now = time(nullptr);
+    struct tm local = { 0 };
+    if (now == static_cast(time_t, -1) || localtime_r(&now, &local) == nullptr) {
+        return STATUS_ERR_IO;
+    }
+    char text[CLOCK_TEXT_MAX + 2U];
+    usize length = strftime(text, sizeof(text), pattern, &local);
+    if (length == 0U) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    return byte_buffer_append(
+        out, slice_from_parts(reinterpret_cast(const u8*, text) + 1, length - 1U)
+    );
 }

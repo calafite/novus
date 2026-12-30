@@ -1,8 +1,8 @@
 # Plugins
 
-Novus embeds [mruby 4.1.1](https://mruby.org) behind the optional `-Dmruby` build option (enabled by default). Plugins can register ex commands, bind key chords, react to workspace lifecycle events, open fuzzy pickers, and edit buffers inside single undo transactions.
+Novus embeds [mruby 4.1.1](https://mruby.org) behind the optional `-Dmruby` build option (enabled by default). Plugins can define snippets, register ex commands, bind key chords, react to workspace lifecycle events, open fuzzy pickers, and edit buffers inside single undo transactions.
 
-Contents: [Discovery and startup](#discovery-and-startup) | [Authoring a plugin](#authoring-a-plugin) | [Ruby API reference](#ruby-api-reference) | [Management commands](#management-commands) | [Reload, rollback, and sandbox](#reload-rollback-and-sandbox) | [Examples](#examples)
+Contents: [Discovery and startup](#discovery-and-startup) | [Authoring a plugin](#authoring-a-plugin) | [Snippets](#snippets) | [Ruby API reference](#ruby-api-reference) | [Management commands](#management-commands) | [Reload, rollback, and sandbox](#reload-rollback-and-sandbox) | [Examples](#examples)
 
 ## Discovery and startup
 
@@ -11,12 +11,13 @@ When built with `-Dmruby=enabled`, Novus resolves the configuration directory fr
 At startup, unless `-u NONE` is passed, Novus runs configuration and scripting in this order:
 
 1. Built-in defaults, `languages.toml`, and `rc`.
-2. Auto-discovered plugins under `plugins/` inside the config directory, loaded in lexicographic order:
+2. The [snippets folder](#the-snippets-folder) `snippets/` inside the config directory, if present.
+3. Auto-discovered plugins under `plugins/` inside the config directory, loaded in lexicographic order:
    - single-file plugins matching `plugins/*.rb`,
    - directory plugins matching `plugins/<name>/init.rb`.
-3. User script `init.rb` in the config directory, if present.
+4. User script `init.rb` in the config directory, if present.
 
-Because `init.rb` runs after `plugins/`, it can call `Novus.plugin_option` to configure already-loaded plugins. The embedded mruby VM initializes lazily on the first `:eval`, `:ruby-load`, `:plugin-load`, or discovered plugin file. When no plugin files or `init.rb` exist, the VM is never allocated.
+Because `init.rb` runs after `plugins/`, it can call `Novus.plugin_option` to configure already-loaded plugins. The embedded mruby VM initializes lazily on the first `:eval`, `:ruby-load`, `:plugin-load`, discovered plugin file, or snippets folder. When there is no snippets folder, plugin file, or `init.rb`, the VM is never allocated.
 
 Subdirectories under `plugins/` without an `init.rb` are skipped, as are non-`.rb` files directly under `plugins/`.
 
@@ -58,9 +59,58 @@ Key plugin handle methods:
 - `p.on_unload { ... }`: registers a teardown block invoked when the plugin is unloaded or reloaded.
 - `p.require_relative(rel_path)`: loads another Ruby file relative to the plugin root directory (the `.rb` suffix is optional). Loaded files are deduplicated per plugin.
 
-Commands, key bindings, and event subscriptions registered through `p` (or via `Novus.*` while the plugin block runs) are tracked under that plugin record and removed automatically on unload, reload, or load failure.
+Commands, key bindings, event subscriptions, and snippets registered through `p` or `Novus.*` while the plugin block runs are tracked under that plugin record and removed automatically on unload, reload, or load failure.
 
 A plugin name must be unique across distinct source paths; loading a second file that declares an already-registered plugin name fails with a conflict error.
+
+## Snippets
+
+A snippet is accepted in Insert mode by typing `@` and its name, then `Tab` (see [completion](completion.md#snippets)).
+
+```ruby
+Novus.snippet('guard', language: %w[c cpp], detail: 'include guard') do |s|
+  "#pragma once\n\n#{s.cursor}"
+end
+
+Novus.snippet_file('segtree', '~/cp/segtree.cpp')
+Novus.snippet_dir('~/cp')
+```
+
+| Method | Behavior |
+| :--- | :--- |
+| `Novus.snippet(name, language: nil, detail: '') { \|s\| ... }` | Define `@name`. The block runs on every accept and returns the text to insert. |
+| `Novus.snippet_file(name, path, language: Novus.language_for(path), detail: '')` | Define `@name` as the contents of a file. |
+| `Novus.snippet_dir(path)` | Call `snippet_file` for every file directly inside a directory. |
+
+The block argument is a `Novus::Expansion`:
+
+| Method | Behavior |
+| :--- | :--- |
+| `time(format)` | Local time formatted with `strftime` directives. |
+| `cursor` | Mark where the cursor should end up. Use it at most once; without it the cursor follows the text. |
+| `path`, `file`, `stem` | Path of the current buffer, its file name, and the name without the last extension. `nil` in an unnamed buffer; a scratch buffer opened with a title reports the title. |
+| `language` | Language of the current buffer, or `nil`. |
+
+Rules:
+
+- A name is made of ASCII letters, digits, and underscores.
+- `language` is a language name or a list of them. With `nil`, the snippet is offered everywhere. A language-specific snippet hides a global one of the same name.
+- Language names are the ones buffers report. Without a declared `cpp` grammar, C++ files report `c`. Languages with no built-in lexer, such as `ruby`, are known only once [declared](languages.md#how-a-file-gets-its-language) or installed.
+- Defining the same name and language again replaces the definition. Between different owners (plugins, or your own scripts) the newest wins, and unloading it reveals the previous one. Reloading a plugin makes its definitions the newest, ahead of `init.rb`.
+- Each line after the first takes the indentation of the line the snippet was accepted on, and newlines follow the buffer's line-ending style.
+- One expansion is at most 1 MiB, and one accept inserts at most 16 MiB across all cursors. A NUL byte is rejected.
+- A block that raises, or returns something other than a `String`, leaves the buffer unchanged and shows the error.
+- A block runs in the middle of an edit. It can read the editor and report messages, but editing, opening or saving buffers, moving cursors, running ex commands, and registering or removing anything raise `cannot change the editor while a snippet expands`. There is no time limit: a block that never returns hangs the editor, as any Ruby command does.
+
+### File snippets
+
+A file snippet is data, never code: its bytes are inserted as they are, minus one trailing newline (`LF` or `CRLF`). The file is read on every accept, so edits to it apply at once. A leading `~` names the home directory, and a relative path is resolved against the working directory at the time of reading.
+
+`snippet_dir` names each snippet after its file without the last extension, turning `-` into `_`, so `seg-tree.cpp` becomes `@seg_tree` with the language of its extension. An unrecognised extension means every language. Subdirectories, hidden files (`.gitkeep`) and backups ending in `~` are ignored, and a file whose name is still not usable is reported and skipped. Two files that end up with the same name and language keep the one listed last.
+
+### The snippets folder
+
+If `snippets/` exists in the config directory (`~/.config/novus/snippets/`, possibly a symlink), Novus loads it with `snippet_dir` at startup. Every file in it is snippet text, including `.rb` files, which are inserted and never executed. It loads before plugins and `init.rb`, so either can override a file by defining the same name for the same language. For `main.c` that means `language: 'c'`; a definition without `language` does not hide it.
 
 ## Ruby API reference
 
@@ -84,6 +134,12 @@ A plugin name must be unique across distinct source paths; loading a second file
 | `Novus.view` | Return the focused `Novus::View`. |
 | `Novus.open(path)` | Open or focus `path` and return its `Novus::Buffer`. |
 | `Novus.scratch(title, text = "")` | Create and show a scratch buffer, returning its `Novus::Buffer`. |
+| `Novus.snippet`, `Novus.snippet_file`, `Novus.snippet_dir` | Define snippets. See [Snippets](#snippets). |
+| `Novus.time(format)` | Local time formatted with `strftime` directives. The format is at most 128 bytes and the result at most 256. |
+| `Novus.read(path)` | Contents of a regular file of at most 1 MiB, as a string. |
+| `Novus.list_dir(path)` | Sorted names in a directory; directory names end with `/`. |
+| `Novus.language_for(path)` | Language a path would get from its name, or `nil`. The file need not exist. |
+| `Novus.config_dir` | The config directory without a trailing slash, or `nil` when the environment names none. |
 
 Legacy module-level helpers remain available for short one-liners: `Novus.buffer_text`, `Novus.buffer_path`, `Novus.buffer_line_count`, `Novus.buffer_insert(offset, text)`, `Novus.buffer_delete(start, length)`, `Novus.cursor_offset`, and `Novus.open_scratch(title, text)`.
 
@@ -105,6 +161,7 @@ Each entry passed to `Novus.pick` may be a plain `String` or a `Hash` with symbo
 | `id` | Numeric buffer identifier. |
 | `path` | Full buffer path string, or empty for unnamed scratch buffers. |
 | `name` | Basename of `path`, or `'[scratch]'` when empty. |
+| `language` | Language name used to match snippets, or `nil`. |
 | `text` | Full UTF-8 contents as a string. |
 | `dirty?` | `true` when the buffer has unsaved edits. |
 | `bytesize`, `length` | Total byte length. |
@@ -165,7 +222,7 @@ Exposed as the block argument to `Novus.plugin`: `id`, `name`, `version`, `descr
 | :--- | :--- | :--- |
 | `:plugins` | | Open or refresh the `*plugins*` scratch buffer listing each plugin's name, version, state (`LOADING`, `LOADED`, `ERROR`), counts of commands, hooks, and maps, source path, and last error if failed. |
 | `:plugin-load` | `<path>` | Load a `.rb` file or a directory containing `init.rb`. |
-| `:plugin-unload` | `<name>` | Invoke `on_unload` callbacks (for loaded plugins), then remove tracked keymaps, event hooks, and commands in LIFO order. |
+| `:plugin-unload` | `<name>` | Invoke `on_unload` callbacks (for loaded plugins), then remove tracked keymaps, event hooks, snippets, and commands. |
 | `:plugin-reload` | `<name>` | Unload and reload the plugin from its recorded source path while preserving stored options. |
 | `:inspect plugins` | | Show the same `[plugins]` summary section inside `*inspect*` (also included in `:inspect all`). |
 | `:eval` | `<ruby>` | Evaluate Ruby source verbatim inside the embedded mruby VM. |
@@ -177,22 +234,23 @@ With `-Dmruby=disabled`, these commands remain registered: `:eval`, `:ruby-load`
 
 ### Atomic rollback
 
-If an exception escapes the `Novus.plugin` block, every command, event hook, and key binding registered inside that block is removed before the error returns. `on_unload` callbacks are not run for a plugin that never finished loading. The plugin stays recorded with state `ERROR` and its formatted error message visible in `:plugins` and `:inspect plugins`.
+If an exception escapes the `Novus.plugin` block, every command, event hook, key binding, and snippet registered inside that block is removed before the error returns. `on_unload` callbacks are not run for a plugin that never finished loading. The plugin stays recorded with state `ERROR` and its formatted error message visible in `:plugins` and `:inspect plugins`.
 
 ### Hot-reload
 
-`:plugin-reload <name>` unloads the active plugin (running `on_unload` hooks and removing its commands, hooks, and keymaps) and reloads its source file from disk. Stored options carry across the reload so user overrides set via `Novus.plugin_option` remain intact without re-applying defaults, and event hooks are not duplicated.
+`:plugin-reload <name>` unloads the active plugin (running `on_unload` hooks and removing its commands, hooks, keymaps, and snippets) and reloads its source file from disk. Stored options carry across the reload so user overrides set via `Novus.plugin_option` remain intact without re-applying defaults, and event hooks are not duplicated.
 
 ### Sandbox guarantees
 
 - mruby 4.1.1 is compiled with `MRB_NO_STDIO` and a minimal gem set: `mruby-compiler`, `mruby-eval`, `mruby-metaprog`, `mruby-string-ext`, `mruby-array-ext`, `mruby-hash-ext`, `mruby-enumerator`, `mruby-numeric-ext`, `mruby-sprintf`, `mruby-error`, `mruby-proc-ext`, and `mruby-symbol-ext`.
-- `mruby-io`, `mruby-socket`, `mruby-process`, `mruby-sleep`, and `mruby-regexp` are not linked, so plugins have no direct filesystem, network, subprocess, or sleep primitives.
+- `mruby-io`, `mruby-socket`, `mruby-process`, `mruby-sleep`, and `mruby-regexp` are not linked, so plugins have no direct network, subprocess, or sleep primitives. Their direct filesystem primitives, `Novus.read` and `Novus.list_dir`, are read-only and size-capped ([ADR-0015](adr/0015-read-only-file-primitives-for-snippets.md)). Plugins are still trusted code: `Novus.exec` runs any ex command, including ones that write files or run shell commands.
 - `require_relative` canonicalizes the target path and rejects absolute paths, `..` traversal, and symlinks that resolve outside the plugin's canonical root directory.
 - Every mruby allocation routes through Novus's injected `Allocator` (`mrb_basic_alloc_func`), keeping scripting memory visible to leak and OOM checks.
 
 ## Examples
 
-Two complete plugins ship under `docs/examples/plugins/` and are loaded and exercised by the `plugins` unit test suite (`tests/unit/test_plugins.c`):
+Three complete plugins ship under `docs/examples/plugins/` and are loaded and exercised by the `plugins` and `script_snippets` unit test suites:
 
 - [word_count.rb](examples/plugins/word_count.rb): declares a `notify_on_save` option, adds `:wc` to count lines, words, and bytes, and reports counts on `:buf_saved` when `notify_on_save` is `'true'`.
 - [todo_picker.rb](examples/plugins/todo_picker.rb): maps `Space t` to scan the active buffer for `TODO`/`FIXME` lines and jump via `Novus.pick`, and adds `:sort-selections` using `Novus.view.replace_selections` as a single undo step.
+- [headers.rb](examples/plugins/headers.rb): defines `@headers` for C and Ruby files with today's date, with the author name as a plugin option.

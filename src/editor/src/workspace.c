@@ -774,6 +774,29 @@ bool ws_buffer_language(const Workspace* workspace, const BufferSlot* slot, Byte
 }
 
 /**
+ * name the language a file path would be highlighted as.
+ *
+ * @param workspace non-null workspace handle.
+ * @param path file path, which need not exist.
+ * @param out_name non-null destination for a borrowed language name.
+ * @return true when the path is recognised.
+ */
+bool ws_path_language(const Workspace* workspace, ByteSlice path, ByteSlice* out_name) {
+    assert(workspace != nullptr);
+    const GrammarId grammar = grammar_detect_declared(workspace->grammars, path, slice_empty());
+    if (!grammar_id_is_null(grammar)) {
+        *out_name = grammar_lang_name(workspace->grammars, grammar);
+        return true;
+    }
+    const LexerKind kind = lexer_detect(path, slice_empty());
+    if (kind == LEXER_PLAIN) {
+        return false;
+    }
+    *out_name = lexer_name(kind);
+    return true;
+}
+
+/**
  * detect and apply either a loaded user grammar or built-in lexer for a buffer slot.
  *
  * @param workspace non-null workspace handle.

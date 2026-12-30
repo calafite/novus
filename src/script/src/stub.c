@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "script/script.h"
 
@@ -143,4 +143,19 @@ void script_vm_destroy(ScriptVm* vm) {
 void script_vm_release_callback(ScriptVm* vm, u32 callback_id) {
     static_cast(void, vm);
     static_cast(void, callback_id);
+}
+
+/**
+ * report that snippet blocks cannot run in stub builds.
+ *
+ * @param vm runtime handle used for the message, or null.
+ * @param callback_id unused callback identifier.
+ * @param out unused destination.
+ * @return not found.
+ */
+[[nodiscard]] ExecStatus script_vm_expand(ScriptVm* vm, u32 callback_id, ScriptExpansion* out) {
+    static_cast(void, callback_id);
+    static_cast(void, out);
+    report_disabled(vm);
+    return STATUS_ERR_NOT_FOUND;
 }

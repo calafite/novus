@@ -5,6 +5,7 @@
  */
 #include "plugin_mgr.h"
 #include "script_internal.h"
+#include "script_snippets.h"
 
 #include "core/allocator.h"
 #include "core/arena.h"
@@ -53,6 +54,7 @@ typedef struct PluginRec {
     U32Vec subs;
     U32Vec maps;
     U32Vec unloads;
+    U32Vec snips;
     StrNode* files;
     OptNode* opts;
 } PluginRec;
@@ -337,6 +339,7 @@ static void free_plugin(Allocator allocator, PluginRec* rec) {
     free_u32vec(allocator, &rec->subs);
     free_u32vec(allocator, &rec->maps);
     free_u32vec(allocator, &rec->unloads);
+    free_u32vec(allocator, &rec->snips);
     free_opts(allocator, rec->opts);
     allocator_delete(allocator, PluginRec, rec);
 }
@@ -465,7 +468,7 @@ static void pop_scope(PluginManager* mgr) {
 }
 
 /**
- * remove all commands, event hooks, and keymaps recorded on rec in LIFO order.
+ * remove all commands, event hooks, keymaps, and snippets recorded on rec.
  *
  * @param workspace non-null workspace handle.
  * @param rec plugin record whose registered resources should be removed.
@@ -480,6 +483,10 @@ static void remove_resources(Workspace* workspace, PluginRec* rec) {
         script_event_remove(workspace, rec->subs.items[idx - 1U]);
     }
     rec->subs.count = 0U;
+    for (u32 idx = rec->snips.count; idx > 0U; idx -= 1U) {
+        script_snippets_remove(workspace, rec->snips.items[idx - 1U]);
+    }
+    rec->snips.count = 0U;
     for (StrNode* node = rec->cmds; node != nullptr; node = node->next) {
         script_cmd_remove(workspace, byte_buffer_slice(node->text));
     }
@@ -681,6 +688,22 @@ void plugin_mgr_destroy(PluginManager* mgr) {
         return STATUS_ERR_NOT_FOUND;
     }
     return push_u32(mgr->allocator, &rec->subs, sub_id);
+}
+
+/**
+ * record a snippet definition id as owned by plugin_id.
+ *
+ * @param mgr non-null plugin manager handle.
+ * @param plugin_id nonzero owning plugin identifier.
+ * @param snippet_id registry definition identifier.
+ * @return success status STATUS_OK, or a not-found, overflow, or allocation error.
+ */
+[[nodiscard]] ExecStatus plugin_mgr_track_snip(PluginManager* mgr, u32 plugin_id, u32 snippet_id) {
+    PluginRec* rec = find_by_id(mgr, plugin_id);
+    if (rec == nullptr) {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    return push_u32(mgr->allocator, &rec->snips, snippet_id);
 }
 
 /**

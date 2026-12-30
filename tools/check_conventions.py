@@ -1858,16 +1858,25 @@ def parse_ruby_def(masked, tokens, def_index):
     }
 
 
-def find_ruby_methods(masked, offsets):
-    """Collect Ruby method definitions and matched end lines using block-depth tracking."""
+def find_ruby_methods(text, masked, offsets):
+    """Collect Ruby method definitions and matched end lines using block-depth tracking.
+
+    Literals are blank in the masked text, so the original text tells whether one sits
+    before a keyword such as unless, which makes that keyword a modifier.
+    """
     tokens = [(match.group(0), match.start(), match.end()) for match in RUBY_TOKEN.finditer(masked)]
     methods = []
     stack = []
     prev_tok = None
     prev_on_line = None
+    prev_end = 0
     optional_do_line = -1
     count = len(tokens)
-    for index, (tok, start, _) in enumerate(tokens):
+    for index, (tok, start, end) in enumerate(tokens):
+        gap = text[prev_end:start].rpartition("\n")[2]
+        prev_end = end
+        if gap.strip():
+            prev_on_line = "literal"
         if tok == "\n":
             prev_tok = tok
             prev_on_line = None
@@ -2090,7 +2099,7 @@ def check_ruby_file(path, raw_bytes, text, func_name_limits, max_line_len):
     """Run all Ruby style convention checks on one .rb file."""
     offsets = line_offsets(text)
     masked, double_quotes = scan_ruby(text)
-    methods = find_ruby_methods(masked, offsets)
+    methods = find_ruby_methods(text, masked, offsets)
     max_func_words, max_func_chars = func_name_limits
     issues = []
     issues.extend(check_line_length(path, text, max_line_len))

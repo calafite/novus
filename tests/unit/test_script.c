@@ -1307,6 +1307,75 @@ static void test_pick_preview_pane(void) {
 }
 
 /**
+ * stub buffer language lookup reporting an unclassified buffer.
+ *
+ * @param context unused stub context.
+ * @param buffer_id unused buffer id.
+ * @param out_name unused destination.
+ * @return success status.
+ */
+static ExecStatus stub_language(void* context, u32 buffer_id, ByteBuffer* out_name) {
+    static_cast(void, context);
+    static_cast(void, buffer_id);
+    static_cast(void, out_name);
+    return STATUS_OK;
+}
+
+/**
+ * stub snippet registration accepting nothing.
+ *
+ * @param context unused stub context.
+ * @param spec unused definition.
+ * @param out_id unused destination.
+ * @return invalid input, so the runtime keeps no callback.
+ */
+static ExecStatus stub_snippet_add(void* context, const ScriptSnippetSpec* spec, u32* out_id) {
+    static_cast(void, context);
+    static_cast(void, spec);
+    static_cast(void, out_id);
+    return STATUS_ERR_INVALID;
+}
+
+/**
+ * stub snippet removal.
+ *
+ * @param context unused stub context.
+ * @param snippet_id unused definition id.
+ */
+static void stub_snippet_remove(void* context, u32 snippet_id) {
+    static_cast(void, context);
+    static_cast(void, snippet_id);
+}
+
+/**
+ * stub system query that takes a text argument and produces nothing.
+ *
+ * @param context unused stub context.
+ * @param argument unused query text.
+ * @param out_text unused destination.
+ * @return success status.
+ */
+static ExecStatus stub_text_query(void* context, ByteSlice argument, ByteBuffer* out_text) {
+    static_cast(void, context);
+    static_cast(void, argument);
+    static_cast(void, out_text);
+    return STATUS_OK;
+}
+
+/**
+ * stub configuration directory lookup finding none.
+ *
+ * @param context unused stub context.
+ * @param out_path unused destination.
+ * @return not found.
+ */
+static ExecStatus stub_config_dir(void* context, ByteBuffer* out_path) {
+    static_cast(void, context);
+    static_cast(void, out_path);
+    return STATUS_ERR_NOT_FOUND;
+}
+
+/**
  * build a stubbed ScriptPort wired to evt_cb_id for fault-allocator leak testing.
  *
  * @param evt_cb_id destination storing the subscribed event callback id.
@@ -1325,6 +1394,7 @@ static ScriptPort make_stub_port(u32* evt_cb_id) {
             .apply_edits = stub_apply,
             .save = stub_save,
             .open_file = stub_open,
+            .language = stub_language,
         },
         .view = {
             .focused_view_id = stub_view_id,
@@ -1340,6 +1410,11 @@ static ScriptPort make_stub_port(u32* evt_cb_id) {
             .subscribe_event = stub_sub_evt,
             .map_key = stub_map_key,
             .unmap_key = stub_unmap_key,
+            .local_time = stub_text_query,
+            .read_file = stub_text_query,
+            .list_dir = stub_text_query,
+            .path_language = stub_text_query,
+            .config_dir = stub_config_dir,
         },
         .ui = {
             .post_message = stub_msg,
@@ -1355,6 +1430,10 @@ static ScriptPort make_stub_port(u32* evt_cb_id) {
             .set_option = stub_plug_set,
             .get_option = stub_plug_get,
             .set_named_opt = stub_plug_named,
+        },
+        .snippet = {
+            .add = stub_snippet_add,
+            .remove = stub_snippet_remove,
         },
     };
 }

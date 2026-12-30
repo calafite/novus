@@ -998,6 +998,9 @@ void fs_close(i32 descriptor) {
 /**
  * open a regular file, verify its type, and read up to max_bytes into out_data.
  *
+ * the open never blocks, so a pipe with no writer is rejected by the type check instead of
+ * stalling the caller.
+ *
  * @param scratch non-null arena used for temporary path null-termination.
  * @param path non-empty path to the regular file.
  * @param max_bytes maximum number of bytes to read, or UINT64_MAX for the entire file.
@@ -1022,7 +1025,7 @@ void fs_close(i32 descriptor) {
         arena_rewind(scratch, mark);
         return st;
     }
-    i32 fd = static_cast(i32, open(cpath, O_RDONLY | O_CLOEXEC));
+    i32 fd = static_cast(i32, open(cpath, O_RDONLY | O_NONBLOCK | O_CLOEXEC));
     arena_rewind(scratch, mark);
     if (fd < 0) {
         if (errno == ENOENT) {
@@ -1349,6 +1352,73 @@ static ExecStatus append_dir_entry(
 }
 
 /**
+ * list up to max_entries entries of dir_path, sorted lexicographically by name.
+ *
+ * the limit applies to the entries read from the opened directory. names are packed and both
+ * outputs are cleared on error, as with the unbounded listing.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param dir_path non-empty directory path to enumerate
+ * @param max_entries largest accepted number of entries
+ * @param out_names non-null buffer receiving packed entry name bytes
+ * @param out_entries non-null buffer receiving sorted FsDirEntry records
+ * @return the statuses of the unbounded listing, or STATUS_ERR_OVERFLOW past the limit
+ */
+[[nodiscard]] ExecStatus fs_list_bounded(
+    Arena* scratch,
+    ByteSlice dir_path,
+    u32 max_entries,
+    ByteBuffer* out_names,
+    ByteBuffer* out_entries
+) {
+    assert(scratch != nullptr);
+    assert(out_names != nullptr);
+    assert(out_entries != nullptr);
+    byte_buffer_clear(out_names);
+    byte_buffer_clear(out_entries);
+    if (dir_path.len == 0) {
+        return STATUS_ERR_INVALID;
+    }
+    DIR* dir = nullptr;
+    ExecStatus st = open_dir_stream(scratch, dir_path, &dir);
+    if (st != STATUS_OK) {
+        return st;
+    }
+    u32 seen = 0U;
+    while (st == STATUS_OK) {
+        errno = 0;
+        struct dirent* ent = readdir(dir);
+        if (ent == nullptr) {
+            if (errno != 0) {
+                st = STATUS_ERR_IO;
+            }
+            break;
+        }
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+        if (seen == max_entries) {
+            st = STATUS_ERR_OVERFLOW;
+            break;
+        }
+        seen += 1U;
+        st = append_dir_entry(dir, ent, out_names, out_entries);
+    }
+    closedir(dir);
+    if (st != STATUS_OK) {
+        byte_buffer_clear(out_names);
+        byte_buffer_clear(out_entries);
+        return st;
+    }
+    u64 count = byte_buffer_length(out_entries) / static_cast(u64, sizeof(FsDirEntry));
+    FsDirEntry* entry_ptr = reinterpret_cast(
+        FsDirEntry*, reinterpret_cast(void*, byte_buffer_mutable_data(out_entries))
+    );
+    sort_dir_entries(byte_buffer_data(out_names), entry_ptr, count);
+    return STATUS_OK;
+}
+
+/**
  * list all entries in dir_path excluding dot and dot-dot, sorted lexicographically by name.
  *
  * packs entry names contiguously into out_names and stores offset-length records in out_entries.
@@ -1368,45 +1438,7 @@ static ExecStatus append_dir_entry(
     ByteBuffer* out_names,
     ByteBuffer* out_entries
 ) {
-    assert(scratch != nullptr);
-    assert(out_names != nullptr);
-    assert(out_entries != nullptr);
-    byte_buffer_clear(out_names);
-    byte_buffer_clear(out_entries);
-    if (dir_path.len == 0) {
-        return STATUS_ERR_INVALID;
-    }
-    DIR* dir = nullptr;
-    ExecStatus st = open_dir_stream(scratch, dir_path, &dir);
-    if (st != STATUS_OK) {
-        return st;
-    }
-    while (st == STATUS_OK) {
-        errno = 0;
-        struct dirent* ent = readdir(dir);
-        if (ent == nullptr) {
-            if (errno != 0) {
-                st = STATUS_ERR_IO;
-            }
-            break;
-        }
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
-            continue;
-        }
-        st = append_dir_entry(dir, ent, out_names, out_entries);
-    }
-    closedir(dir);
-    if (st != STATUS_OK) {
-        byte_buffer_clear(out_names);
-        byte_buffer_clear(out_entries);
-        return st;
-    }
-    u64 count = byte_buffer_length(out_entries) / static_cast(u64, sizeof(FsDirEntry));
-    FsDirEntry* entry_ptr = reinterpret_cast(
-        FsDirEntry*, reinterpret_cast(void*, byte_buffer_mutable_data(out_entries))
-    );
-    sort_dir_entries(byte_buffer_data(out_names), entry_ptr, count);
-    return STATUS_OK;
+    return fs_list_bounded(scratch, dir_path, UINT32_MAX, out_names, out_entries);
 }
 
 /**
