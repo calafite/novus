@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -91,6 +91,7 @@ typedef struct {
     ExecStatus (*apply_edits)(void* context, u32 buffer_id, const ScriptTextEdit* edits, u32 count);
     ExecStatus (*save)(void* context, u32 buffer_id, bool force);
     ExecStatus (*open_file)(void* context, ByteSlice path, u32* out_buf_id);
+    ExecStatus (*language)(void* context, u32 buffer_id, ByteBuffer* out_name);
 } ScriptBufferPort;
 
 /**
@@ -121,6 +122,11 @@ typedef struct {
     ExecStatus (*subscribe_event)(void* context, ByteSlice event_name, u32 callback_id);
     ExecStatus (*map_key)(void* context, const ScriptKeySpec* spec, u32* out_map_id);
     void (*unmap_key)(void* context, u32 map_id);
+    ExecStatus (*local_time)(void* context, ByteSlice format, ByteBuffer* out_text);
+    ExecStatus (*read_file)(void* context, ByteSlice path, ByteBuffer* out_text);
+    ExecStatus (*list_dir)(void* context, ByteSlice path, ByteBuffer* out_names);
+    ExecStatus (*path_language)(void* context, ByteSlice path, ByteBuffer* out_name);
+    ExecStatus (*config_dir)(void* context, ByteBuffer* out_path);
 } ScriptHostPort;
 
 /**
@@ -161,6 +167,25 @@ typedef struct {
 } ScriptPluginPort;
 
 /**
+ * one snippet definition offered by a script.
+ */
+typedef struct {
+    ByteSlice name;
+    ByteSlice lang;
+    ByteSlice detail;
+    u32 callback_id;
+} ScriptSnippetSpec;
+
+/**
+ * snippet registration callbacks. a successful add transfers the callback to the
+ * host, which releases it when the definition is replaced or removed.
+ */
+typedef struct {
+    ExecStatus (*add)(void* context, const ScriptSnippetSpec* spec, u32* out_id);
+    void (*remove)(void* context, u32 snippet_id);
+} ScriptSnippetPort;
+
+/**
  * hexagonal adapter connecting a ScriptVm to its embedding host.
  */
 typedef struct {
@@ -170,6 +195,7 @@ typedef struct {
     ScriptHostPort host;
     ScriptUiPort ui;
     ScriptPluginPort plugin;
+    ScriptSnippetPort snippet;
 } ScriptPort;
 
 /**
@@ -188,7 +214,7 @@ typedef struct {
     if (port.apply_edits == nullptr || port.save == nullptr) {
         return false;
     }
-    return port.open_file != nullptr;
+    return port.open_file != nullptr && port.language != nullptr;
 }
 
 /**
@@ -214,7 +240,13 @@ typedef struct {
     if (port.subscribe_event == nullptr || port.map_key == nullptr) {
         return false;
     }
-    return port.unmap_key != nullptr;
+    if (port.unmap_key == nullptr || port.local_time == nullptr) {
+        return false;
+    }
+    if (port.read_file == nullptr || port.list_dir == nullptr) {
+        return false;
+    }
+    return port.path_language != nullptr && port.config_dir != nullptr;
 }
 
 /**
@@ -244,10 +276,13 @@ typedef struct {
 }
 
 /**
- * return true when all five scripting sub-ports have every required callback bound.
+ * return true when all six scripting sub-ports have every required callback bound.
  */
 [[nodiscard]] static inline bool script_port_valid(ScriptPort port) {
     if (!script_buffer_valid(port.buffer) || !script_view_valid(port.view)) {
+        return false;
+    }
+    if (port.snippet.add == nullptr || port.snippet.remove == nullptr) {
         return false;
     }
     if (!script_host_valid(port.host) || !script_ui_valid(port.ui)) {

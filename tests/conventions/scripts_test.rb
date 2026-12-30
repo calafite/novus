@@ -228,6 +228,16 @@ class ScriptsTest < Conventions::TestCase
     assert_includes bad.issues.first.message, '41 body lines'
   end
 
+  # treats a condition after a string literal as a modifier, not a new block.
+  def test_ruby_literal_modifier
+    guards = "raise ArgumentError, 'empty' unless total\n'none' if total.zero?\n"
+    method = "# adds entries.\ndef tally_items(total)\n#{guards}end\n"
+    filler = "# keeps the module long.\n" * 45
+    source = "module Outer\nmodule Inner\n#{method}#{filler}end\nend\n"
+    write_text('tools/ruby_modifier.rb', "#{RUBY_HEADER}#{source}")
+    assert_clean('--script-paths', 'tools/ruby_modifier.rb')
+  end
+
   # rejects banned and single-letter Ruby params while handling splat and keyword forms.
   def test_ruby_param_names
     write_text('tools/ruby_params_ok.rb', RUBY_HEADER + <<~RB)

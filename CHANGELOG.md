@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Snippets, accepted by typing `@name` in Insert mode: `Novus.snippet`, `Novus.snippet_file`, and
+  `Novus.snippet_dir`, plus a `snippets/` folder in the config directory whose files are loaded as
+  snippet text at startup. See [docs/plugins.md](docs/plugins.md#snippets).
+- Ruby primitives `Novus.time`, `Novus.read` (read-only, 1 MiB cap), `Novus.list_dir`,
+  `Novus.language_for`, `Novus.config_dir`, and `Novus::Buffer#language`.
+- Example plugin `docs/examples/plugins/headers.rb`.
+
+### Fixed
+
+- Reading a FIFO reports an error instead of blocking the editor.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

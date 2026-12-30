@@ -155,6 +155,7 @@ static mrb_value rb_error(mrb_state* mrb, mrb_value self) {
  * @return true when the command succeeds.
  */
 static mrb_value rb_exec(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     const char* raw = nullptr;
     mrb_int length = 0;
@@ -255,6 +256,7 @@ static mrb_value rb_novus_view(mrb_state* mrb, mrb_value self) {
  * @return Novus::Buffer for the opened or reused file.
  */
 static mrb_value rb_novus_open(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     const char* raw = nullptr;
     mrb_int length = 0;
@@ -277,6 +279,7 @@ static mrb_value rb_novus_open(mrb_state* mrb, mrb_value self) {
  * @return Novus::Buffer for the created scratch buffer.
  */
 static mrb_value rb_novus_scratch(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     const char* title_raw = nullptr;
     mrb_int title_len = 0;
@@ -378,6 +381,7 @@ static mrb_value rb_line_count(mrb_state* mrb, mrb_value self) {
  * @return nil.
  */
 static mrb_value rb_buffer_insert(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     mrb_int offset = 0;
     const char* raw = nullptr;
@@ -406,6 +410,7 @@ static mrb_value rb_buffer_insert(mrb_state* mrb, mrb_value self) {
  * @return nil.
  */
 static mrb_value rb_buffer_delete(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     mrb_int start = 0;
     mrb_int length = 0;
@@ -452,6 +457,7 @@ static mrb_value rb_cursor_offset(mrb_state* mrb, mrb_value self) {
  * @return nil.
  */
 static mrb_value rb_open_scratch(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     const char* title_raw = nullptr;
     mrb_int title_len = 0;
@@ -630,6 +636,7 @@ static bool unpack_edit_tuple(mrb_value item, ScriptTextEdit* out_edit) {
  * @return nil.
  */
 static mrb_value rb_buf_apply(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     mrb_value arr = mrb_nil_value();
     mrb_get_args(mrb, "A", &arr);
     mrb_int count_i = RARRAY_LEN(arr);
@@ -670,6 +677,7 @@ static mrb_value rb_buf_apply(mrb_state* mrb, mrb_value self) {
  * @return true on success.
  */
 static mrb_value rb_buf_save(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     mrb_bool force = false;
     mrb_get_args(mrb, "|b", &force);
     ScriptVm* vm = vm_from_mrb(mrb);
@@ -717,6 +725,7 @@ static mrb_value rb_view_cursor(mrb_state* mrb, mrb_value self) {
  * @return assigned offset integer.
  */
 static mrb_value rb_view_set_cursor(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     mrb_int offset = 0;
     mrb_get_args(mrb, "i", &offset);
     if (offset < 0) {
@@ -838,6 +847,7 @@ static bool unpack_selection(
  * @return self.
  */
 static mrb_value rb_view_set_sels(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     mrb_value arr = mrb_nil_value();
     mrb_get_args(mrb, "A", &arr);
     mrb_int count_i = RARRAY_LEN(arr);
@@ -917,6 +927,7 @@ void script_init_api(ScriptVm* vm) {
 
     define_mod_fns(mrb, mod);
     script_init_host_api(vm);
+    script_init_snippets(vm);
 
     mrb_define_method(mrb, buf_cls, "path", rb_buf_path, MRB_ARGS_NONE());
     mrb_define_method(mrb, buf_cls, "text", rb_buf_text, MRB_ARGS_NONE());

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "mruby_internal.h"
 
@@ -203,6 +203,7 @@ static const char* unpack_pick_list(
  * @return nil.
  */
 static mrb_value rb_command(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     const char* raw = nullptr;
     mrb_int length = 0;
@@ -233,6 +234,7 @@ static mrb_value rb_command(mrb_state* mrb, mrb_value self) {
  * @return nil.
  */
 static mrb_value rb_on(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     mrb_value event_value = mrb_nil_value();
     mrb_value block = mrb_nil_value();
@@ -265,6 +267,7 @@ static mrb_value rb_on(mrb_state* mrb, mrb_value self) {
  * @return integer map_id suitable for Novus.unmap.
  */
 static mrb_value rb_map(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     mrb_value mode_val = mrb_nil_value();
     const char* key_raw = nullptr;
@@ -324,6 +327,7 @@ static mrb_value rb_map(mrb_state* mrb, mrb_value self) {
  * @return nil.
  */
 static mrb_value rb_unmap(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     mrb_int map_id = 0;
     mrb_get_args(mrb, "i", &map_id);
@@ -343,6 +347,7 @@ static mrb_value rb_unmap(mrb_state* mrb, mrb_value self) {
  * @return nil.
  */
 static mrb_value rb_pick(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     mrb_value arr = mrb_nil_value();
     mrb_value block = mrb_nil_value();
@@ -532,6 +537,7 @@ static bool parse_plugin_meta(
  * @return initialized Novus::Plugin object on success.
  */
 static mrb_value rb_plugin(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     const char* name_raw = nullptr;
     mrb_int name_len = 0;
@@ -604,6 +610,7 @@ static mrb_value rb_plugin(mrb_state* mrb, mrb_value self) {
  * @return assigned value.
  */
 static mrb_value rb_plugin_option(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     mrb_value name_val = mrb_nil_value();
     mrb_value key_val = mrb_nil_value();
@@ -642,6 +649,7 @@ static mrb_value rb_plugin_option(mrb_state* mrb, mrb_value self) {
  * @return true on success.
  */
 static mrb_value rb_require_rel(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     static_cast(void, self);
     const char* raw = nullptr;
     mrb_int length = 0;
@@ -668,6 +676,7 @@ static mrb_value rb_require_rel(mrb_state* mrb, mrb_value self) {
  * @return nil.
  */
 static mrb_value rb_plug_unload(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     mrb_value block = mrb_nil_value();
     mrb_get_args(mrb, "&", &block);
     if (mrb_nil_p(block)) {
@@ -728,6 +737,7 @@ static mrb_value rb_plug_opt(mrb_state* mrb, mrb_value self) {
     if (status != STATUS_ERR_NOT_FOUND) {
         return raise_host_error(mrb, "failed to read plugin option");
     }
+    script_deny_expanding(mrb);
     ByteSlice val_slice = slice_empty();
     mrb_value pinned = encode_opt_val(mrb, def_val, &val_slice);
     static_cast(void, pinned);
@@ -778,6 +788,7 @@ static mrb_value rb_plug_cfg(mrb_state* mrb, mrb_value self) {
  * @return assigned value.
  */
 static mrb_value rb_plug_set_opt(mrb_state* mrb, mrb_value self) {
+    script_deny_expanding(mrb);
     mrb_value key_val = mrb_nil_value();
     mrb_value val_obj = mrb_nil_value();
     mrb_get_args(mrb, "oo", &key_val, &val_obj);

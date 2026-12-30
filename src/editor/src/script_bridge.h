@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -50,14 +50,15 @@ void script_bridge_destroy(Workspace* workspace);
 );
 
 /**
- * discover startup plugins and then load init.rb from the user config directory.
+ * load the snippets folder, the startup plugins, and then init.rb from the user
+ * config directory, so that later definitions override earlier ones.
  *
- * silently returns STATUS_OK when neither plugins nor init.rb exist, when config
+ * silently returns STATUS_OK when none of the three exist, when config
  * environment variables are unset, or when mruby support is disabled.
  *
  * @param workspace non-null workspace handle.
  * @param scratch temporary arena used for path resolution and file reads.
- * @return success status STATUS_OK, STATUS_ERR_OOM on OOM, or init.rb error status.
+ * @return success status STATUS_OK, STATUS_ERR_OOM on OOM, or the first stage error.
  */
 [[nodiscard]] ExecStatus script_bridge_load_startup(Workspace* workspace, Arena* scratch);
 

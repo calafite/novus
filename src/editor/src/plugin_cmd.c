@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #include "plugin_mgr.h"
 #include "script_bridge.h"
@@ -414,12 +414,142 @@ static ExecStatus cmd_plugin_reload(void* user_data, const ExCmdCtx* context) {
 }
 
 /**
- * discover startup plugins and then load init.rb from the user config directory.
+ * replace path with a name inside the configuration directory.
+ *
+ * @param path destination, cleared first.
+ * @param cfg_dir configuration directory ending in a slash.
+ * @param leaf entry name.
+ * @return success or an allocation error.
+ */
+[[nodiscard]] static ExecStatus config_entry(ByteBuffer* path, ByteSlice cfg_dir, ByteSlice leaf) {
+    byte_buffer_clear(path);
+    TRY(byte_buffer_append(path, cfg_dir));
+    return byte_buffer_append(path, leaf);
+}
+
+/**
+ * report whether a path is a directory, following a symlink.
+ *
+ * @param scratch temporary arena for filesystem calls.
+ * @param path candidate path.
+ * @param out_is_dir destination for the result, false for anything unreadable.
+ * @return success or an allocation error.
+ */
+[[nodiscard]] static ExecStatus is_folder(Arena* scratch, ByteBuffer* path, bool* out_is_dir) {
+    *out_is_dir = false;
+    FsKind kind = FS_KIND_NONE;
+    ExecStatus status = fs_path_kind(scratch, byte_buffer_slice(path), &kind);
+    if (status == STATUS_OK && kind == FS_KIND_SYMLINK) {
+        ByteBuffer* real = nullptr;
+        TRY(byte_buffer_create(byte_buffer_allocator(path), 0U, &real));
+        status = fs_resolve_path(scratch, byte_buffer_slice(path), real);
+        if (status == STATUS_OK) {
+            status = fs_path_kind(scratch, byte_buffer_slice(real), &kind);
+        }
+        byte_buffer_destroy(real);
+    }
+    if (status == STATUS_ERR_OOM) {
+        return status;
+    }
+    *out_is_dir = status == STATUS_OK && kind == FS_KIND_DIR;
+    return STATUS_OK;
+}
+
+/**
+ * define a snippet per file in the snippets folder, if there is one. an absent
+ * folder does not start the runtime, and Ruby reads the location itself so no
+ * path is spliced into source.
+ *
+ * @param workspace non-null workspace handle.
+ * @param scratch temporary arena for filesystem calls.
+ * @param folder path of the snippets folder.
+ * @return success, or a runtime, script, or allocation error.
+ */
+[[nodiscard]] static ExecStatus load_snippets(
+    Workspace* workspace,
+    Arena* scratch,
+    ByteBuffer* folder
+) {
+    bool present = false;
+    TRY(is_folder(scratch, folder, &present));
+    if (!present) {
+        return STATUS_OK;
+    }
+    TRY(script_ensure_bridge(workspace));
+    return script_vm_eval(
+        workspace->script->vm, SLICE_LIT("Novus.snippet_dir(\"#{Novus.config_dir}/snippets\")")
+    );
+}
+
+/**
+ * load init.rb from the configuration directory, if it is a regular file.
+ *
+ * @param workspace non-null workspace handle.
+ * @param scratch temporary arena for filesystem calls.
+ * @param path path of init.rb.
+ * @return success when absent or loaded, or the load error.
+ */
+[[nodiscard]] static ExecStatus load_init(
+    Workspace* workspace,
+    Arena* scratch,
+    const ByteBuffer* path
+) {
+    FsKind kind = FS_KIND_NONE;
+    TRY(fs_path_kind(scratch, byte_buffer_slice(path), &kind));
+    if (kind != FS_KIND_FILE) {
+        return STATUS_OK;
+    }
+    return plugin_mgr_load_path(workspace, scratch, byte_buffer_slice(path));
+}
+
+/**
+ * run the three startup stages so that later definitions override earlier ones.
+ * a failing stage does not stop the next one, except when memory runs out.
+ *
+ * @param workspace non-null workspace handle.
+ * @param scratch temporary arena for filesystem calls.
+ * @param cfg_dir configuration directory ending in a slash.
+ * @param path working buffer for the stage paths.
+ * @return success status STATUS_OK, STATUS_ERR_OOM on OOM, or the first stage error.
+ */
+[[nodiscard]] static ExecStatus load_stages(
+    Workspace* workspace,
+    Arena* scratch,
+    ByteSlice cfg_dir,
+    ByteBuffer* path
+) {
+    TRY(config_entry(path, cfg_dir, SLICE_LIT("snippets")));
+    const ExecStatus snippet_st = load_snippets(workspace, scratch, path);
+    if (snippet_st == STATUS_ERR_OOM) {
+        return snippet_st;
+    }
+    TRY(config_entry(path, cfg_dir, SLICE_LIT("plugins")));
+    const ExecStatus plugin_st =
+        script_bridge_discover_dir(workspace, scratch, byte_buffer_slice(path));
+    if (plugin_st == STATUS_ERR_OOM) {
+        return plugin_st;
+    }
+    TRY(config_entry(path, cfg_dir, SLICE_LIT("init.rb")));
+    const ExecStatus init_st = load_init(workspace, scratch, path);
+    if (init_st == STATUS_ERR_OOM) {
+        return init_st;
+    }
+    if (snippet_st != STATUS_OK) {
+        return snippet_st;
+    }
+    if (plugin_st != STATUS_OK) {
+        return plugin_st;
+    }
+    return init_st;
+}
+
+/**
+ * load the snippets folder, the startup plugins, and then init.rb from the user
+ * config directory.
  *
  * @param workspace non-null workspace handle.
  * @param scratch temporary arena used for path resolution and file reads.
- * @return success status STATUS_OK, STATUS_ERR_OOM on OOM, or the first discovery or init.rb
- * error.
+ * @return success status STATUS_OK, STATUS_ERR_OOM on OOM, or the first stage error.
  */
 [[nodiscard]] ExecStatus script_bridge_load_startup(Workspace* workspace, Arena* scratch) {
     assert(workspace != nullptr);
@@ -429,51 +559,19 @@ static ExecStatus cmd_plugin_reload(void* user_data, const ExCmdCtx* context) {
     }
     ByteBuffer* cfg_dir = nullptr;
     TRY(byte_buffer_create(workspace->allocator, 0U, &cfg_dir));
-    ExecStatus status = fs_config_dir(cfg_dir);
-    if (status == STATUS_ERR_NOT_FOUND) {
-        byte_buffer_destroy(cfg_dir);
-        return STATUS_OK;
-    }
     ByteBuffer* path = nullptr;
+    ExecStatus status = fs_config_dir(cfg_dir);
     if (status == STATUS_OK) {
         status = byte_buffer_create(workspace->allocator, 0U, &path);
     }
     if (status == STATUS_OK) {
-        status = byte_buffer_append(path, byte_buffer_slice(cfg_dir));
-    }
-    if (status == STATUS_OK) {
-        status = byte_buffer_append(path, SLICE_LIT("plugins"));
-    }
-    if (status != STATUS_OK) {
-        byte_buffer_destroy(path);
-        byte_buffer_destroy(cfg_dir);
-        return status;
-    }
-    ExecStatus first_err = script_bridge_discover_dir(workspace, scratch, byte_buffer_slice(path));
-    ExecStatus init_st = STATUS_OK;
-    if (first_err != STATUS_ERR_OOM) {
-        byte_buffer_clear(path);
-        init_st = byte_buffer_append(path, byte_buffer_slice(cfg_dir));
-        if (init_st == STATUS_OK) {
-            init_st = byte_buffer_append(path, SLICE_LIT("init.rb"));
-        }
-        FsKind kind = FS_KIND_NONE;
-        if (init_st == STATUS_OK) {
-            init_st = fs_path_kind(scratch, byte_buffer_slice(path), &kind);
-        }
-        if (init_st == STATUS_OK && kind == FS_KIND_FILE) {
-            init_st = plugin_mgr_load_path(workspace, scratch, byte_buffer_slice(path));
-        }
+        status = load_stages(workspace, scratch, byte_buffer_slice(cfg_dir), path);
+    } else if (status == STATUS_ERR_NOT_FOUND) {
+        status = STATUS_OK;
     }
     byte_buffer_destroy(path);
     byte_buffer_destroy(cfg_dir);
-    if (init_st == STATUS_ERR_OOM) {
-        return STATUS_ERR_OOM;
-    }
-    if (first_err != STATUS_OK) {
-        return first_err;
-    }
-    return init_st;
+    return status;
 }
 
 /**

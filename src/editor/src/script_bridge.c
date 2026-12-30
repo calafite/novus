@@ -16,6 +16,7 @@
 #include "ex.h"
 #include "ex_internal.h"
 #include "plugin_mgr.h"
+#include "script_snippets.h"
 #include "script/script.h"
 #include "script/script_port.h"
 #include "selection/selection.h"
@@ -761,7 +762,7 @@ static ExecStatus bridge_open_scratch(
  * @return initialized ScriptPort callback table.
  */
 static ScriptPort build_script_port(Workspace* workspace) {
-    return (ScriptPort){
+    ScriptPort port = {
         .context = workspace,
         .buffer = {
             .info = bridge_buf_info,
@@ -805,6 +806,8 @@ static ScriptPort build_script_port(Workspace* workspace) {
             .set_named_opt = plugin_mgr_set_named,
         },
     };
+    script_snippets_bind(&port);
+    return port;
 }
 
 /**

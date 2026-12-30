@@ -971,6 +971,21 @@ bool ws_try_quit(Workspace* workspace, bool confirmed);
 );
 
 /**
+ * name the language a file path would be highlighted as, using the same
+ * declared grammars and built-in lexers as an open buffer without reading it.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param path file path, which need not exist.
+ * @param out_name destination for a borrowed language name.
+ * @return true when the path is recognised.
+ */
+[[nodiscard]] bool ws_path_language(
+    const Workspace* workspace,
+    ByteSlice path,
+    ByteSlice* out_name
+);
+
+/**
  * refresh indentation and auto-pair options across all open buffers from language config.
  *
  * @param workspace non-null workspace handle.

@@ -20,6 +20,7 @@
 #include "script_bridge.h"
 #include "script_internal.h"
 #include "selection/selection.h"
+#include "snippet.h"
 #include "term/input.h"
 #include "test_harness.h"
 #include "workspace_internal.h"
@@ -1166,6 +1167,165 @@ static void test_startup_disc_err(void) {
 }
 
 /**
+ * a workspace with a disposable directory holding one plugin file.
+ */
+typedef struct {
+    FaultAllocator fault;
+    Arena* frame;
+    Workspace* ws;
+    ByteBuffer* root;
+    ByteBuffer* file;
+} SnippetPlugin;
+
+/**
+ * create the workspace and write the plugin file.
+ *
+ * @param env destination environment.
+ * @param source plugin source in Ruby.
+ */
+static void snippet_plugin_init(SnippetPlugin* env, const char* source) {
+    fault_allocator_init(&env->fault, nullptr);
+    TEST_ASSERT(arena_create(ARENA_CAP, &env->frame) == STATUS_OK);
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(
+        ws_create(fault_allocator_iface(&env->fault), env->frame, open, &env->ws) == STATUS_OK
+    );
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &env->root) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &env->file) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(env->frame, env->root) == STATUS_OK);
+    join_path(env->root, "snips.rb", env->file);
+    write_file(env->frame, byte_buffer_slice(env->file), source);
+}
+
+/**
+ * remove the plugin file and verify the workspace releases everything.
+ *
+ * @param env environment to destroy.
+ */
+static void snippet_plugin_destroy(SnippetPlugin* env) {
+    static_cast(void, fs_unlink(env->frame, byte_buffer_slice(env->file)));
+    static_cast(void, fs_remove_dir(env->frame, byte_buffer_slice(env->root)));
+    byte_buffer_destroy(env->file);
+    byte_buffer_destroy(env->root);
+    ws_destroy(env->ws);
+    arena_destroy(env->frame);
+    TEST_ASSERT(fault_allocator_is_clean(&env->fault));
+}
+
+/**
+ * count the active definitions with a name.
+ *
+ * @param workspace workspace holding the registry.
+ * @param name snippet name.
+ * @return number of definitions.
+ */
+static u32 snippet_count(const Workspace* workspace, const char* name) {
+    u32 index = 0U;
+    u32 count = 0U;
+    SnipView view = { 0 };
+    while (snip_reg_next_any(workspace->snippets, &index, &view)) {
+        if (slice_eq(view.name, slice_from_cstr(name))) {
+            count += 1U;
+        }
+    }
+    return count;
+}
+
+/**
+ * return the block behind the definition offered in an unclassified buffer.
+ *
+ * @param workspace workspace holding the registry.
+ * @param name snippet name.
+ * @return callback id, or zero when the name is not offered.
+ */
+static u32 snippet_token(const Workspace* workspace, const char* name) {
+    u32 index = 0U;
+    SnipView view = { 0 };
+    while (snip_reg_next(workspace->snippets, slice_empty(), &index, &view)) {
+        if (slice_eq(view.name, slice_from_cstr(name))) {
+            return view.token;
+        }
+    }
+    return 0U;
+}
+
+/**
+ * report whether the runtime no longer holds a block.
+ *
+ * @param workspace workspace holding the runtime.
+ * @param token callback id.
+ * @return true when the block was released.
+ */
+static bool block_released(const Workspace* workspace, u32 token) {
+    return script_vm_invoke(workspace->script->vm, token, slice_empty()) == STATUS_ERR_NOT_FOUND;
+}
+
+/**
+ * verify reload replaces a plugin's snippets and unload removes them.
+ */
+static void test_snippet_reload_unload(void) {
+    SnippetPlugin env = { 0 };
+    snippet_plugin_init(
+        &env, "Novus.plugin('snips') do |_p|\n"
+              "  Novus.snippet('sig') { 'a' }\n"
+              "  Novus.snippet('two', language: %w[c python]) { 'b' }\n"
+              "end\n"
+    );
+    ByteSlice path = byte_buffer_slice(env.file);
+    TEST_ASSERT(exec_with_arg(env.ws, env.frame, "plugin-load ", path) == STATUS_OK);
+    const u32 first = snippet_token(env.ws, "sig");
+    TEST_ASSERT(first != 0U && snippet_count(env.ws, "two") == 2U);
+
+    TEST_ASSERT(ex_exec_line(env.ws, env.frame, SLICE_LIT("plugin-reload snips")) == STATUS_OK);
+    TEST_ASSERT(snippet_count(env.ws, "sig") == 1U && snippet_count(env.ws, "two") == 2U);
+    const u32 second = snippet_token(env.ws, "sig");
+    TEST_ASSERT(second != first && block_released(env.ws, first));
+
+    TEST_ASSERT(ex_exec_line(env.ws, env.frame, SLICE_LIT("plugin-unload snips")) == STATUS_OK);
+    TEST_ASSERT(snippet_count(env.ws, "sig") == 0U && snippet_count(env.ws, "two") == 0U);
+    TEST_ASSERT(block_released(env.ws, second));
+    snippet_plugin_destroy(&env);
+}
+
+/**
+ * verify a plugin block that raises leaves no snippet behind.
+ */
+static void test_snippet_rollback(void) {
+    SnippetPlugin env = { 0 };
+    snippet_plugin_init(
+        &env, "Novus.plugin('snips') do |_p|\n"
+              "  Novus.snippet('sig') { 'a' }\n"
+              "  raise 'boom_load'\n"
+              "end\n"
+    );
+    ByteSlice path = byte_buffer_slice(env.file);
+    TEST_ASSERT(exec_with_arg(env.ws, env.frame, "plugin-load ", path) == STATUS_ERR_INVALID);
+    TEST_ASSERT(snippet_count(env.ws, "sig") == 0U);
+    snippet_plugin_destroy(&env);
+}
+
+/**
+ * verify unloading a plugin reveals the definition it was shadowing.
+ */
+static void test_snippet_reveal(void) {
+    SnippetPlugin env = { 0 };
+    snippet_plugin_init(&env, "Novus.plugin('snips') { |_p| Novus.snippet('sig') { 'plugin' } }\n");
+    TEST_ASSERT(script_ensure_bridge(env.ws) == STATUS_OK);
+    TEST_ASSERT(
+        script_vm_eval(env.ws->script->vm, SLICE_LIT("Novus.snippet('sig') { 'base' }"))
+        == STATUS_OK
+    );
+    const u32 base = snippet_token(env.ws, "sig");
+    ByteSlice path = byte_buffer_slice(env.file);
+    TEST_ASSERT(exec_with_arg(env.ws, env.frame, "plugin-load ", path) == STATUS_OK);
+    TEST_ASSERT(snippet_count(env.ws, "sig") == 2U && snippet_token(env.ws, "sig") != base);
+    TEST_ASSERT(ex_exec_line(env.ws, env.frame, SLICE_LIT("plugin-unload snips")) == STATUS_OK);
+    TEST_ASSERT(snippet_count(env.ws, "sig") == 1U && snippet_token(env.ws, "sig") == base);
+    TEST_ASSERT(!block_released(env.ws, base));
+    snippet_plugin_destroy(&env);
+}
+
+/**
  * run all Ruby plugin lifecycle unit tests.
  *
  * @return zero on success.
@@ -1186,6 +1346,9 @@ int main(void) {
         { "discover_skips_broken_init_symlink", test_broken_symlink },
         { "startup_preserves_discover_error", test_startup_disc_err },
         { "example_plugins", test_example_plugins },
+        { "snippet_reload_unload", test_snippet_reload_unload },
+        { "snippet_rollback", test_snippet_rollback },
+        { "snippet_reveal", test_snippet_reveal },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

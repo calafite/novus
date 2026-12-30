@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -12,6 +12,15 @@
 #include "script/script_port.h"
 
 typedef struct ScriptVm ScriptVm;
+
+/**
+ * result of a snippet block: the text to insert, written to a caller-owned
+ * buffer, and the byte offset of the cursor inside it.
+ */
+typedef struct {
+    ByteBuffer* text;
+    u64 cursor;
+} ScriptExpansion;
 
 /**
  * report whether this build includes the embedded mruby scripting runtime.
@@ -96,3 +105,16 @@ void script_vm_destroy(ScriptVm* vm);
  * @param callback_id identifier previously registered with the host.
  */
 void script_vm_release_callback(ScriptVm* vm, u32 callback_id);
+
+/**
+ * run a registered snippet block and copy its result out of the runtime.
+ *
+ * editing, registration, and layout calls made by the block raise in Ruby.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @param callback_id nonzero identifier of the snippet block.
+ * @param out destination with a non-null text buffer.
+ * @return success, STATUS_ERR_NOT_FOUND if the block is absent or mruby is disabled,
+ * STATUS_ERR_INVALID after reporting a Ruby error, or an allocation error.
+ */
+[[nodiscard]] ExecStatus script_vm_expand(ScriptVm* vm, u32 callback_id, ScriptExpansion* out);

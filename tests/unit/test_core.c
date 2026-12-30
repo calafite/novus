@@ -7,6 +7,8 @@
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
+#include "core/clock.h"
+#include "core/fs.h"
 #include "core/mem.h"
 #include "core/pages.h"
 #include "core/scheduler.h"
@@ -20,6 +22,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct {
     u64 src_offset;
@@ -1220,6 +1225,100 @@ static void test_oom_page_list(void) {
 }
 
 /**
+ * verify local time formatting expands directives into a cleared buffer.
+ */
+static void test_clock_format(void) {
+    ByteBuffer* out = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &out) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(out, SLICE_LIT("stale")) == STATUS_OK);
+    TEST_ASSERT(clock_format_local(SLICE_LIT("a%%b"), out) == STATUS_OK);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(out), SLICE_LIT("a%b")));
+    TEST_ASSERT(clock_format_local(SLICE_LIT("%Y-%m-%d"), out) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_length(out) == 10U);
+    TEST_ASSERT(clock_format_local(slice_empty(), out) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_length(out) == 0U);
+    byte_buffer_destroy(out);
+}
+
+/**
+ * verify time formats with a NUL or unbounded output are rejected.
+ */
+static void test_clock_rejects(void) {
+    ByteBuffer* out = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &out) == STATUS_OK);
+    const u8 nul[3] = { 'a', 0U, 'b' };
+    TEST_ASSERT(clock_format_local(slice_from_parts(nul, 3U), out) == STATUS_ERR_INVALID);
+    u8 wide[CLOCK_FORMAT_MAX + 1U];
+    memset(wide, 'x', sizeof(wide));
+    TEST_ASSERT(
+        clock_format_local(slice_from_parts(wide, sizeof(wide)), out) == STATUS_ERR_OVERFLOW
+    );
+    TEST_ASSERT(clock_format_local(SLICE_LIT("%300d"), out) == STATUS_ERR_OVERFLOW);
+    byte_buffer_destroy(out);
+}
+
+/**
+ * verify reading a fifo with no writer fails at once instead of blocking.
+ */
+static void test_read_fifo(void) {
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
+    ByteBuffer* path = nullptr;
+    ByteBuffer* data = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &data) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, path) == STATUS_OK);
+    u64 dir_len = byte_buffer_length(path);
+    TEST_ASSERT(byte_buffer_append(path, SLICE_LIT("/pipe")) == STATUS_OK);
+    const char* cpath = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(path), &cpath) == STATUS_OK);
+    TEST_ASSERT(mkfifo(cpath, 0600U) == 0);
+    alarm(5U);
+    ExecStatus status = fs_read_prefix(scratch, byte_buffer_slice(path), 16U, data);
+    alarm(0U);
+    TEST_ASSERT(status == STATUS_ERR_INVALID);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(path, dir_len) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    byte_buffer_destroy(data);
+    byte_buffer_destroy(path);
+    arena_destroy(scratch);
+}
+
+/**
+ * verify a bounded directory listing rejects one entry past its limit.
+ */
+static void test_list_bounded(void) {
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 14, &scratch) == STATUS_OK);
+    ByteBuffer* path = nullptr;
+    ByteBuffer* names = nullptr;
+    ByteBuffer* entries = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &names) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &entries) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, path) == STATUS_OK);
+    u64 dir_len = byte_buffer_length(path);
+    TEST_ASSERT(byte_buffer_append(path, SLICE_LIT("/a")) == STATUS_OK);
+    TEST_ASSERT(fs_create_file(scratch, byte_buffer_slice(path), 0600U) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(path, dir_len) == STATUS_OK);
+    ByteSlice dir = byte_buffer_slice(path);
+    TEST_ASSERT(fs_list_bounded(scratch, dir, 1U, names, entries) == STATUS_OK);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(names), SLICE_LIT("a")));
+    TEST_ASSERT(fs_list_bounded(scratch, dir, 0U, names, entries) == STATUS_ERR_OVERFLOW);
+    TEST_ASSERT(byte_buffer_length(names) == 0U);
+    TEST_ASSERT(byte_buffer_length(entries) == 0U);
+    TEST_ASSERT(byte_buffer_append(path, SLICE_LIT("/a")) == STATUS_OK);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(path, dir_len) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    byte_buffer_destroy(entries);
+    byte_buffer_destroy(names);
+    byte_buffer_destroy(path);
+    arena_destroy(scratch);
+}
+
+/**
  * run all core library unit tests.
  *
  * @return zero on success
@@ -1244,6 +1343,10 @@ int main(void) {
         { "byte_buffer", test_byte_buffer },
         { "mapped_buf", test_mapped_buf },
         { "task_scheduler_core", test_task_scheduler_core },
+        { "clock_format_local", test_clock_format },
+        { "clock_format_rejects", test_clock_rejects },
+        { "read_fifo_does_not_block", test_read_fifo },
+        { "list_dir_entry_limit", test_list_bounded },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

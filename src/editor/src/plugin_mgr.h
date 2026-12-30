@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-29
  */
 #pragma once
 
@@ -102,6 +102,16 @@ void plugin_mgr_destroy(PluginManager* mgr);
  * @return success status STATUS_OK, or a not-found, overflow, or allocation error.
  */
 [[nodiscard]] ExecStatus plugin_mgr_track_map(PluginManager* mgr, u32 plugin_id, u32 map_id);
+
+/**
+ * record a snippet definition id as owned by plugin_id.
+ *
+ * @param mgr non-null plugin manager handle.
+ * @param plugin_id nonzero owning plugin identifier.
+ * @param snippet_id registry definition identifier.
+ * @return success status STATUS_OK, or a not-found, overflow, or allocation error.
+ */
+[[nodiscard]] ExecStatus plugin_mgr_track_snip(PluginManager* mgr, u32 plugin_id, u32 snippet_id);
 
 /**
  * begin loading a plugin declared via Novus.plugin and push its active scope.
