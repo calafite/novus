@@ -92,7 +92,7 @@ jobs:
           test -n "${imported_floor}"
           python3 -c 'import sys; floor=tuple(map(int,sys.argv[1].split("."))); imported=tuple(map(int,sys.argv[2].split("."))); sys.exit(imported > floor)' "${runtime_floor}" "${imported_floor}"
           test -f "${scratch}/${name}/usr/share/man/man1/novus.1"
-          for doc in README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md DEVELOPMENT.md \
+          for doc in README.md CHANGELOG.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md DEVELOPMENT.md \
             docs/getting-started.md docs/troubleshooting.md docs/building.md; do
             test -f "${scratch}/${name}/usr/share/doc/novus/${doc}"
           done
