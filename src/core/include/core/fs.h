@@ -77,24 +77,25 @@ typedef enum : u8 {
 [[nodiscard]] ExecStatus fs_resolve_path(Arena* scratch, ByteSlice path, ByteBuffer* out_real_path);
 
 /**
- * open an existing file for reading with close-on-exec enabled.
+ * open an existing regular file for reading without blocking on special files.
  *
  * @param scratch non-null arena used for temporary path null-termination
  * @param path path to the file to open
  * @param out_descriptor non-null output receiving the open file descriptor
- * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when missing, or
- * STATUS_ERR_IO on open failure
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when missing,
+ * STATUS_ERR_INVALID for a nonregular file, or STATUS_ERR_IO on open or stat failure
  */
 [[nodiscard]] ExecStatus fs_open_read(Arena* scratch, ByteSlice path, i32* out_descriptor);
 
 /**
- * open or create a file for write-only in-place updates with close-on-exec enabled.
+ * open or create a regular file for in-place updates without blocking on special files.
  *
  * @param scratch non-null arena used for temporary path null-termination
  * @param path destination file path
  * @param create_mode permission bits masked to 07777 when creating a new file
  * @param out_descriptor non-null output receiving the open file descriptor
- * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on open failure
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for a nonregular file,
+ * or STATUS_ERR_IO on open or stat failure
  */
 [[nodiscard]] ExecStatus fs_open_inplace(
     Arena* scratch,
@@ -132,6 +133,15 @@ typedef enum : u8 {
  * @return execution status; STATUS_OK on success, or STATUS_ERR_IO on write failure or zero write
  */
 [[nodiscard]] ExecStatus fs_write_all(i32 descriptor, ByteSlice data);
+
+/**
+ * restore permission bits on an open file after writing.
+ *
+ * @param descriptor open file descriptor
+ * @param mode permission and special bits to restore
+ * @return execution status; STATUS_OK on success or STATUS_ERR_IO on failure
+ */
+[[nodiscard]] ExecStatus fs_set_mode(i32 descriptor, u32 mode);
 
 /**
  * truncate or extend an open file to exact byte size, retrying on EINTR.

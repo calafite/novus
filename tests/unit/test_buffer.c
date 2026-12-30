@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-14
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
 #include "buffer/observer.h"
@@ -15,6 +15,8 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "test_harness.h"
+
+#include <sys/stat.h>
 
 /**
  * verify buffer invariants and confirm its full contents match expected.
@@ -304,7 +306,124 @@ static void write_pattern_file(Arena* scratch, ByteSlice path, u64 size, ByteBuf
 }
 
 /**
- * verify saving a mapped hard-linked file writes in place and preserves undo content.
+ * retain edited text and undo history after an external truncation.
+ */
+static void test_truncated_source(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    ByteBuffer* original = nullptr;
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &steps) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("large")) == STATUS_OK);
+    ByteSlice filename = byte_buffer_slice(path);
+    write_pattern_file(scratch, filename, 262144, &original);
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), scratch, filename, 262144, &buffer) == STATUS_OK
+    );
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edit") }, nullptr)
+        == STATUS_OK
+    );
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(scratch, filename, 0644, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_truncate(descriptor, 0) == STATUS_OK);
+    fs_close(descriptor);
+    TEST_ASSERT(buffer_undo(buffer, steps) == STATUS_OK);
+    assert_buffer_eq(buffer, byte_buffer_slice(original));
+    TEST_ASSERT(buffer_redo(buffer, steps) == STATUS_OK);
+    u8 text[4] = { 0 };
+    TEST_ASSERT(buffer_read(buffer, 0, 4, text) == STATUS_OK);
+    TEST_ASSERT(slice_eq(slice_from_parts(text, 4), SLICE_LIT("edit")));
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, filename) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(steps);
+    byte_buffer_destroy(original);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/**
+ * reject a forced save to a pipe without waiting for a reader.
+ */
+static void test_save_fifo(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("pipe")) == STATUS_OK);
+    const char* name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(path), &name) == STATUS_OK);
+    TEST_ASSERT(mkfifo(name, 0600) == 0);
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    alarm(2);
+    ExecStatus status = buffer_save(buffer, scratch, byte_buffer_slice(path), true);
+    alarm(0);
+    TEST_ASSERT(status == STATUS_ERR_INVALID);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/**
+ * set special permission bits on the file used by the hard-link save test.
+ *
+ * @param scratch arena for the temporary path string
+ * @param path path to the file
+ */
+static void set_special_mode(Arena* scratch, ByteSlice path) {
+    const char* name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, path, &name) == STATUS_OK);
+    TEST_ASSERT(chmod(name, 04755) == 0);
+}
+
+/**
+ * preserve special permission bits when replacing a single-link file.
+ */
+static void test_atomic_mode(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    ByteBuffer* original = nullptr;
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, directory) == STATUS_OK);
+    TEST_ASSERT(join_path(path, byte_buffer_slice(directory), SLICE_LIT("mode")) == STATUS_OK);
+    ByteSlice filename = byte_buffer_slice(path);
+    write_pattern_file(scratch, filename, 10, &original);
+    set_special_mode(scratch, filename);
+    TEST_ASSERT(buffer_open_file(test_allocator(), scratch, filename, 4096, &buffer) == STATUS_OK);
+    TEST_ASSERT(buffer_save(buffer, scratch, slice_empty(), false) == STATUS_OK);
+    FileStat saved = { 0 };
+    TEST_ASSERT(fs_stat_path(scratch, filename, &saved) == STATUS_OK);
+    TEST_ASSERT((saved.mode & 07777U) == 04755U);
+    buffer_destroy(buffer);
+    TEST_ASSERT(fs_unlink(scratch, filename) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(original);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
+    arena_destroy(scratch);
+}
+
+/**
+ * verify saving a hard-linked file writes in place and preserves undo content.
  *
  * @param scratch scratch arena for filesystem helpers
  * @param big_path primary path to the large mapped file
@@ -316,6 +435,7 @@ static void check_hardlink_save(Arena* scratch, ByteSlice big_path, ByteSlice pe
     write_pattern_file(scratch, big_path, BIG_LEN, &big_data);
 
     TEST_ASSERT(fs_create_hardlink(scratch, big_path, peer_path) == STATUS_OK);
+    set_special_mode(scratch, big_path);
     FileStat peer_before = { 0 };
     TEST_ASSERT(fs_stat_path(scratch, peer_path, &peer_before) == STATUS_OK);
     TEST_ASSERT(peer_before.nlink == 2);
@@ -324,7 +444,7 @@ static void check_hardlink_save(Arena* scratch, ByteSlice big_path, ByteSlice pe
     TEST_ASSERT(
         buffer_open_file(test_allocator(), scratch, big_path, 4096ULL, &buffer) == STATUS_OK
     );
-    TEST_ASSERT(buffer_is_mapped(buffer));
+    TEST_ASSERT(!buffer_is_mapped(buffer));
     TEST_ASSERT(
         buffer_apply_edit(
             buffer, (BufferApplySpec){ .delete_length = 5, .text = slice_from_cstr("HEAD1") },
@@ -350,6 +470,7 @@ static void check_hardlink_save(Arena* scratch, ByteSlice big_path, ByteSlice pe
     FileStat peer_after = { 0 };
     TEST_ASSERT(fs_stat_path(scratch, peer_path, &peer_after) == STATUS_OK);
     TEST_ASSERT(peer_after.ino == peer_before.ino);
+    TEST_ASSERT((peer_after.mode & 07777U) == (peer_before.mode & 07777U));
     TEST_ASSERT(peer_after.size == BIG_LEN + 1ULL);
 
     ByteBuffer* steps = nullptr;
@@ -997,6 +1118,9 @@ int main(void) {
     const TestCase cases[] = {
         { "open_edit_noop_and_branching", test_edit_noop_branch },
         { "undo_limit_and_compaction", test_undo_cap_compact },
+        { "truncated_source", test_truncated_source },
+        { "save_fifo", test_save_fifo },
+        { "atomic_mode", test_atomic_mode },
         { "smart_atomic_save_suite", test_atomic_save },
         { "text_source_slice", test_text_source_slice },
         { "text_source_buffer_parity", test_source_buffer_parity },

@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Make the `:languages` report clean after opening it.
+- Keep editable file contents in owned memory so external truncation cannot crash the editor.
+- Reject special files on save without waiting for a FIFO reader.
 - Reading a FIFO reports an error instead of blocking the editor.
 - A Ruby error inside a nested `:eval` no longer unwinds past the editor code that ran it.
 

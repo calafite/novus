@@ -1299,6 +1299,32 @@ static void test_read_fifo(void) {
 }
 
 /**
+ * reject a pipe opened as an editable source without waiting for a writer.
+ */
+static void test_open_fifo(void) {
+    Arena* scratch = nullptr;
+    ByteBuffer* path = nullptr;
+    TEST_ASSERT(arena_create(4096, &scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(scratch, path) == STATUS_OK);
+    u64 length = byte_buffer_length(path);
+    TEST_ASSERT(byte_buffer_append(path, SLICE_LIT("/pipe")) == STATUS_OK);
+    const char* name = nullptr;
+    TEST_ASSERT(arena_push_cstr(scratch, byte_buffer_slice(path), &name) == STATUS_OK);
+    TEST_ASSERT(mkfifo(name, 0600) == 0);
+    i32 descriptor = -1;
+    alarm(2);
+    ExecStatus status = fs_open_read(scratch, byte_buffer_slice(path), &descriptor);
+    alarm(0);
+    TEST_ASSERT(status == STATUS_ERR_INVALID);
+    TEST_ASSERT(fs_unlink(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(path, length) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(scratch, byte_buffer_slice(path)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    arena_destroy(scratch);
+}
+
+/**
  * verify a bounded directory listing rejects one entry past its limit.
  */
 static void test_list_bounded(void) {
@@ -1360,6 +1386,7 @@ int main(void) {
         { "clock_cpu", test_clock_cpu },
         { "clock_format_rejects", test_clock_rejects },
         { "read_fifo_does_not_block", test_read_fifo },
+        { "open_fifo_does_not_block", test_open_fifo },
         { "list_dir_entry_limit", test_list_bounded },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));

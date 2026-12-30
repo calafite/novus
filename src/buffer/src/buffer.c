@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
 
@@ -430,7 +430,7 @@ static ExecStatus create_missing_named_buffer(
  * @param scratch non-null scratch arena for path null-termination
  * @param path non-empty file path byte slice
  * @param file_size expected file byte length from stat
- * @param mmap_threshold byte size threshold at or above which file data is memory-mapped
+ * @param mmap_threshold retained for compatibility; editable data is always copied
  * @return execution status; STATUS_OK on success or IO/memory failure
  */
 static ExecStatus load_orig_file(
@@ -445,7 +445,8 @@ static ExecStatus load_orig_file(
     if (status != STATUS_OK) {
         return status;
     }
-    status = orig_store_load_fd(&buffer->orig, descriptor, file_size, mmap_threshold);
+    static_cast(void, mmap_threshold);
+    status = orig_store_load_fd(&buffer->orig, descriptor, file_size, UINT64_MAX);
     fs_close(descriptor);
     if (status != STATUS_OK) {
         return status;
@@ -491,7 +492,7 @@ static ExecStatus init_loaded_trees(Buffer* buffer, ByteSlice path, NodeId* out_
  * @param allocator valid allocator owning the buffer handle and its managed state
  * @param scratch non-null scratch arena for filesystem path resolution
  * @param path non-empty file path byte slice
- * @param mmap_threshold byte size threshold at or above which file data is memory-mapped
+ * @param mmap_threshold retained for compatibility; editable data is always copied
  * @param out_buffer non-null output receiving the created buffer handle
  * @return execution status; STATUS_OK on success or error status describing failure
  */
@@ -1480,12 +1481,12 @@ static ExecStatus save_atomic(
     ByteSlice temp_slice = byte_buffer_slice(temp_path);
     u64 written = 0;
     status = write_tree_to_fd(buffer, temp_fd, &written);
-    if (status == STATUS_OK) {
-        status = fs_sync_fd(temp_fd);
-    }
     bool owner_ok = true;
     if (status == STATUS_OK && target->exists) {
         status = fs_copy_metadata(temp_fd, &target->stat, &owner_ok);
+    }
+    if (status == STATUS_OK && owner_ok) {
+        status = fs_sync_fd(temp_fd);
     }
     fs_close(temp_fd);
     if (status != STATUS_OK || !owner_ok) {
@@ -1530,6 +1531,9 @@ static ExecStatus save_inplace(Buffer* buffer, Arena* scratch, const SaveTarget*
     bool can_truncate = !target->exists || target->stat.is_reg;
     if (status == STATUS_OK && can_truncate) {
         status = fs_truncate(out_fd, written);
+    }
+    if (status == STATUS_OK && target->exists) {
+        status = fs_set_mode(out_fd, target->stat.mode);
     }
     if (status == STATUS_OK) {
         status = fs_sync_fd(out_fd);
@@ -1618,6 +1622,10 @@ static ExecStatus commit_save_metadata(
     status = fs_stat_path(scratch, target.resolved_path, &target.stat);
     if (status == STATUS_OK) {
         target.exists = true;
+        if (!target.stat.is_reg) {
+            byte_buffer_destroy(resolved_path);
+            return STATUS_ERR_INVALID;
+        }
     } else if (status != STATUS_ERR_NOT_FOUND) {
         byte_buffer_destroy(resolved_path);
         return status;
