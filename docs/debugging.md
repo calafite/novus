@@ -89,7 +89,7 @@ Checks by symptom:
 | Wrong colours | A terminal with true colour, or `theme terminal` |
 | Icons show as boxes | A Nerd Font, or `:set noicons` |
 | A key does nothing | The terminal may not send a distinct code (`Ctrl-i` is `Tab`); see what bytes arrive with `cat -v` or `showkey -a` in the same terminal |
-| Clipboard yank or paste fails | OSC 52 must be enabled in the terminal; in tmux, `set -g set-clipboard on` |
+| Clipboard yank or paste fails | OSC 52 must be enabled in the terminal; in tmux, `set -s set-clipboard on` |
 | Mouse selection is taken by Novus | Hold Shift, or `:set nomouse` |
 | Screen is left in a strange state after a crash | `reset` or `stty sane`. This should not happen, because crash handlers restore the terminal; report it with the signal and the terminal |
 

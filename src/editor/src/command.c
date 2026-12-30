@@ -756,17 +756,21 @@ cleanup:
 
 /**
  * commits a populated register slot to the active workspace register and emits
- * an OSC 52 sequence when writing to the clipboard register.
+ * an OSC 52 sequence when writing to the clipboard register, or when a plain
+ * copy goes to the default register and the clipboard option is on.
  *
  * @param edit active edit context, must not be null.
  * @param slot populated register slot to commit, must not be null.
+ * @param copies true for a yank, false when the text is also deleted.
  * @return success on completion, or a clipboard encoding error.
  */
-[[nodiscard]] static ExecStatus store_yank(EditCtx* edit, RegSlot* slot) {
+[[nodiscard]] static ExecStatus store_yank(EditCtx* edit, RegSlot* slot, bool copies) {
     assert(edit != nullptr);
     assert(slot != nullptr);
 
-    if (reg_id_eq(edit->ws->modal.reg, REG_CLIPBOARD)) {
+    const RegId reg = edit->ws->modal.reg;
+    const bool shared = copies && ws_options(edit->ws)->ui.clipboard && reg_id_eq(reg, REG_DEFAULT);
+    if (shared || reg_id_eq(reg, REG_CLIPBOARD)) {
         TRY(emit_clipboard(edit, slot));
     }
     reg_commit(&edit->ws->regs, edit->ws->modal.reg, slot);
@@ -777,16 +781,17 @@ cleanup:
  * yanks every active selection into the active workspace register.
  *
  * @param edit active edit context, must not be null.
+ * @param copies true for a yank, false when the text is also deleted.
  * @return success on completion, or a read, allocation, or clipboard error.
  */
-[[nodiscard]] static ExecStatus yank_selections(EditCtx* edit) {
+[[nodiscard]] static ExecStatus yank_selections(EditCtx* edit, bool copies) {
     assert(edit != nullptr);
 
     RegSlot slot = { 0 };
     reg_slot_init(&slot, edit->ws->allocator);
     ExecStatus status = gather_selected_text(edit, &slot);
     if (status == STATUS_OK) {
-        status = store_yank(edit, &slot);
+        status = store_yank(edit, &slot, copies);
     }
     reg_slot_destroy(&slot);
     return status;
@@ -802,7 +807,7 @@ cleanup:
 [[nodiscard]] ExecStatus cmd_yank(EditCtx* edit) {
     assert(edit != nullptr);
 
-    TRY(yank_selections(edit));
+    TRY(yank_selections(edit, true));
     const char* message = "yanked selections";
     if (sel_set_count(edit->view->sel) == 1) {
         message = "yanked 1 selection";
@@ -821,7 +826,7 @@ cleanup:
 [[nodiscard]] ExecStatus cmd_delete(EditCtx* edit) {
     assert(edit != nullptr);
 
-    TRY(yank_selections(edit));
+    TRY(yank_selections(edit, false));
     TRY(ed_group_begin(edit));
     TRY(ed_sweep(edit, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0));
     TRY(sel_collapse_cursor(edit->buf, edit->view->sel));
@@ -838,7 +843,7 @@ cleanup:
 [[nodiscard]] ExecStatus cmd_change(EditCtx* edit) {
     assert(edit != nullptr);
 
-    TRY(yank_selections(edit));
+    TRY(yank_selections(edit, false));
     TRY(ed_group_begin(edit));
     TRY(ed_sweep(edit, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0));
     ins_resume(edit);

@@ -7,6 +7,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"
+#include "ex.h"
 #include "keymap.h"
 #include "registers.h"
 #include "selection/selection.h"
@@ -384,6 +385,23 @@ static void test_clipboard(void) {
     fx_init(&fx, "a\nb");
     keys(&fx, "C\"+y");
     TEST_ASSERT(slice_eq(ws_output(fx.ws), slice_from_cstr("\x1b]52;c;YQpi\x07")));
+    fx_destroy(&fx);
+}
+
+/** checks that the clipboard option shares plain yanks, but not deletes. */
+static void test_clipboard_option(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "hello");
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, SLICE_LIT("set clipboard")) == STATUS_OK);
+    keys(&fx, "y");
+    TEST_ASSERT(slice_eq(ws_output(fx.ws), slice_from_cstr("\x1b]52;c;aA==\x07")));
+    TEST_ASSERT(fx_reg_is(&fx, REG_DEFAULT, 0, "h"));
+    ws_clear_output(fx.ws);
+    keys(&fx, "\"ayd");
+    TEST_ASSERT(ws_output(fx.ws).len == 0);
+    TEST_ASSERT(ex_exec_line(fx.ws, fx.frame, SLICE_LIT("set noclipboard")) == STATUS_OK);
+    keys(&fx, "y");
+    TEST_ASSERT(ws_output(fx.ws).len == 0);
     fx_destroy(&fx);
 }
 
@@ -1011,6 +1029,7 @@ int main(void) {
         { "named_registers", test_named_registers },
         { "register_prefix_state_and_errors", test_register_prefix },
         { "clipboard_register_and_fallback", test_clipboard },
+        { "clipboard_option", test_clipboard_option },
         { "multi_selection_paste_distribution", test_multi_paste },
         { "linewise_paste", test_linewise_paste },
         { "change_enters_insert_in_one_group", test_change_group },

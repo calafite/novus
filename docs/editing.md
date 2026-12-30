@@ -159,6 +159,10 @@ Press `"` and then a register name before a yank, delete or paste to use that re
 | `+` | System clipboard. Yanking sends the text to the terminal with the OSC 52 escape sequence, so it needs a terminal that supports it. Novus cannot read the clipboard back: pasting from `+` pastes the last text yanked inside Novus. |
 | `/` | The last search pattern |
 
+With `set clipboard`, plain `y` copies to the system clipboard too. Deleting and changing text do not.
+
+In tmux, `set -s set-clipboard on` is needed: the default, `external`, silently drops copies from programs inside tmux. To paste from other programs, use your terminal's paste key, often `Ctrl-Shift-v`.
+
 Other names report `invalid register`. Pasting from an empty register says `register is empty`.
 
 With several selections each selection yanks its own text. Pasting pairs them one to one when the register holds as many values as there are selections; otherwise every selection receives the first value. A yanked value that ends in a line break is pasted as whole lines (below the line with `p`, above with `P`).
