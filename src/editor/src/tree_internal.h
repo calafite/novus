@@ -1,13 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #pragma once
 
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
+#include "core/fs.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "msgbuf.h"
@@ -106,3 +107,19 @@ void tree_say(
  * @return success on completion, or an out-of-memory error.
  */
 [[nodiscard]] ExecStatus tree_delete_prompt(Workspace* workspace, Arena* scratch);
+
+/**
+ * confirm a tree prompt while injecting a publication race for unit coverage.
+ *
+ * @param workspace active workspace with an open tree prompt
+ * @param scratch scratch arena for filesystem work
+ * @param hook callback invoked immediately before no-replace publication
+ * @param context opaque callback state
+ * @return success or the prompt action status
+ */
+[[nodiscard]] ExecStatus tree_prompt_confirm_hook(
+    Workspace* workspace,
+    Arena* scratch,
+    FsPublishHook hook,
+    void* context
+);

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "mruby_internal.h"
 #include "mruby_prelude.h"
@@ -681,8 +681,16 @@ static mrb_value rb_buf_save(mrb_state* mrb, mrb_value self) {
     mrb_bool force = false;
     mrb_get_args(mrb, "|b", &force);
     ScriptVm* vm = vm_from_mrb(mrb);
-    ExecStatus status = vm->port.buffer.save(vm->port.context, receiver_id(mrb, self), force);
+    ByteSlice error = slice_empty();
+    ExecStatus status =
+        vm->port.buffer.save(vm->port.context, receiver_id(mrb, self), force, &error);
     if (status != STATUS_OK) {
+        if (error.len > 0) {
+            mrb_value message = mrb_str_new(
+                mrb, reinterpret_cast(const char*, error.ptr), static_cast(mrb_int, error.len)
+            );
+            mrb_exc_raise(mrb, mrb_exc_new_str(mrb, E_RUNTIME_ERROR, message));
+        }
         return raise_host_error(mrb, "failed to save buffer");
     }
     return mrb_true_value();

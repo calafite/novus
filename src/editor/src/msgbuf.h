@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-12
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -43,3 +43,11 @@ void msgbuf_append_u64(MsgBuf* message, u64 value);
  * @param message completed message buffer to publish, must not be null.
  */
 void msgbuf_publish(Workspace* workspace, const MsgBuf* message);
+
+/**
+ * publish a composed status message with error styling.
+ *
+ * @param workspace target workspace, must not be null.
+ * @param message completed message buffer, must not be null.
+ */
+void msgbuf_publish_error(Workspace* workspace, const MsgBuf* message);

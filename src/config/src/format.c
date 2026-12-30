@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #include "config/format.h"
 
@@ -389,10 +389,20 @@ void config_format_lsp_done(ConfigPort port, u32 buffer_id, bool formatted) {
 /**
  * report the outcome of a deferred format-on-save write.
  */
-static void report_save(ConfigPort port, ExecStatus status, bool formatted, bool timed_out) {
+static void report_save(
+    ConfigPort port,
+    ExecStatus status,
+    bool formatted,
+    bool timed_out,
+    bool durability_unknown
+) {
     switch (status) {
     case STATUS_OK:
-        if (timed_out) {
+        if (durability_unknown) {
+            port.runtime.feedback.post_message(
+                port.context, SLICE_LIT("file replaced; may not survive a power loss")
+            );
+        } else if (timed_out) {
             port.runtime.feedback.post_message(
                 port.context, SLICE_LIT("format timed out: written unformatted")
             );
@@ -421,6 +431,11 @@ static void report_save(ConfigPort port, ExecStatus status, bool formatted, bool
     case STATUS_ERR_BUSY:
         port.runtime.feedback.post_error(port.context, SLICE_LIT("save failed: I/O error"));
         return;
+    case STATUS_ERR_UNSUPPORTED:
+        port.runtime.feedback.post_error(
+            port.context, SLICE_LIT("safe file publication is unsupported")
+        );
+        return;
     }
 }
 
@@ -445,11 +460,20 @@ static void report_save(ConfigPort port, ExecStatus status, bool formatted, bool
         return STATUS_OK;
     }
     ExecStatus status = port.format.save_buffer(port.context, scratch, done.buffer_id, done.force);
-    report_save(port, status, done.formatted, done.timed_out);
+    if (!port.format.is_buffer_live(port.context, done.buffer_id)) {
+        return status;
+    }
+    bool durability_unknown =
+        status == STATUS_OK && port.format.durability_unknown(port.context, done.buffer_id);
+    report_save(port, status, done.formatted, done.timed_out, durability_unknown);
+    if (status != STATUS_OK) {
+        port.format.report_recovery(port.context, done.buffer_id);
+    }
     if (status == STATUS_ERR_OOM) {
         return status;
     }
-    if (status == STATUS_OK && done.then_quit) {
+    bool can_quit = status == STATUS_OK && !durability_unknown;
+    if (can_quit && done.then_quit) {
         return port.format.request_quit(port.context, done.force);
     }
     return STATUS_OK;

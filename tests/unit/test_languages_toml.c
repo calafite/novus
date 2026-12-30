@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
+#include "buffer_test_internal.h"
 #include "config/config.h"
 #include "config/langconf.h"
 #include "config/toml_doc.h"
@@ -32,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 constexpr u64 GUARD_NS = 15ULL * 1000000000ULL;
@@ -992,6 +994,78 @@ static void test_save_wq_quits(void) {
     t_destroy(&env);
 }
 
+/** move the published file's parent before the real directory sync. */
+static void move_saved_parent(void* context, ByteSlice path) {
+    static_cast(void, context);
+    char parent[512];
+    TEST_ASSERT(path.len < sizeof(parent));
+    memcpy(parent, path.ptr, static_cast(usize, path.len));
+    parent[path.len] = 0;
+    char* separator = strrchr(parent, '/');
+    TEST_ASSERT(separator != nullptr);
+    *separator = 0;
+    char moved[540];
+    test_fmt(moved, sizeof(moved), "%s-moved", parent);
+    TEST_ASSERT(rename(parent, moved) == 0);
+}
+
+/** save with a real parent-directory sync error for deferred format tests. */
+static ExecStatus save_with_sync_error(void* context, Arena* scratch, u32 buffer_id, bool force) {
+    Workspace* workspace = static_cast(Workspace*, context);
+    BufferId id = { .raw = buffer_id };
+    Buffer* buffer = ws_buffer_const(workspace, id)->buf;
+    BufferSaveInjection injection = { .publish_hook = move_saved_parent };
+    return buffer_save_with_hook(buffer, scratch, slice_empty(), force, &injection);
+}
+
+/** close the saved buffer before deferred save feedback runs. */
+static ExecStatus save_then_close(void* context, Arena* scratch, u32 buffer_id, bool force) {
+    Workspace* workspace = static_cast(Workspace*, context);
+    BufferId id = { .raw = buffer_id };
+    TRY(ws_save_buffer(workspace, id, scratch, slice_empty(), force));
+    return ws_close_buffer(workspace, id, false);
+}
+
+/** handle a buffer closed during deferred save. */
+static void test_deferred_close(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "a.zz", "hello\n");
+    u32 id = ws_focused_view(env.fx.ws)->buffer.raw;
+    FormatBeginSpec spec = { .buffer_id = id };
+    format_state_begin(env.fx.ws->fmtsave, &spec);
+    TEST_ASSERT(format_external_done(env.fx.ws->fmtsave, id, true));
+    ConfigPort port = config_bridge_port(env.fx.ws);
+    port.format.save_buffer = save_then_close;
+    TEST_ASSERT(config_format_service(port, env.fx.frame, fs_monotonic_ns()) == STATUS_OK);
+    t_destroy(&env);
+}
+
+/** keep the editor open and report a real deferred save durability warning. */
+static void test_save_wq_warning(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    char parent[400];
+    path_in(&env, parent, sizeof(parent), "save-dir");
+    TEST_ASSERT(mkdir(parent, 0700) == 0);
+    t_open(&env, "save-dir/a.zz", "hello\n");
+    keys(&env.fx, "ix<Esc>");
+    TEST_ASSERT(buffer_is_dirty(ws_focused_buffer_const(env.fx.ws)->buf));
+    u32 id = ws_focused_view(env.fx.ws)->buffer.raw;
+    FormatBeginSpec spec = { .buffer_id = id, .then_quit = true };
+    format_state_begin(env.fx.ws->fmtsave, &spec);
+    TEST_ASSERT(format_external_done(env.fx.ws->fmtsave, id, true));
+    ConfigPort port = config_bridge_port(env.fx.ws);
+    port.format.save_buffer = save_with_sync_error;
+    TEST_ASSERT(config_format_service(port, env.fx.frame, fs_monotonic_ns()) == STATUS_OK);
+    TEST_ASSERT(message_has(&env, "may not survive a power loss"));
+    TEST_ASSERT(!env.fx.ws->modal.quit_requested);
+    TEST_ASSERT(!buffer_is_dirty(ws_buffer_const(env.fx.ws, (BufferId){ .raw = id })->buf));
+    TEST_ASSERT(ex(&env, "q") == STATUS_OK);
+    TEST_ASSERT(env.fx.ws->modal.quit_requested);
+    t_destroy(&env);
+}
+
 /**
  * write a languages.toml configured to launch the fake lsp server.
  *
@@ -1748,6 +1822,8 @@ static const TestCase CASES[] = {
     { "format_on_save_failing_formatter", test_save_fail_writes },
     { "format_on_save_timeout", test_fmt_save_timeout },
     { "format_on_save_wq", test_save_wq_quits },
+    { "format_on_save_wq_warning", test_save_wq_warning },
+    { "format_on_save_close", test_deferred_close },
     { "server_config", test_server_config_lsp },
     { "lsp_format_indent", test_lsp_fmt_indent },
     { "format_on_save_lsp", test_fmt_save_lsp },

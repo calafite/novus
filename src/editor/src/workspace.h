@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-24
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -17,7 +17,7 @@
 #include "text/width.h"
 #include "ui/ui_options.h"
 
-constexpr u32 EDITOR_MESSAGE_CAP = 160;
+constexpr u32 EDITOR_MESSAGE_CAP = 8192;
 constexpr u32 EDITOR_MSG_HISTORY_CAP = 64;
 constexpr u32 EDITOR_PENDING_CAP = 16;
 constexpr u32 EDITOR_COUNT_MAX = 100000;
@@ -760,6 +760,15 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* workspace);
     BufferId id,
     Arena* scratch,
     ByteSlice new_path
+);
+
+/** update a moved buffer using a preallocated resolved path and path storage. */
+[[nodiscard]] ExecStatus ws_buffer_moved_prepared(
+    Workspace* workspace,
+    BufferId id,
+    Arena* scratch,
+    ByteSlice new_path,
+    ByteSlice real_path
 );
 
 /**

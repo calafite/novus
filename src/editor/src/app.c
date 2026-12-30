@@ -589,6 +589,7 @@ typedef struct {
     case STATUS_ERR_OVERFLOW:
     case STATUS_ERR_BUSY:
     case STATUS_ERR_CONFLICT:
+    case STATUS_ERR_UNSUPPORTED:
         return false;
     }
     return false;
@@ -1042,6 +1043,8 @@ static void tty_host_sigbus(void* context, ByteSlice path) {
         return "busy";
     case STATUS_ERR_CONFLICT:
         return "conflict";
+    case STATUS_ERR_UNSUPPORTED:
+        return "safe publication unsupported";
     }
     return "unknown error";
 }

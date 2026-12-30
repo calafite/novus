@@ -1209,22 +1209,43 @@ static ExecStatus load_new_file(
     assert(workspace != nullptr);
     BufferSlot* slot = ws_slot_mut(workspace, id);
     bool was_dirty = ws_buffer_dirty(workspace, id);
+    u64 identity = slot->identity;
+    ByteSlice path = buffer_file_path(slot->buf);
+    if (override_path.len > 0) {
+        path = override_path;
+    }
+    ByteSlice event_path = slice_empty();
+    TRY(arena_copy_slice(scratch, path, &event_path));
     TRY(buffer_save(slot->buf, scratch, override_path, force));
     WsEvent saved = {
         .kind = WS_EVT_BUF_SAVED,
         .buffer = id,
         .view = VIEW_NULL,
-        .path = buffer_file_path(slot->buf),
+        .path = event_path,
     };
     ws_bus_emit(workspace->bus, &saved);
+    if (!session_buffer_live(workspace->session, id.raw)) {
+        return STATUS_OK;
+    }
+    slot = ws_slot_mut(workspace, id);
+    if (slot->identity != identity) {
+        return STATUS_OK;
+    }
     if (was_dirty && !ws_buffer_dirty(workspace, id)) {
         WsEvent dirty_evt = {
             .kind = WS_EVT_DIRTY_CHANGED,
             .buffer = id,
             .view = VIEW_NULL,
-            .path = buffer_file_path(slot->buf),
+            .path = event_path,
         };
         ws_bus_emit(workspace->bus, &dirty_evt);
+        if (!session_buffer_live(workspace->session, id.raw)) {
+            return STATUS_OK;
+        }
+        slot = ws_slot_mut(workspace, id);
+        if (slot->identity != identity) {
+            return STATUS_OK;
+        }
     }
     if (override_path.len == 0) {
         lsp_on_saved(workspace->lsp, id.raw);
@@ -1489,33 +1510,54 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
  * @param new_path non-empty replacement file path slice.
  * @return success status STATUS_OK, or an error status on failure.
  */
-[[nodiscard]] ExecStatus ws_buffer_moved(
+[[nodiscard]] ExecStatus ws_buffer_moved_prepared(
     Workspace* workspace,
     BufferId id,
     Arena* scratch,
-    ByteSlice new_path
+    ByteSlice new_path,
+    ByteSlice real_path
 ) {
     assert(workspace != nullptr);
-    assert(new_path.len > 0);
     BufferSlot* slot = ws_slot_mut(workspace, id);
-    ByteBuffer* real = nullptr;
-    ExecStatus status = resolve_path(workspace->allocator, scratch, new_path, &real);
-    if (status == STATUS_OK) {
-        status = buffer_set_path(slot->buf, new_path);
+    TRY(buffer_set_path(slot->buf, new_path));
+    ExecStatus refresh = STATUS_OK;
+    if (buffer_has_stat(slot->buf)) {
+        refresh = buffer_refresh_disk_stat(slot->buf, scratch, new_path);
     }
-    if (status != STATUS_OK) {
-        byte_buffer_destroy(real);
-        return status;
-    }
-    byte_buffer_destroy(slot->real_path);
-    slot->real_path = real;
+    byte_buffer_clear(slot->real_path);
+    TRY(byte_buffer_append(slot->real_path, real_path));
     slot->git_fresh = false;
     gsign_slot_mark_stale(&slot->signs);
     lsp_detach_buffer(workspace->lsp, id.raw);
     if (!slot->syntax_overridden) {
         TRY(detect_syntax(workspace, slot, new_path));
     }
-    return lsp_sync_buffer(workspace->lsp, id.raw);
+    ExecStatus status = lsp_sync_buffer(workspace->lsp, id.raw);
+    if (refresh != STATUS_OK) {
+        return refresh;
+    }
+    return status;
+}
+
+/** resolve and reserve a moved buffer path before updating its workspace entry. */
+[[nodiscard]] ExecStatus ws_buffer_moved(
+    Workspace* workspace,
+    BufferId id,
+    Arena* scratch,
+    ByteSlice new_path
+) {
+    ByteBuffer* real = nullptr;
+    ExecStatus status = resolve_path(workspace->allocator, scratch, new_path, &real);
+    if (status == STATUS_OK) {
+        BufferSlot* slot = ws_slot_mut(workspace, id);
+        status = byte_buffer_reserve(slot->real_path, byte_buffer_length(real));
+    }
+    if (status == STATUS_OK) {
+        status =
+            ws_buffer_moved_prepared(workspace, id, scratch, new_path, byte_buffer_slice(real));
+    }
+    byte_buffer_destroy(real);
+    return status;
 }
 
 /**

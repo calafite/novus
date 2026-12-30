@@ -278,9 +278,24 @@ static void assert_buffer_scratch(Workspace* workspace, Arena* frame) {
     TEST_ASSERT(message_is(workspace, "one!"));
 }
 
-/**
- * verify Novus::Buffer listing, line, slice, edit, open, scratch, and save methods.
- */
+/** check that Ruby exposes the normal save conflict message. */
+static void check_save_conflict(Workspace* workspace, Arena* frame, ByteSlice path) {
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(frame, path, 0600, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_truncate(descriptor, 0) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, SLICE_LIT("external")) == STATUS_OK);
+    fs_close(descriptor);
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame,
+            SLICE_LIT("eval begin; Novus.buffer.save; rescue => e; Novus.message(e.message); end")
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(message_is(workspace, "file changed on disk: use :w! to overwrite"));
+}
+
+/** verify buffer listing, inspection, editing, and saving through Ruby. */
 static void test_buffer_object_model(void) {
     Arena* frame = nullptr;
     TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
@@ -324,6 +339,8 @@ static void test_buffer_object_model(void) {
         == STATUS_OK
     );
     TEST_ASSERT(message_is(workspace, "true|false|BETA"));
+
+    check_save_conflict(workspace, frame, byte_buffer_slice(file_path));
 
     assert_buffer_scratch(workspace, frame);
 
@@ -585,6 +602,165 @@ static void test_event_buf_saved(void) {
     arena_destroy(frame);
 }
 
+/** allow a save callback to close the saved buffer. */
+static void test_save_callback_close(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+    ByteBuffer* dir = nullptr;
+    ByteBuffer* path = nullptr;
+    seed_obj_file(frame, &dir, &path);
+    ByteBuffer* command = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &command) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, SLICE_LIT("e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(workspace, frame, byte_buffer_slice(command)) == STATUS_OK);
+    byte_buffer_destroy(command);
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.on(:buf_saved) { Novus.exec('bd') }"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame, SLICE_LIT("eval Novus.on(:buf_saved) { |ev| Novus.message(ev.path) }")
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.buffer.save")) == STATUS_OK);
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(workspace->msg_log->message, workspace->msg_log->message_len),
+        byte_buffer_slice(path)
+    ));
+    TEST_ASSERT(fs_unlink(frame, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(frame, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(dir);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/** allow a save callback to close the buffer during an ex write. */
+static void test_write_callback_close(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+    ByteBuffer* dir = nullptr;
+    ByteBuffer* path = nullptr;
+    seed_obj_file(frame, &dir, &path);
+    ByteBuffer* command = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &command) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, SLICE_LIT("e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(workspace, frame, byte_buffer_slice(command)) == STATUS_OK);
+    byte_buffer_destroy(command);
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.on(:buf_saved) { Novus.exec('bd') }"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame, SLICE_LIT("eval Novus.on(:buf_saved) { |ev| Novus.message(ev.path) }")
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("w")) == STATUS_OK);
+    TEST_ASSERT(slice_eq(
+        slice_from_parts(workspace->msg_log->message, workspace->msg_log->message_len),
+        byte_buffer_slice(path)
+    ));
+    TEST_ASSERT(fs_unlink(frame, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(frame, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(dir);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/** allow a save callback to close the buffer during a write all. */
+static void test_writeall_close(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+    ByteBuffer* dir = nullptr;
+    ByteBuffer* path = nullptr;
+    seed_obj_file(frame, &dir, &path);
+    ByteBuffer* command = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &command) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, SLICE_LIT("e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(workspace, frame, byte_buffer_slice(command)) == STATUS_OK);
+    byte_buffer_destroy(command);
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.on(:buf_saved) { Novus.exec('bd') }"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(
+            workspace, frame, SLICE_LIT("eval Novus.on(:buf_saved) { |ev| Novus.message(ev.path) }")
+        )
+        == STATUS_OK
+    );
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.buffer.insert(0, 'x')")) == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("wa")) == STATUS_OK);
+    TEST_ASSERT(message_is(workspace, "all saved"));
+    TEST_ASSERT(fs_unlink(frame, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(frame, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(dir);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/** allow a save callback to close the focused split during Ctrl-S. */
+static void test_ctrl_s_close(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+    ByteBuffer* dir = nullptr;
+    ByteBuffer* path = nullptr;
+    seed_obj_file(frame, &dir, &path);
+    ByteBuffer* command = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &command) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, SLICE_LIT("e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(workspace, frame, byte_buffer_slice(command)) == STATUS_OK);
+    byte_buffer_destroy(command);
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.on(:buf_saved) { Novus.exec('q') }"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("sp")) == STATUS_OK);
+    TEST_ASSERT(ws_view_count(workspace) == 2U);
+    InputEvent event = { .kind = INPUT_EVENT_KEY };
+    event.as.key = (InputKeyEvent){ .code = KEY_CODEPOINT, .mods = KEY_MOD_CTRL, .codepoint = 's' };
+    TEST_ASSERT(editor_handle_event(workspace, &event, 0U, frame) == STATUS_OK);
+    TEST_ASSERT(ws_view_count(workspace) == 1U);
+    TEST_ASSERT(fs_unlink(frame, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(frame, byte_buffer_slice(dir)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(dir);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
 /**
  * verify Ruby exceptions are reported cleanly without poisoning subsequent evals.
  */
@@ -804,10 +980,11 @@ static ExecStatus stub_apply(void* context, u32 buffer_id, const ScriptTextEdit*
 /**
  * no-op save callback for the leak-check unit test.
  */
-static ExecStatus stub_save(void* context, u32 buffer_id, bool force) {
+static ExecStatus stub_save(void* context, u32 buffer_id, bool force, ByteSlice* out_error) {
     static_cast(void, context);
     static_cast(void, buffer_id);
     static_cast(void, force);
+    *out_error = slice_empty();
     return STATUS_OK;
 }
 
@@ -1503,9 +1680,11 @@ static void test_fault_allocator_clean(void) {
  * @param context unused.
  * @param buffer_id unused.
  * @param force unused.
+ * @param out_error receives an empty message.
  * @return always success.
  */
-static ExecStatus slow_save(void* context, u32 buffer_id, bool force) {
+static ExecStatus slow_save(void* context, u32 buffer_id, bool force, ByteSlice* out_error) {
+    *out_error = slice_empty();
     static_cast(void, context);
     static_cast(void, buffer_id);
     static_cast(void, force);
@@ -1569,6 +1748,10 @@ int main(void) {
         { "view_selections", test_view_selections },
         { "custom_command", test_custom_command },
         { "event_buf_saved", test_event_buf_saved },
+        { "save_callback_close", test_save_callback_close },
+        { "write_all_callback_close", test_writeall_close },
+        { "ctrl_s_callback_close", test_ctrl_s_close },
+        { "write_callback_close", test_write_callback_close },
         { "keymap_map_unmap", test_keymap_map_unmap },
         { "pick_filter_and_select", test_pick_filter_select },
         { "pick_cancel_clean", test_pick_cancel_clean },

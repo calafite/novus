@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
+#include "buffer_test_internal.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
@@ -11,6 +12,7 @@
 #include "core/types.h"
 #include "editor.h"
 #include "ex.h"
+#include "ex_internal.h"
 #include "ui/theme.h"
 #include "tree.h"
 #include "workspace_internal.h"
@@ -18,13 +20,21 @@
 #include "lsp_test_internal.h"
 #include "term/grid.h"
 #include "ui/file_tree.h"
+#include "tree_internal.h"
 #include "ui/gitignore.h"
 #include "ui/icons.h"
 #include "ui/ui_options.h"
 #include "editor_test_util.h"
+#include "fault_allocator.h"
 #include "test_harness.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+extern long syscall(long number, ...);
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -93,6 +103,30 @@ static bool tmp_has_text(const TmpDir* temp, const char* rel, const char* want) 
     usize n = fread(buf, 1, sizeof(buf) - 1U, f);
     fclose(f);
     return n == strlen(want) && memcmp(buf, want, n) == 0;
+}
+
+typedef struct {
+    Arena* scratch;
+    ByteSlice path;
+    bool directory;
+} TreeRace;
+
+/** create a destination after a tree rename begins. */
+static void inject_tree_destination(void* context) {
+    TreeRace* race = static_cast(TreeRace*, context);
+    if (race->directory) {
+        TEST_ASSERT(fs_mkdir(race->scratch, race->path, 0700) == STATUS_OK);
+    } else {
+        TEST_ASSERT(fs_create_file(race->scratch, race->path, 0600) == STATUS_OK);
+    }
+}
+
+/** join a test directory path and child name. */
+static ExecStatus tree_join(ByteBuffer* out, ByteSlice directory, ByteSlice name) {
+    byte_buffer_clear(out);
+    TRY(byte_buffer_append(out, directory));
+    TRY(byte_buffer_append(out, SLICE_LIT("/")));
+    return byte_buffer_append(out, name);
 }
 
 /** populate temp with a sample project hierarchy and gitignore rules. */
@@ -305,6 +339,10 @@ static void test_fs_wrappers(void) {
     TEST_ASSERT(fs_create_file(scratch, file_s, 0644) == STATUS_OK);
     TEST_ASSERT(fs_create_file(scratch, file_s, 0644) == STATUS_ERR_CONFLICT);
     TEST_ASSERT(fs_path_kind(scratch, file_s, &kind) == STATUS_OK && kind == FS_KIND_FILE);
+
+    TEST_ASSERT(link(file, moved) == 0);
+    TEST_ASSERT(fs_rename(scratch, file_s, moved_s) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(fs_unlink(scratch, moved_s) == STATUS_OK);
 
     TEST_ASSERT(fs_create_symlink(scratch, slice_from_cstr("f"), moved_s) == STATUS_OK);
     TEST_ASSERT(fs_path_kind(scratch, moved_s, &kind) == STATUS_OK && kind == FS_KIND_SYMLINK);
@@ -964,6 +1002,105 @@ static void test_rename(void) {
     tree_fx_destroy(&tf);
 }
 
+/** detect no-replace support on the test filesystem using an absent destination. */
+static bool tree_noreplace_supported(const TmpDir* temp) {
+#if defined(__linux__) && defined(SYS_renameat2)
+    char source[400];
+    char dest[400];
+    tmp_path(temp, "probe-source", source, sizeof(source));
+    tmp_path(temp, "probe-dest", dest, sizeof(dest));
+    tmp_write(temp, "probe-source", "source");
+    long result = syscall(SYS_renameat2, AT_FDCWD, source, AT_FDCWD, dest, 1U);
+    int error = errno;
+    if (result == 0) {
+        TEST_ASSERT(unlink(dest) == 0);
+        return true;
+    }
+    TEST_ASSERT(unlink(source) == 0);
+    TEST_ASSERT(error == ENOSYS || error == EINVAL || error == EOPNOTSUPP);
+#else
+    static_cast(void, temp);
+#endif
+    return false;
+}
+
+/** keep two case-only hard-link names when the destination already exists. */
+static void test_case_hardlinks(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    char source[400];
+    char dest[400];
+    tmp_path(&tf.tmp, "Draft", source, sizeof(source));
+    tmp_path(&tf.tmp, "draft", dest, sizeof(dest));
+    tmp_write(&tf.tmp, "Draft", "kept");
+    TEST_ASSERT(link(source, dest) == 0);
+    TEST_ASSERT(
+        fs_rename(tf.fx.frame, slice_from_cstr(source), slice_from_cstr(dest))
+        == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(tmp_exists(&tf.tmp, "Draft"));
+    TEST_ASSERT(tmp_exists(&tf.tmp, "draft"));
+    tree_fx_destroy(&tf);
+}
+
+/**
+ * keep both the source and a concurrently created tree destination intact.
+ */
+static void test_rename_publication_race(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    if (!tree_noreplace_supported(&tf.tmp)) {
+        tree_fx_destroy(&tf);
+        return;
+    }
+    ByteBuffer* dest = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &dest) == STATUS_OK);
+    TEST_ASSERT(tree_join(dest, slice_from_cstr(tf.tmp.dir), SLICE_LIT("race-file")) == STATUS_OK);
+    TreeRace race = { .scratch = fx->frame, .path = byte_buffer_slice(dest) };
+    select_rel(&tf, "file2.txt");
+    keys(fx, "r");
+    clear_prompt(fx);
+    keys(fx, "race-file");
+    TEST_ASSERT(
+        tree_prompt_confirm_hook(fx->ws, fx->frame, inject_tree_destination, &race) == STATUS_OK
+    );
+    TEST_ASSERT(tmp_exists(&tf.tmp, "file2.txt") && tmp_exists(&tf.tmp, "race-file"));
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "already exists"));
+    byte_buffer_destroy(dest);
+    tree_fx_destroy(&tf);
+}
+
+/** preserve a directory source when a destination appears during its move. */
+static void test_rename_directory_race(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    if (!tree_noreplace_supported(&tf.tmp)) {
+        tree_fx_destroy(&tf);
+        return;
+    }
+    ByteBuffer* dest = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &dest) == STATUS_OK);
+    TEST_ASSERT(tree_join(dest, slice_from_cstr(tf.tmp.dir), SLICE_LIT("race-dir")) == STATUS_OK);
+    TreeRace race = {
+        .scratch = fx->frame,
+        .path = byte_buffer_slice(dest),
+        .directory = true,
+    };
+    select_rel(&tf, "alpha");
+    keys(fx, "r");
+    clear_prompt(fx);
+    keys(fx, "race-dir");
+    TEST_ASSERT(
+        tree_prompt_confirm_hook(fx->ws, fx->frame, inject_tree_destination, &race) == STATUS_OK
+    );
+    TEST_ASSERT(tmp_exists(&tf.tmp, "alpha") && tmp_exists(&tf.tmp, "race-dir"));
+    TEST_ASSERT(fx->ws->msg_log->message_is_error && message_has(fx, "already exists"));
+    byte_buffer_destroy(dest);
+    tree_fx_destroy(&tf);
+}
+
 /** verify renaming files and parent directories updates open buffer paths. */
 static void test_rename_open_buffers(void) {
     TreeFx tf;
@@ -1012,6 +1149,502 @@ static void test_rename_open_buffers(void) {
     TEST_ASSERT(tmp_exists(&tf.tmp, "gamma/inner.txt"));
     TEST_ASSERT(focused_path_is(&tf, "gamma/inner.txt"));
     TEST_ASSERT(buffer_id_eq(ws_focused_view_const(fx->ws)->buffer, inner));
+    tree_fx_destroy(&tf);
+}
+
+/** replace a child after the directory rename has been checked. */
+static void inject_child_fifo(void* context) {
+    const char* path = static_cast(const char*, context);
+    TEST_ASSERT(unlink(path) == 0);
+    TEST_ASSERT(mkfifo(path, 0600) == 0);
+}
+
+/** exhaust workspace allocations at the filesystem rename boundary. */
+static void inject_move_oom(void* context) {
+    Workspace* workspace = static_cast(Workspace*, context);
+    FaultAllocator* fault = static_cast(FaultAllocator*, workspace->allocator.context);
+    fault_allocator_arm(fault, 0);
+}
+
+/** keep the workspace index and buffer path aligned after a real move. */
+static void test_move_allocation_failure(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Allocator original = tf.fx.ws->allocator;
+    FaultAllocator fault = { 0 };
+    fault_allocator_init(&fault, &original);
+    tf.fx.ws->allocator = fault_allocator_iface(&fault);
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/alpha/inner.txt", tf.tmp.dir);
+    ex(&tf.fx, command);
+    BufferId id = ws_focused_view_const(tf.fx.ws)->buffer;
+    select_rel(&tf, "alpha");
+    keys(&tf.fx, "r");
+    clear_prompt(&tf.fx);
+    keys(
+        &tf.fx,
+        "a-very-long-destination-name-that-exceeds-the-original-capacity-for-the-workspace-index"
+    );
+    ExecStatus status = tree_prompt_confirm_hook(tf.fx.ws, tf.fx.frame, inject_move_oom, tf.fx.ws);
+    static_cast(void, status);
+    fault_allocator_disarm(&fault);
+    tf.fx.ws->allocator = original;
+    TEST_ASSERT(tmp_exists(
+        &tf.tmp, "a-very-long-destination-name-that-exceeds-the-original-capacity-for-the-"
+                 "workspace-index/inner.txt"
+    ));
+    const BufferSlot* slot = ws_buffer_const(tf.fx.ws, id);
+    TEST_ASSERT(slice_ends_with(
+        buffer_file_path(slot->buf), SLICE_LIT(
+                                         "/a-very-long-destination-name-that-exceeds-the-original-"
+                                         "capacity-for-the-workspace-index/inner.txt"
+                                     )
+    ));
+    TEST_ASSERT(slice_ends_with(
+        byte_buffer_slice(slot->real_path),
+        SLICE_LIT(
+            "/a-very-long-destination-name-that-exceeds-the-original-capacity-for-the-workspace-"
+            "index/inner.txt"
+        )
+    ));
+    tree_fx_destroy(&tf);
+}
+
+/** update every open child even when one metadata refresh fails. */
+static void test_move_path_failure(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/file2.txt", tf.tmp.dir);
+    ex(&tf.fx, command);
+    BufferId id = ws_focused_view_const(tf.fx.ws)->buffer;
+    char old_path[500];
+    char new_path[500];
+    tmp_path(&tf.tmp, "file2.txt", old_path, sizeof(old_path));
+    tmp_path(&tf.tmp, "zeta.c", new_path, sizeof(new_path));
+    Allocator original = tf.fx.ws->allocator;
+    FaultAllocator fault = { 0 };
+    fault_allocator_init(&fault, &original);
+    fault_allocator_arm(&fault, 0);
+    tf.fx.ws->allocator = fault_allocator_iface(&fault);
+    ExecStatus status = ws_buffer_moved(tf.fx.ws, id, tf.fx.frame, slice_from_cstr(new_path));
+    tf.fx.ws->allocator = original;
+    TEST_ASSERT(status != STATUS_OK);
+    const BufferSlot* slot = ws_buffer_const(tf.fx.ws, id);
+    TEST_ASSERT(slice_eq(buffer_file_path(slot->buf), slice_from_cstr(old_path)));
+    TEST_ASSERT(slice_eq(byte_buffer_slice(slot->real_path), slice_from_cstr(old_path)));
+    tree_fx_destroy(&tf);
+}
+
+/** update every open child even when one metadata refresh fails. */
+static void test_rename_refresh_failure(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/alpha/inner.txt", tf.tmp.dir);
+    ex(fx, command);
+    BufferId first = ws_focused_view_const(fx->ws)->buffer;
+    test_fmt(command, sizeof(command), "e %s/alpha/deep/leaf.c", tf.tmp.dir);
+    ex(fx, command);
+    BufferId second = ws_focused_view_const(fx->ws)->buffer;
+    select_rel(&tf, "alpha");
+    keys(fx, "r");
+    clear_prompt(fx);
+    keys(fx, "gamma");
+    char child[400];
+    tmp_path(&tf.tmp, "alpha/inner.txt", child, sizeof(child));
+    ExecStatus status = tree_prompt_confirm_hook(fx->ws, fx->frame, inject_child_fifo, child);
+    TEST_ASSERT(status != STATUS_OK || fx->ws->msg_log->message_is_error);
+    const BufferSlot* slot = ws_buffer_const(fx->ws, first);
+    TEST_ASSERT(slice_ends_with(buffer_file_path(slot->buf), SLICE_LIT("/gamma/inner.txt")));
+    TEST_ASSERT(slice_ends_with(byte_buffer_slice(slot->real_path), SLICE_LIT("/gamma/inner.txt")));
+    slot = ws_buffer_const(fx->ws, second);
+    TEST_ASSERT(slice_ends_with(buffer_file_path(slot->buf), SLICE_LIT("/gamma/deep/leaf.c")));
+    TEST_ASSERT(
+        slice_ends_with(byte_buffer_slice(slot->real_path), SLICE_LIT("/gamma/deep/leaf.c"))
+    );
+    tree_fx_destroy(&tf);
+}
+
+/** update an open symlink path when its containing directory moves. */
+static void test_rename_unrelated_paths(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/alpha/../file2.txt", tf.tmp.dir);
+    ex(fx, command);
+    BufferId id = ws_focused_view_const(fx->ws)->buffer;
+    char original[500];
+    test_fmt(original, sizeof(original), "%s/alpha/../file2.txt", tf.tmp.dir);
+    TEST_ASSERT(
+        slice_eq(buffer_file_path(ws_buffer_const(fx->ws, id)->buf), slice_from_cstr(original))
+    );
+    select_rel(&tf, "alpha");
+    keys(fx, "r");
+    clear_prompt(fx);
+    keys(fx, "gamma<CR>");
+    TEST_ASSERT(tmp_exists(&tf.tmp, "gamma/inner.txt"));
+    TEST_ASSERT(
+        slice_eq(buffer_file_path(ws_buffer_const(fx->ws, id)->buf), slice_from_cstr(original))
+    );
+    tree_fx_destroy(&tf);
+}
+
+/** refuse moving a directory containing an open path through a parent component. */
+static void test_rename_symlink_parent(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    tmp_mkdir(&tf.tmp, "alpha/sub");
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/alpha/sub/../inner.txt", tf.tmp.dir);
+    ex(&tf.fx, command);
+    select_rel(&tf, "alpha");
+    keys(&tf.fx, "r");
+    TEST_ASSERT(message_has(&tf.fx, "close it first"));
+    TEST_ASSERT(tmp_exists(&tf.tmp, "alpha/inner.txt"));
+    tree_fx_destroy(&tf);
+}
+
+/** refuse deleting a directory containing a dirty buffer reached through an alias. */
+static void test_delete_alias_parent(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    tmp_mkdir(&tf.tmp, "elsewhere");
+    tmp_mkdir(&tf.tmp, "elsewhere/sub");
+    char alias[400];
+    tmp_path(&tf.tmp, "elsewhere/alias", alias, sizeof(alias));
+    TEST_ASSERT(symlink("../alpha/inner.txt", alias) == 0);
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/elsewhere/sub/../alias", tf.tmp.dir);
+    ex(&tf.fx, command);
+    keys(&tf.fx, "ix<Esc>");
+    keys(&tf.fx, " e");
+    select_rel(&tf, "alpha");
+    keys(&tf.fx, "d");
+    TEST_ASSERT(message_has(&tf.fx, "close it first"));
+    TEST_ASSERT(tmp_exists(&tf.tmp, "alpha/inner.txt"));
+    tree_fx_destroy(&tf);
+}
+
+/** refuse deleting a file whose dirty buffer was opened under another letter case. */
+static void test_delete_case_alias(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    char upper[400];
+    char lower[400];
+    tmp_path(&tf.tmp, "DRAFT.txt", upper, sizeof(upper));
+    tmp_path(&tf.tmp, "draft.txt", lower, sizeof(lower));
+    tmp_write(&tf.tmp, "draft.txt", "saved\n");
+    TEST_ASSERT(link(lower, upper) == 0);
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s", upper);
+    ex(&tf.fx, command);
+    keys(&tf.fx, "ix<Esc>");
+    keys(&tf.fx, " e");
+    keys(&tf.fx, "R");
+    select_rel(&tf, "draft.txt");
+    keys(&tf.fx, "d");
+    TEST_ASSERT(message_has(&tf.fx, "close it first"));
+    TEST_ASSERT(tmp_exists(&tf.tmp, "draft.txt"));
+    tree_fx_destroy(&tf);
+}
+
+/** refuse renaming a file opened through an alias and parent component. */
+static void test_rename_file_alias(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    tmp_mkdir(&tf.tmp, "alpha/sub");
+    char alias[400];
+    tmp_path(&tf.tmp, "alpha/alias", alias, sizeof(alias));
+    TEST_ASSERT(symlink("inner.txt", alias) == 0);
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/alpha/sub/../alias", tf.tmp.dir);
+    ex(&tf.fx, command);
+    select_rel(&tf, "alpha");
+    keys(&tf.fx, "l");
+    select_rel(&tf, "alpha/inner.txt");
+    keys(&tf.fx, "r");
+    TEST_ASSERT(message_has(&tf.fx, "close it first"));
+    TEST_ASSERT(tmp_exists(&tf.tmp, "alpha/inner.txt"));
+    tree_fx_destroy(&tf);
+}
+
+/** keep the opened path when a dangling symlink is replaced before a move. */
+static void test_rename_replaced_alias(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    char path[400];
+    tmp_path(&tf.tmp, "a", path, sizeof(path));
+    TEST_ASSERT(symlink("along", path) == 0);
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/a", tf.tmp.dir);
+    ex(&tf.fx, command);
+    BufferId id = ws_focused_view_const(tf.fx.ws)->buffer;
+    TEST_ASSERT(unlink(path) == 0);
+    tmp_write(&tf.tmp, "a", "external");
+    ex(&tf.fx, "tree-refresh");
+    select_rel(&tf, "a");
+    keys(&tf.fx, "r");
+    clear_prompt(&tf.fx);
+    keys(&tf.fx, "b<CR>");
+    TEST_ASSERT(
+        slice_ends_with(buffer_file_path(ws_buffer_const(tf.fx.ws, id)->buf), SLICE_LIT("/b"))
+    );
+    tree_fx_destroy(&tf);
+}
+
+/** leave unrelated buffers alone when their parent disappears. */
+static void test_rename_missing_other(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    tmp_mkdir(&tf.tmp, "vanished");
+    tmp_mkdir(&tf.tmp, "vanished/deep");
+    tmp_write(&tf.tmp, "vanished/deep/file", "text");
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/vanished/deep/file", tf.tmp.dir);
+    ex(fx, command);
+    char path[500];
+    tmp_path(&tf.tmp, "vanished/deep/file", path, sizeof(path));
+    TEST_ASSERT(unlink(path) == 0);
+    tmp_path(&tf.tmp, "vanished/deep", path, sizeof(path));
+    TEST_ASSERT(rmdir(path) == 0);
+    tmp_path(&tf.tmp, "vanished", path, sizeof(path));
+    TEST_ASSERT(rmdir(path) == 0);
+    select_rel(&tf, "alpha");
+    keys(fx, "r");
+    clear_prompt(fx);
+    keys(fx, "gamma<CR>");
+    TEST_ASSERT(tmp_exists(&tf.tmp, "gamma/inner.txt"));
+    tree_fx_destroy(&tf);
+}
+
+/** refuse moving a directory containing an open symlink. */
+static void test_rename_symlink_child(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    tmp_write(&tf.tmp, "outside.txt", "outside");
+    char link_path[400];
+    tmp_path(&tf.tmp, "alpha/link.txt", link_path, sizeof(link_path));
+    TEST_ASSERT(symlink("../outside.txt", link_path) == 0);
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/alpha/link.txt", tf.tmp.dir);
+    ex(&tf.fx, command);
+    select_rel(&tf, "alpha");
+    keys(&tf.fx, "r");
+    TEST_ASSERT(message_has(&tf.fx, "close it first"));
+    TEST_ASSERT(tmp_exists(&tf.tmp, "alpha/inner.txt"));
+    tree_fx_destroy(&tf);
+}
+
+/** either move every open path or leave the directory at its old name on allocation failure. */
+static void test_rename_arena_failure(void) {
+    u32 moved = 0;
+    for (u64 capacity = 256; capacity <= 1024; capacity += 1U) {
+        TreeFx tf;
+        tree_fx_init(&tf);
+        Fx* fx = &tf.fx;
+        char command[500];
+        test_fmt(command, sizeof(command), "e %s/alpha/inner.txt", tf.tmp.dir);
+        ex(fx, command);
+        BufferId first = ws_focused_view_const(fx->ws)->buffer;
+        test_fmt(command, sizeof(command), "e %s/alpha/deep/leaf.c", tf.tmp.dir);
+        ex(fx, command);
+        BufferId second = ws_focused_view_const(fx->ws)->buffer;
+        select_rel(&tf, "alpha");
+        keys(fx, "r");
+        clear_prompt(fx);
+        keys(fx, "gamma");
+        u8 memory[4096];
+        Arena* fixed = nullptr;
+        if (arena_create_fixed((MutByteSlice){ .ptr = memory, .len = capacity }, &fixed)
+            != STATUS_OK) {
+            tree_fx_destroy(&tf);
+            continue;
+        }
+        ExecStatus status = tree_prompt_confirm_hook(fx->ws, fixed, nullptr, nullptr);
+        static_cast(void, status);
+        if (tmp_exists(&tf.tmp, "gamma")) {
+            moved += 1U;
+            TEST_ASSERT(slice_ends_with(
+                buffer_file_path(ws_buffer_const(fx->ws, first)->buf), SLICE_LIT("/gamma/inner.txt")
+            ));
+            TEST_ASSERT(slice_ends_with(
+                buffer_file_path(ws_buffer_const(fx->ws, second)->buf),
+                SLICE_LIT("/gamma/deep/leaf.c")
+            ));
+        }
+        arena_destroy(fixed);
+        tree_fx_destroy(&tf);
+    }
+    TEST_ASSERT(moved > 0);
+}
+
+/** keep the accepted snapshot when a clean open file changed externally. */
+static void test_rename_external_edit(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    select_rel(&tf, "alpha");
+    keys(fx, "l");
+    select_rel(&tf, "alpha/inner.txt");
+    keys(fx, "l");
+    BufferId id = ws_focused_view_const(fx->ws)->buffer;
+    tmp_write(&tf.tmp, "alpha/inner.txt", "changed outside\n");
+    keys(fx, " e");
+    select_rel(&tf, "alpha");
+    keys(fx, "r");
+    clear_prompt(fx);
+    keys(fx, "gamma<CR>");
+    TEST_ASSERT(!tmp_exists(&tf.tmp, "alpha/inner.txt"));
+    TEST_ASSERT(tmp_exists(&tf.tmp, "gamma/inner.txt"));
+    TEST_ASSERT(buffer_id_eq(ws_focused_view_const(fx->ws)->buffer, id));
+    keys(fx, "ix<Esc>");
+    TEST_ASSERT(ex_exec_line(fx->ws, fx->frame, SLICE_LIT("w")) == STATUS_ERR_CONFLICT);
+    TEST_ASSERT(fx->ws->msg_log->message_is_error);
+    TEST_ASSERT(message_has(fx, "changed"));
+    tree_fx_destroy(&tf);
+}
+
+/** simulate a parent sync error after the first file is saved. */
+static ExecStatus fail_save_sync(void* context, ByteSlice path) {
+    static_cast(void, context);
+    static_cast(void, path);
+    return STATUS_ERR_IO;
+}
+
+/** save the first buffer with a sync failure and use normal saves afterwards. */
+static ExecStatus save_with_warning(
+    void* context,
+    Workspace* workspace,
+    BufferId id,
+    Arena* scratch,
+    bool force
+) {
+    u32* calls = static_cast(u32*, context);
+    *calls += 1U;
+    if (*calls == 1U) {
+        BufferSaveInjection injection = { .sync_hook = fail_save_sync };
+        return buffer_save_with_hook(
+            ws_buffer_const(workspace, id)->buf, scratch, slice_empty(), force, &injection
+        );
+    }
+    return ws_save_buffer(workspace, id, scratch, slice_empty(), force);
+}
+
+/** replace the open path after an in-place write completes. */
+static void inject_save_replace(void* context, ByteSlice path) {
+    const char* name = static_cast(const char*, context);
+    static_cast(void, path);
+    TEST_ASSERT(unlink(name) == 0);
+    FILE* file = fopen(name, "wb");
+    TEST_ASSERT(file != nullptr);
+    TEST_ASSERT(fclose(file) == 0);
+}
+
+/** show both the conflict and the recovery path after an in-place save. */
+static void test_recovery_conflict(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    char name[400];
+    char peer[400];
+    char command[500];
+    tmp_path(&tf.tmp, "alpha/inner.txt", name, sizeof(name));
+    tmp_path(&tf.tmp, "peer", peer, sizeof(peer));
+    TEST_ASSERT(link(name, peer) == 0);
+    test_fmt(command, sizeof(command), "e %s", name);
+    ex(&tf.fx, command);
+    Buffer* buffer = ws_focused_buffer_const(tf.fx.ws)->buf;
+    TEST_ASSERT(
+        buffer_apply_edit(buffer, (BufferApplySpec){ .text = SLICE_LIT("edit") }, nullptr)
+        == STATUS_OK
+    );
+    BufferSaveInjection injection = { .postwrite_hook = inject_save_replace, .context = name };
+    ExecStatus status =
+        buffer_save_with_hook(buffer, tf.fx.frame, slice_empty(), false, &injection);
+    TEST_ASSERT(status == STATUS_ERR_CONFLICT);
+    ex_report_save_error(tf.fx.ws, buffer, status);
+    TEST_ASSERT(message_has(&tf.fx, "file changed on disk"));
+    TEST_ASSERT(message_has(&tf.fx, "recovery copy:"));
+    TEST_ASSERT(fs_unlink(tf.fx.frame, buffer_recovery_path(buffer)) == STATUS_OK);
+    tree_fx_destroy(&tf);
+}
+
+/** retain a durability warning when a later save conflicts. */
+static void test_write_all_warning(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/alpha/inner.txt", tf.tmp.dir);
+    ex(fx, command);
+    BufferId first_id = ws_focused_view_const(fx->ws)->buffer;
+    Buffer* first = ws_focused_buffer_const(fx->ws)->buf;
+    TEST_ASSERT(
+        buffer_apply_edit(first, (BufferApplySpec){ .text = SLICE_LIT("first") }, nullptr)
+        == STATUS_OK
+    );
+    test_fmt(command, sizeof(command), "e %s/alpha/deep/leaf.c", tf.tmp.dir);
+    ex(fx, command);
+    Buffer* second = ws_focused_buffer_const(fx->ws)->buf;
+    TEST_ASSERT(
+        buffer_apply_edit(second, (BufferApplySpec){ .text = SLICE_LIT("second") }, nullptr)
+        == STATUS_OK
+    );
+    BufferId first_dirty = BUFFER_NULL;
+    for (BufferId id = ws_next_buffer(fx->ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(fx->ws, id)) {
+        if (ws_buffer_dirty(fx->ws, id)) {
+            first_dirty = id;
+            break;
+        }
+    }
+    if (buffer_id_eq(first_dirty, first_id)) {
+        tmp_write(&tf.tmp, "alpha/deep/leaf.c", "external change");
+    } else {
+        tmp_write(&tf.tmp, "alpha/inner.txt", "external change");
+    }
+    u32 calls = 0;
+    bool warning = false;
+    ExSaveInjection injection = { .hook = save_with_warning, .context = &calls };
+    TEST_ASSERT(
+        ex_write_all_hook(fx->ws, fx->frame, false, &warning, &injection) == STATUS_ERR_CONFLICT
+    );
+    TEST_ASSERT(calls == 2);
+    bool found = false;
+    for (u32 index = 0; index < fx->ws->msg_log->history_count; index += 1U) {
+        MsgHistoryEntry* entry = &fx->ws->msg_log->history[index];
+        ByteSlice text = slice_from_parts(entry->text, entry->len);
+        if (slice_eq(text, SLICE_LIT("files replaced; may not survive a power loss"))) {
+            found = true;
+        }
+    }
+    TEST_ASSERT(found);
+    tree_fx_destroy(&tf);
+}
+
+/** keep an open buffer for a not-yet-created file when its directory moves. */
+static void test_rename_missing_file(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    char command[500];
+    test_fmt(command, sizeof(command), "e %s/alpha/new.txt", tf.tmp.dir);
+    ex(fx, command);
+    BufferId id = ws_focused_view_const(fx->ws)->buffer;
+    TEST_ASSERT(!tmp_exists(&tf.tmp, "alpha/new.txt"));
+    select_rel(&tf, "alpha");
+    keys(fx, "r");
+    clear_prompt(fx);
+    keys(fx, "gamma<CR>");
+    TEST_ASSERT(tmp_exists(&tf.tmp, "gamma"));
+    TEST_ASSERT(!tmp_exists(&tf.tmp, "alpha"));
+    TEST_ASSERT(buffer_id_eq(ws_focused_view_const(fx->ws)->buffer, id));
+    TEST_ASSERT(slice_ends_with(
+        buffer_file_path(ws_buffer_const(fx->ws, id)->buf), slice_from_cstr("/gamma/new.txt")
+    ));
     tree_fx_destroy(&tf);
 }
 
@@ -1712,7 +2345,26 @@ int main(void) {
         { "scratch_replacement", test_scratch_replacement },
         { "add_file_and_directory", test_add_file_dir },
         { "rename", test_rename },
+        { "rename_publication_race", test_rename_publication_race },
+        { "rename_directory_race", test_rename_directory_race },
         { "rename_updates_open_buffers", test_rename_open_buffers },
+        { "rename_refresh_failure", test_rename_refresh_failure },
+        { "move_path_failure", test_move_path_failure },
+        { "rename_missing_unrelated", test_rename_missing_other },
+        { "move_allocation_failure", test_move_allocation_failure },
+        { "rename_unrelated_paths", test_rename_unrelated_paths },
+        { "rename_symlink_parent", test_rename_symlink_parent },
+        { "delete_alias_parent", test_delete_alias_parent },
+        { "delete_case_alias", test_delete_case_alias },
+        { "rename_file_alias", test_rename_file_alias },
+        { "rename_replaced_alias", test_rename_replaced_alias },
+        { "rename_symlink_child", test_rename_symlink_child },
+        { "rename_arena_failure", test_rename_arena_failure },
+        { "write_all_warning", test_write_all_warning },
+        { "case_hardlinks", test_case_hardlinks },
+        { "rename_external_edit", test_rename_external_edit },
+        { "recovery_conflict_message", test_recovery_conflict },
+        { "rename_missing_file", test_rename_missing_file },
         { "dirty_buffers_block_operations", test_dirty_blocks_ops },
         { "delete", test_delete },
         { "reveal_on_focus", test_reveal_on_focus },

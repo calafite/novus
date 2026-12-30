@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -77,6 +77,8 @@ typedef struct {
     ExecStatus (*start_formatter)(void* context, ByteSlice command, bool* out_started);
     void (*cancel_formatter)(void* context);
     ExecStatus (*save_buffer)(void* context, Arena* scratch, u32 buffer_id, bool force);
+    bool (*durability_unknown)(void* context, u32 buffer_id);
+    void (*report_recovery)(void* context, u32 buffer_id);
     ExecStatus (*request_quit)(void* context, bool force);
 } ConfigFormatPort;
 
@@ -160,7 +162,8 @@ typedef struct {
     if (port.start_formatter == nullptr || port.cancel_formatter == nullptr) {
         return false;
     }
-    return port.save_buffer != nullptr && port.request_quit != nullptr;
+    return port.save_buffer != nullptr && port.durability_unknown != nullptr
+           && port.report_recovery != nullptr && port.request_quit != nullptr;
 }
 
 /**

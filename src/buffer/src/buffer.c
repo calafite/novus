@@ -22,6 +22,9 @@
 #include "store_internal.h"
 
 #include <assert.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 static constexpr u64 WRITE_BLOCK = 8192;
 static constexpr u64 BOM_LEN = 3;
@@ -35,6 +38,7 @@ struct Buffer {
     UndoTree* undo;
     NodeId active_root;
     ByteBuffer* file_path;
+    ByteBuffer* recovery_path;
     FileStat disk_stat;
     bool has_disk_stat;
     u32 next_gen;
@@ -48,6 +52,7 @@ struct Buffer {
     bool bom;
     bool crlf;
     bool format_dirty;
+    bool durability_unknown;
 };
 
 typedef struct {
@@ -223,6 +228,19 @@ static ExecStatus normalize_loaded(Buffer* buffer) {
  */
 static bool stat_matches_disk(const FileStat* left, const FileStat* right) {
     return left->dev == right->dev && left->ino == right->ino && left->size == right->size
+           && left->mtime_sec == right->mtime_sec && left->mtime_nsec == right->mtime_nsec
+           && left->ctime_sec == right->ctime_sec && left->ctime_nsec == right->ctime_nsec;
+}
+
+/**
+ * compare file identity, size, and modification time after a path-only rename.
+ *
+ * @param left first file snapshot
+ * @param right second file snapshot
+ * @return true when rename-compatible metadata is unchanged
+ */
+static bool stat_matches_rename(const FileStat* left, const FileStat* right) {
+    return left->dev == right->dev && left->ino == right->ino && left->size == right->size
            && left->mtime_sec == right->mtime_sec && left->mtime_nsec == right->mtime_nsec;
 }
 
@@ -329,6 +347,10 @@ static ExecStatus buffer_alloc_shell(Allocator allocator, Buffer** out_buffer) {
     add_store_init(&buffer->add, allocator);
 
     status = byte_buffer_create(allocator, 0, &buffer->file_path);
+    if (status != STATUS_OK) {
+        goto fail;
+    }
+    status = byte_buffer_create(allocator, 0, &buffer->recovery_path);
     if (status != STATUS_OK) {
         goto fail;
     }
@@ -565,6 +587,7 @@ void buffer_destroy(Buffer* buffer) {
     byte_buffer_destroy(buffer->open_pre_sel);
     change_set_destroy(buffer->open_changes);
     byte_buffer_destroy(buffer->file_path);
+    byte_buffer_destroy(buffer->recovery_path);
     undo_tree_destroy(buffer->undo);
     piece_tree_destroy(&buffer->pieces);
     add_store_destroy(&buffer->add);
@@ -749,6 +772,12 @@ void buffer_mark_format(Buffer* buffer, bool dirty) {
     return byte_buffer_append(buffer->file_path, path);
 }
 
+/** reserve path storage before a filesystem operation that cannot be rolled back. */
+[[nodiscard]] ExecStatus buffer_reserve_path(Buffer* buffer, u64 length) {
+    assert(buffer != nullptr);
+    return byte_buffer_reserve(buffer->file_path, length);
+}
+
 /**
  * report whether a buffer carries a recorded on-disk stat snapshot.
  *
@@ -769,6 +798,82 @@ void buffer_mark_format(Buffer* buffer, bool dirty) {
 [[nodiscard]] FileStat buffer_disk_stat(const Buffer* buffer) {
     assert(buffer != nullptr);
     return buffer->disk_stat;
+}
+
+/**
+ * refresh the accepted disk snapshot after an editor-controlled path rename.
+ *
+ * @param buffer buffer whose file was renamed without changing its contents
+ * @param scratch scratch arena for path stat operations
+ * @param path new path of the same regular file
+ * @return execution status; STATUS_OK on success or a filesystem error
+ */
+[[nodiscard]] ExecStatus buffer_refresh_disk_stat(Buffer* buffer, Arena* scratch, ByteSlice path) {
+    assert(buffer != nullptr);
+    FileStat latest = { 0 };
+    ExecStatus status = fs_stat_path(scratch, path, &latest);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        return STATUS_OK;
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (!latest.is_reg) {
+        return STATUS_ERR_INVALID;
+    }
+    if (stat_matches_rename(&latest, &buffer->disk_stat)) {
+        buffer->disk_stat.ctime_sec = latest.ctime_sec;
+        buffer->disk_stat.ctime_nsec = latest.ctime_nsec;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * check that a path still names the file snapshot accepted by the buffer.
+ *
+ * @param buffer non-null buffer handle
+ * @param scratch scratch arena for path stat operations
+ * @param path current path of the saved file
+ * @return success when unchanged, or a conflict when metadata differs
+ */
+[[nodiscard]] ExecStatus buffer_check_disk(Buffer* buffer, Arena* scratch, ByteSlice path) {
+    assert(buffer != nullptr && scratch != nullptr);
+    if (!buffer->has_disk_stat) {
+        return STATUS_OK;
+    }
+    FileStat latest = { 0 };
+    ExecStatus status = fs_stat_path(scratch, path, &latest);
+    bool missing = status == STATUS_ERR_NOT_FOUND;
+    bool changed = false;
+    if (status == STATUS_OK) {
+        changed = !stat_matches_disk(&latest, &buffer->disk_stat);
+    }
+    if (missing || changed) {
+        return STATUS_ERR_CONFLICT;
+    }
+    return status;
+}
+
+/**
+ * report whether the last replacement could not confirm directory durability.
+ *
+ * @param buffer non-null buffer handle
+ * @return true when the file was replaced but directory sync failed
+ */
+[[nodiscard]] bool buffer_durability_unknown(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return buffer->durability_unknown;
+}
+
+/**
+ * return the path of a recovery copy retained after a failed in-place save.
+ *
+ * @param buffer non-null buffer handle
+ * @return recovery path, or an empty slice when no recovery copy is retained
+ */
+[[nodiscard]] ByteSlice buffer_recovery_path(const Buffer* buffer) {
+    assert(buffer != nullptr);
+    return byte_buffer_slice(buffer->recovery_path);
 }
 
 /**
@@ -1408,9 +1513,229 @@ void buffer_edit_abort(BufferEdit* edit) {
 
 typedef struct {
     ByteSlice resolved_path;
+    ByteSlice opened_path;
     FileStat stat;
     bool exists;
+    bool is_symlink;
 } SaveTarget;
+
+typedef struct {
+    bool did_atomic;
+    bool durability_unknown;
+    FileStat written_stat;
+} SaveResult;
+
+typedef struct {
+    ByteSlice path;
+    i32 descriptor;
+    FileStat stat;
+} SaveTemp;
+
+typedef struct {
+    i32 descriptor;
+    ByteBuffer* backup;
+    FileStat backup_stat;
+} InplaceTarget;
+
+typedef struct {
+    Allocator allocator;
+    bool force;
+    const BufferSaveInjection* injection;
+} SavePolicy;
+
+/** verify a missing target still resolves to the name accepted for publication. */
+static ExecStatus check_new_target(Arena* scratch, Allocator allocator, const SaveTarget* target) {
+    ByteBuffer* resolved = nullptr;
+    TRY(byte_buffer_create(allocator, 0, &resolved));
+    ExecStatus status = fs_resolve_path(scratch, target->opened_path, resolved);
+    if (status == STATUS_OK && !slice_eq(byte_buffer_slice(resolved), target->resolved_path)) {
+        status = STATUS_ERR_CONFLICT;
+        FsKind kind = FS_KIND_NONE;
+        ExecStatus kind_status = fs_path_kind(scratch, target->resolved_path, &kind);
+        if (kind_status != STATUS_OK) {
+            status = kind_status;
+        } else if (kind != FS_KIND_NONE && kind != FS_KIND_FILE) {
+            status = STATUS_ERR_INVALID;
+        }
+    }
+    byte_buffer_destroy(resolved);
+    return status;
+}
+
+/**
+ * publish a completed temporary file after checking the accepted target state.
+ *
+ * @param scratch scratch arena for path operations
+ * @param target resolved save target and accepted metadata
+ * @param policy save force and test synchronization policy
+ * @param temp_path completed temporary file path
+ * @return publication status, including conflicts for changed or occupied targets
+ */
+static ExecStatus publish_save_temp(
+    Arena* scratch,
+    const SaveTarget* target,
+    const SavePolicy* policy,
+    ByteSlice temp_path
+) {
+    if (!target->exists) {
+        TRY(check_new_target(scratch, policy->allocator, target));
+        bool unsupported = policy->injection != nullptr && policy->injection->unsupported_publish;
+        ExecStatus status = STATUS_ERR_UNSUPPORTED;
+        if (!unsupported) {
+            status = fs_publish_noreplace(scratch, temp_path, target->resolved_path);
+        }
+        if (status == STATUS_ERR_UNSUPPORTED && policy->force) {
+            if (policy->injection != nullptr && policy->injection->fallback_hook != nullptr) {
+                policy->injection->fallback_hook(policy->injection->context, target->resolved_path);
+            }
+            FsKind kind = FS_KIND_NONE;
+            ExecStatus latest_status = fs_path_kind(scratch, target->resolved_path, &kind);
+            bool invalid = kind != FS_KIND_NONE && kind != FS_KIND_FILE;
+            if (latest_status == STATUS_OK && invalid) {
+                return STATUS_ERR_INVALID;
+            }
+            if (latest_status != STATUS_OK) {
+                return latest_status;
+            }
+            return fs_rename_replace(scratch, temp_path, target->resolved_path);
+        }
+        return status;
+    }
+    if (policy->injection != nullptr && policy->injection->fallback_hook != nullptr) {
+        policy->injection->fallback_hook(policy->injection->context, target->resolved_path);
+    }
+    FileStat latest = { 0 };
+    ExecStatus status = fs_lstat_path(scratch, target->resolved_path, &latest);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    bool changed = !stat_matches_disk(&latest, &target->stat);
+    if (changed && !policy->force) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (!latest.is_reg) {
+        return STATUS_ERR_INVALID;
+    }
+    FileStat opened = { 0 };
+    status = fs_stat_path(scratch, target->opened_path, &opened);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    bool wrong_file = opened.dev != target->stat.dev || opened.ino != target->stat.ino;
+    if (!opened.is_reg || wrong_file) {
+        return STATUS_ERR_CONFLICT;
+    }
+    return fs_rename_replace(scratch, temp_path, target->resolved_path);
+}
+
+/**
+ * verify that the temporary name still refers to the descriptor Novus wrote.
+ *
+ * @param scratch arena used for path metadata checks
+ * @param path temporary name to publish
+ * @param written metadata captured from its open descriptor
+ * @return success when the name still identifies the written regular file
+ */
+static ExecStatus check_save_temp(Arena* scratch, ByteSlice path, const FileStat* written) {
+    bool is_link = false;
+    ExecStatus status = fs_is_symlink(scratch, path, &is_link);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (is_link) {
+        return STATUS_ERR_CONFLICT;
+    }
+    FileStat current = { 0 };
+    status = fs_stat_path(scratch, path, &current);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (!current.is_reg) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (current.dev != written->dev) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (current.ino != written->ino) {
+        return STATUS_ERR_CONFLICT;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * remove a failed temporary only while its name still refers to the created inode.
+ *
+ * @param scratch arena used for path metadata and unlink operations
+ * @param path temporary name to clean up
+ * @param created metadata captured from the open temporary descriptor
+ */
+static void cleanup_save_temp(Arena* scratch, ByteSlice path, const FileStat* created) {
+    bool is_link = false;
+    ExecStatus link_status = fs_is_symlink(scratch, path, &is_link);
+    if (link_status == STATUS_OK && is_link) {
+        return;
+    }
+    if (link_status != STATUS_OK && link_status != STATUS_ERR_NOT_FOUND) {
+        return;
+    }
+    FileStat current = { 0 };
+    ExecStatus status = fs_stat_path(scratch, path, &current);
+    if (status != STATUS_OK) {
+        return;
+    }
+    if (current.dev != created->dev || current.ino != created->ino) {
+        return;
+    }
+    static_cast(void, fs_unlink(scratch, path));
+}
+
+/**
+ * record the published descriptor state and parent-directory sync result.
+ *
+ * @param scratch arena used to sync the destination parent
+ * @param target published destination
+ * @param policy hooks used by deterministic tests
+ * @param temp temporary path, descriptor, and metadata captured before publication
+ * @param result save result receiving metadata and durability state
+ * @return descriptor stat status; directory sync failure is recorded as a warning
+ */
+static ExecStatus finish_atomic_save(
+    Arena* scratch,
+    const SaveTarget* target,
+    const SavePolicy* policy,
+    const SaveTemp* temp,
+    SaveResult* result
+) {
+    if (policy->injection != nullptr && policy->injection->publish_hook != nullptr) {
+        policy->injection->publish_hook(policy->injection->context, target->resolved_path);
+    }
+    ExecStatus sync_status = STATUS_OK;
+    if (policy->injection != nullptr && policy->injection->sync_hook != nullptr) {
+        sync_status =
+            policy->injection->sync_hook(policy->injection->context, target->resolved_path);
+    } else {
+        sync_status = fs_sync_parent(scratch, target->resolved_path);
+    }
+    cleanup_save_temp(scratch, temp->path, &temp->stat);
+    FileStat published = { 0 };
+    ExecStatus status = fs_stat_fd(temp->descriptor, &published);
+    fs_close(temp->descriptor);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    result->written_stat = temp->stat;
+    result->written_stat.ctime_sec = published.ctime_sec;
+    result->written_stat.ctime_nsec = published.ctime_nsec;
+    result->did_atomic = true;
+    result->durability_unknown = sync_status != STATUS_OK;
+    return STATUS_OK;
+}
 
 /**
  * detect whether saving to target would clobber an external modification or existing file.
@@ -1462,9 +1787,11 @@ static ExecStatus save_atomic(
     Buffer* buffer,
     Arena* scratch,
     const SaveTarget* target,
-    bool* out_did_atomic
+    const SavePolicy* policy,
+    SaveResult* result
 ) {
-    *out_did_atomic = false;
+    result->did_atomic = false;
+    result->durability_unknown = false;
     ByteBuffer* temp_path = nullptr;
     TRY(byte_buffer_create(buffer->allocator, 0, &temp_path));
     i32 temp_fd = -1;
@@ -1488,16 +1815,36 @@ static ExecStatus save_atomic(
     if (status == STATUS_OK && owner_ok) {
         status = fs_sync_fd(temp_fd);
     }
-    fs_close(temp_fd);
-    if (status != STATUS_OK || !owner_ok) {
-        static_cast(void, fs_unlink(scratch, temp_slice));
+    FileStat prepared_stat = { 0 };
+    if (status == STATUS_OK && owner_ok) {
+        status = fs_stat_fd(temp_fd, &prepared_stat);
+    }
+    bool temp_ready = status == STATUS_OK && owner_ok;
+    if (!temp_ready) {
+        FileStat created = { 0 };
+        bool has_created = fs_stat_fd(temp_fd, &created) == STATUS_OK;
+        fs_close(temp_fd);
+        if (has_created) {
+            cleanup_save_temp(scratch, temp_slice, &created);
+        }
     } else {
-        status = fs_rename_replace(scratch, temp_slice, target->resolved_path);
+        if (policy->injection != nullptr && policy->injection->temp_hook != nullptr) {
+            policy->injection->temp_hook(policy->injection->context, temp_slice);
+        }
+        status = check_save_temp(scratch, temp_slice, &prepared_stat);
+        if (status == STATUS_OK) {
+            status = publish_save_temp(scratch, target, policy, temp_slice);
+        }
         if (status != STATUS_OK) {
-            static_cast(void, fs_unlink(scratch, temp_slice));
+            fs_close(temp_fd);
+            cleanup_save_temp(scratch, temp_slice, &prepared_stat);
         } else {
-            static_cast(void, fs_sync_parent(scratch, target->resolved_path));
-            *out_did_atomic = true;
+            SaveTemp published = {
+                .path = temp_slice,
+                .descriptor = temp_fd,
+                .stat = prepared_stat,
+            };
+            status = finish_atomic_save(scratch, target, policy, &published, result);
         }
     }
     byte_buffer_destroy(temp_path);
@@ -1505,41 +1852,383 @@ static ExecStatus save_atomic(
 }
 
 /**
- * promote mapped original data to heap and write buffer contents in place to target.
+ * construct and create the persistent recovery directory.
+ *
+ * @param scratch arena used for directory creation
+ * @param path buffer receiving the recovery filename prefix
+ * @return success or an allocation or filesystem error
+ */
+static ExecStatus recovery_state_path(Arena* scratch, ByteBuffer* path, const SavePolicy* policy) {
+    const char* root = getenv("XDG_STATE_HOME");
+    byte_buffer_clear(path);
+    if (root != nullptr && root[0] == '/') {
+        TRY(byte_buffer_append(path, slice_from_cstr(root)));
+    } else {
+        root = getenv("HOME");
+        if (root == nullptr || root[0] != '/') {
+            return STATUS_ERR_NOT_FOUND;
+        }
+        TRY(byte_buffer_append(path, slice_from_cstr(root)));
+        TRY(byte_buffer_append(path, SLICE_LIT("/.local/state")));
+    }
+    TRY(byte_buffer_append(path, SLICE_LIT("/novus")));
+    ByteSlice directory = byte_buffer_slice(path);
+    for (u64 index = 1; index <= directory.len; index += 1U) {
+        if (index != directory.len && directory.ptr[index] != '/') {
+            continue;
+        }
+        ByteSlice part = slice_take(directory, index);
+        ExecStatus status = fs_mkdir(scratch, part, 0700);
+        if (status == STATUS_OK) {
+            if (policy->injection != nullptr && policy->injection->state_sync_hook != nullptr) {
+                status = policy->injection->state_sync_hook(policy->injection->context, part);
+            }
+            if (status == STATUS_OK) {
+                status = fs_sync_parent(scratch, part);
+            }
+            if (status != STATUS_OK) {
+                ExecStatus removal = fs_remove_dir(scratch, part);
+                if (removal != STATUS_OK) {
+                    return removal;
+                }
+                return status;
+            }
+        } else if (status != STATUS_ERR_CONFLICT) {
+            return status;
+        }
+    }
+    return byte_buffer_append(path, SLICE_LIT("/recovery"));
+}
+
+typedef struct {
+    Arena* scratch;
+    i32 source_fd;
+    ByteBuffer* path;
+    FileStat* stat;
+} RecoveryCopy;
+
+/** copy an open file to a synced temporary file at the requested location. */
+static ExecStatus recovery_copy_at(RecoveryCopy* copy, ByteSlice target_path, bool fail_copy) {
+    Arena* scratch = copy->scratch;
+    ByteBuffer* backup_path = copy->path;
+    i32 backup_fd = -1;
+    bool denied = false;
+    ExecStatus status = fs_temp_sibling(scratch, target_path, backup_path, &backup_fd, &denied);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    FileStat created = { 0 };
+    status = fs_stat_fd(backup_fd, &created);
+    if (status != STATUS_OK) {
+        fs_close(backup_fd);
+        return status;
+    }
+    u8 block[8192];
+    off_t offset = 0;
+    while (status == STATUS_OK) {
+        i64 count = static_cast(
+            i64, pread(static_cast(int, copy->source_fd), block, sizeof(block), offset)
+        );
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count < 0) {
+            status = STATUS_ERR_IO;
+            break;
+        }
+        if (count == 0) {
+            break;
+        }
+        status = fs_write_all(backup_fd, slice_from_parts(block, static_cast(u64, count)));
+        offset += static_cast(off_t, count);
+        if (status == STATUS_OK && fail_copy) {
+            status = STATUS_ERR_IO;
+        }
+    }
+    if (status == STATUS_OK) {
+        status = fs_sync_fd(backup_fd);
+    }
+    fs_close(backup_fd);
+    if (status == STATUS_OK) {
+        status = fs_sync_parent(scratch, byte_buffer_slice(backup_path));
+    }
+    if (status != STATUS_OK) {
+        cleanup_save_temp(scratch, byte_buffer_slice(backup_path), &created);
+        return status;
+    }
+    *copy->stat = created;
+    return STATUS_OK;
+}
+
+/** make a synced recovery copy beside the target or in persistent state. */
+static ExecStatus make_recovery_copy(
+    Buffer* buffer,
+    Arena* scratch,
+    const SaveTarget* target,
+    const SavePolicy* policy,
+    InplaceTarget* prepared
+) {
+    const BufferSaveInjection* injection = policy->injection;
+    ByteBuffer* backup_path = nullptr;
+    TRY(byte_buffer_create(buffer->allocator, 0, &backup_path));
+    RecoveryCopy copy = { .scratch = scratch,
+                          .source_fd = prepared->descriptor,
+                          .path = backup_path,
+                          .stat = &prepared->backup_stat };
+    bool deny_sibling = injection != nullptr && injection->deny_sibling;
+    bool fail_copy = injection != nullptr && injection->fail_sibling_copy;
+    ExecStatus status = STATUS_ERR_IO;
+    if (!deny_sibling) {
+        status = recovery_copy_at(&copy, target->resolved_path, fail_copy);
+    }
+    if (status != STATUS_OK && status != STATUS_ERR_OOM) {
+        bool deny_state = injection != nullptr && injection->deny_state;
+        if (!deny_state) {
+            status = recovery_state_path(scratch, backup_path, policy);
+        }
+        if (status == STATUS_OK) {
+            ByteSlice state_path = slice_empty();
+            status = arena_copy_slice(scratch, byte_buffer_slice(backup_path), &state_path);
+            if (status == STATUS_OK) {
+                status = recovery_copy_at(&copy, state_path, false);
+            }
+        }
+    }
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(backup_path);
+        return status;
+    }
+    prepared->backup = backup_path;
+    return STATUS_OK;
+}
+
+/**
+ * validate the open in-place target before any buffer bytes are written.
+ *
+ * @param descriptor open destination descriptor
+ * @param target initially accepted destination state
+ * @param policy save force setting
+ * @return success for an accepted regular file, or a conflict or I/O status
+ */
+static ExecStatus check_open_target(
+    Arena* scratch,
+    i32 descriptor,
+    const SaveTarget* target,
+    const SavePolicy* policy
+) {
+    FileStat opened = { 0 };
+    ExecStatus status = fs_stat_fd(descriptor, &opened);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (!opened.is_reg) {
+        return STATUS_ERR_INVALID;
+    }
+    FileStat current = { 0 };
+    status = fs_stat_path(scratch, target->resolved_path, &current);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (!stat_matches_disk(&opened, &current)) {
+        return STATUS_ERR_CONFLICT;
+    }
+    bool changed = target->exists && !stat_matches_disk(&opened, &target->stat);
+    if (changed && !policy->force) {
+        return STATUS_ERR_CONFLICT;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * remove a successful recovery copy or retain its path after a failed write.
+ *
+ * @param buffer buffer whose recovery path is updated
+ * @param scratch scratch arena for unlink operations
+ * @param backup_path temporary recovery path, or null when no copy was made
+ * @param status write status to preserve or update
+ * @return final write status
+ */
+static ExecStatus finish_recovery_copy(
+    Buffer* buffer,
+    Arena* scratch,
+    ByteBuffer* backup_path,
+    const FileStat* backup_stat,
+    ExecStatus status
+) {
+    if (backup_path == nullptr) {
+        return status;
+    }
+    if (status == STATUS_OK) {
+        cleanup_save_temp(scratch, byte_buffer_slice(backup_path), backup_stat);
+        byte_buffer_clear(buffer->recovery_path);
+    } else {
+        byte_buffer_clear(buffer->recovery_path);
+        ExecStatus path_status =
+            byte_buffer_append(buffer->recovery_path, byte_buffer_slice(backup_path));
+        if (path_status != STATUS_OK) {
+            status = path_status;
+        }
+    }
+    byte_buffer_destroy(backup_path);
+    return status;
+}
+
+/**
+ * open and validate an in-place target, then preserve its original bytes when readable.
+ *
+ * @param buffer buffer whose recovery path may be retained
+ * @param scratch arena used for path and recovery operations
+ * @param target accepted destination snapshot
+ * @param policy force mode and test hooks
+ * @param prepared destination descriptor and recovery copy outputs
+ * @return success after the final conflict check, or a conflict or I/O status
+ */
+static ExecStatus prepare_inplace(
+    Buffer* buffer,
+    Arena* scratch,
+    const SaveTarget* target,
+    const SavePolicy* policy,
+    InplaceTarget* prepared
+) {
+    bool write_only = false;
+    ExecStatus status = STATUS_OK;
+    if (target->exists) {
+        status =
+            fs_open_existing_inplace(scratch, target->resolved_path, false, &prepared->descriptor);
+        if (status == STATUS_ERR_IO && policy->force) {
+            status = fs_open_existing_inplace(
+                scratch, target->resolved_path, true, &prepared->descriptor
+            );
+            write_only = status == STATUS_OK;
+        }
+        if (status == STATUS_ERR_NOT_FOUND) {
+            status = STATUS_ERR_CONFLICT;
+        }
+    } else {
+        status = fs_open_inplace(scratch, target->resolved_path, 0644U, &prepared->descriptor);
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    status = check_open_target(scratch, prepared->descriptor, target, policy);
+    if (status == STATUS_OK && target->exists) {
+        if (!write_only) {
+            status = make_recovery_copy(buffer, scratch, target, policy, prepared);
+            bool can_force = status != STATUS_OK && status != STATUS_ERR_OOM;
+            if (can_force && policy->force) {
+                status = STATUS_OK;
+            }
+        }
+    }
+    if (status == STATUS_OK && prepared->backup != nullptr) {
+        status = byte_buffer_reserve(buffer->recovery_path, byte_buffer_length(prepared->backup));
+    }
+    if (status == STATUS_OK && policy->injection != nullptr) {
+        if (policy->injection->inplace_hook != nullptr) {
+            policy->injection->inplace_hook(policy->injection->context, target->resolved_path);
+        }
+    }
+    if (status == STATUS_OK) {
+        status = check_open_target(scratch, prepared->descriptor, target, policy);
+    }
+    return status;
+}
+
+/** confirm that a completed in-place write still belongs to the target path. */
+static ExecStatus check_written_path(Arena* scratch, ByteSlice path, const FileStat* written) {
+    FileStat current = { 0 };
+    ExecStatus status = fs_stat_path(scratch, path, &current);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        return STATUS_ERR_CONFLICT;
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    bool different = current.dev != written->dev || current.ino != written->ino;
+    if (!current.is_reg || different) {
+        return STATUS_ERR_CONFLICT;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * promote original data and write buffer contents in place after creating a recovery copy.
  *
  * @param buffer non-null buffer handle
  * @param scratch non-null scratch arena for path operations
  * @param target non-null resolved destination target
+ * @param policy force mode and test hooks
+ * @param out_written_stat non-null output receiving metadata from the written descriptor
  * @return execution status; STATUS_OK on success or error status on failure
  */
-static ExecStatus save_inplace(Buffer* buffer, Arena* scratch, const SaveTarget* target) {
+static ExecStatus save_inplace(
+    Buffer* buffer,
+    Arena* scratch,
+    const SaveTarget* target,
+    const SavePolicy* policy,
+    FileStat* out_written_stat
+) {
     ExecStatus status = orig_store_promote(&buffer->orig);
     if (status != STATUS_OK) {
         return status;
     }
-    u32 create_mode = 0644U;
-    if (target->exists) {
-        create_mode = target->stat.mode;
-    }
-    i32 out_fd = -1;
-    status = fs_open_inplace(scratch, target->resolved_path, create_mode, &out_fd);
+    InplaceTarget prepared = { .descriptor = -1 };
+    status = prepare_inplace(buffer, scratch, target, policy, &prepared);
     if (status != STATUS_OK) {
+        if (prepared.descriptor >= 0) {
+            fs_close(prepared.descriptor);
+        }
+        if (prepared.backup != nullptr) {
+            cleanup_save_temp(scratch, byte_buffer_slice(prepared.backup), &prepared.backup_stat);
+            byte_buffer_destroy(prepared.backup);
+        }
         return status;
     }
+    status = fs_truncate(prepared.descriptor, 0);
     u64 written = 0;
-    status = write_tree_to_fd(buffer, out_fd, &written);
+    bool fail_write = policy->injection != nullptr && policy->injection->fail_write;
+    if (status == STATUS_OK && fail_write) {
+        u8 prefix[3] = { 0 };
+        u64 length = min_u64(buffer_total_bytes(buffer), sizeof(prefix));
+        status = buffer_read(buffer, 0, length, prefix);
+        if (status == STATUS_OK) {
+            status = fs_write_all(prepared.descriptor, slice_from_parts(prefix, length));
+        }
+        if (status == STATUS_OK) {
+            status = STATUS_ERR_IO;
+        }
+    } else if (status == STATUS_OK) {
+        status = write_tree_to_fd(buffer, prepared.descriptor, &written);
+    }
     bool can_truncate = !target->exists || target->stat.is_reg;
     if (status == STATUS_OK && can_truncate) {
-        status = fs_truncate(out_fd, written);
+        status = fs_truncate(prepared.descriptor, written);
     }
     if (status == STATUS_OK && target->exists) {
-        status = fs_set_mode(out_fd, target->stat.mode);
+        status = fs_set_mode(prepared.descriptor, target->stat.mode);
+    }
+    bool has_postwrite_hook =
+        policy->injection != nullptr && policy->injection->postwrite_hook != nullptr;
+    if (status == STATUS_OK && has_postwrite_hook) {
+        policy->injection->postwrite_hook(policy->injection->context, target->resolved_path);
     }
     if (status == STATUS_OK) {
-        status = fs_sync_fd(out_fd);
+        status = fs_stat_fd(prepared.descriptor, out_written_stat);
     }
-    fs_close(out_fd);
-    return status;
+    if (status == STATUS_OK && out_written_stat->size != written) {
+        status = STATUS_ERR_CONFLICT;
+    }
+    if (status == STATUS_OK) {
+        status = fs_sync_fd(prepared.descriptor);
+    }
+    if (status == STATUS_OK) {
+        status = check_written_path(scratch, target->opened_path, out_written_stat);
+    }
+    fs_close(prepared.descriptor);
+    return finish_recovery_copy(buffer, scratch, prepared.backup, &prepared.backup_stat, status);
 }
 
 /**
@@ -1553,9 +2242,8 @@ static ExecStatus save_inplace(Buffer* buffer, Arena* scratch, const SaveTarget*
  */
 static ExecStatus commit_save_metadata(
     Buffer* buffer,
-    Arena* scratch,
     ByteSlice override_path,
-    ByteSlice resolved_path
+    const SaveResult* result
 ) {
     if (override_path.len > 0) {
         byte_buffer_clear(buffer->file_path);
@@ -1564,14 +2252,38 @@ static ExecStatus commit_save_metadata(
             return status;
         }
     }
-    ExecStatus status = fs_stat_path(scratch, resolved_path, &buffer->disk_stat);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    buffer->disk_stat = result->written_stat;
     buffer->has_disk_stat = true;
+    buffer->durability_unknown = result->durability_unknown;
     buffer->saved_undo_id = undo_tree_current(buffer->undo);
     buffer->format_dirty = false;
     notify_saved(buffer);
+    return STATUS_OK;
+}
+
+/**
+ * inspect a resolved save path and record its accepted target metadata.
+ *
+ * @param scratch scratch arena for filesystem path operations
+ * @param target resolved destination and output metadata
+ * @return success when absent or regular, otherwise a path or type error
+ */
+static ExecStatus inspect_save_target(Arena* scratch, SaveTarget* target) {
+    ExecStatus status = fs_stat_path(scratch, target->resolved_path, &target->stat);
+    if (status == STATUS_ERR_NOT_FOUND) {
+        return STATUS_OK;
+    }
+    if (status != STATUS_OK) {
+        return status;
+    }
+    target->exists = true;
+    status = fs_is_symlink(scratch, target->resolved_path, &target->is_symlink);
+    if (status != STATUS_OK) {
+        return status;
+    }
+    if (!target->stat.is_reg) {
+        return STATUS_ERR_INVALID;
+    }
     return STATUS_OK;
 }
 
@@ -1587,14 +2299,15 @@ static ExecStatus commit_save_metadata(
  * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT on external change, or error
  * status
  */
-[[nodiscard]] ExecStatus buffer_save(
+[[nodiscard]] ExecStatus buffer_save_with_hook(
     Buffer* buffer,
     Arena* scratch,
     ByteSlice override_path,
-    bool force
+    bool force,
+    const BufferSaveInjection* injection
 ) {
-    assert(buffer != nullptr);
-    assert(scratch != nullptr);
+    assert(buffer != nullptr && scratch != nullptr);
+    byte_buffer_clear(buffer->recovery_path);
     if (buffer->open_gen != 0) {
         ExecStatus status = buffer_commit_edit(buffer, slice_empty(), nullptr);
         if (status != STATUS_OK) {
@@ -1618,15 +2331,10 @@ static ExecStatus commit_save_metadata(
     }
     SaveTarget target = {
         .resolved_path = byte_buffer_slice(resolved_path),
+        .opened_path = raw_path,
     };
-    status = fs_stat_path(scratch, target.resolved_path, &target.stat);
-    if (status == STATUS_OK) {
-        target.exists = true;
-        if (!target.stat.is_reg) {
-            byte_buffer_destroy(resolved_path);
-            return STATUS_ERR_INVALID;
-        }
-    } else if (status != STATUS_ERR_NOT_FOUND) {
+    status = inspect_save_target(scratch, &target);
+    if (status != STATUS_OK) {
         byte_buffer_destroy(resolved_path);
         return status;
     }
@@ -1637,20 +2345,47 @@ static ExecStatus commit_save_metadata(
     if (status == STATUS_OK && override_path.len > 0) {
         status = byte_buffer_reserve(buffer->file_path, override_path.len);
     }
-    bool did_atomic = false;
-    bool use_atomic =
-        !target.exists || (target.stat.is_reg && target.stat.nlink == 1 && !target.stat.has_xattr);
-    if (status == STATUS_OK && use_atomic) {
-        status = save_atomic(buffer, scratch, &target, &did_atomic);
+    bool has_save_hook = injection != nullptr && injection->hook != nullptr;
+    if (status == STATUS_OK && has_save_hook) {
+        injection->hook(injection->context, target.exists);
     }
-    if (status == STATUS_OK && !did_atomic) {
-        status = save_inplace(buffer, scratch, &target);
+    SaveResult result = { 0 };
+    SavePolicy policy = { .allocator = buffer->allocator, .force = force, .injection = injection };
+    bool regular_file = target.stat.is_reg;
+    bool single_link = target.stat.nlink == 1;
+    bool no_attributes = !target.stat.has_xattr;
+    bool simple_file = regular_file && single_link && no_attributes;
+    bool use_atomic = !target.exists || (simple_file && !target.is_symlink);
+    if (status == STATUS_OK && use_atomic) {
+        status = save_atomic(buffer, scratch, &target, &policy, &result);
+    }
+    if (status == STATUS_OK && !result.did_atomic) {
+        status = save_inplace(buffer, scratch, &target, &policy, &result.written_stat);
     }
     if (status == STATUS_OK) {
-        status = commit_save_metadata(buffer, scratch, override_path, target.resolved_path);
+        status = commit_save_metadata(buffer, override_path, &result);
     }
     byte_buffer_destroy(resolved_path);
     return status;
+}
+
+/**
+ * persist buffer contents to disk using no-replace publication for new paths.
+ *
+ * @param buffer non-null buffer handle
+ * @param scratch non-null scratch arena for filesystem path operations
+ * @param override_path optional destination path replacing the buffer path when non-empty
+ * @param force true to overwrite despite disk conflict or existing target file
+ * @return execution status; STATUS_OK on save, STATUS_ERR_CONFLICT on an external change, or
+ * another error status
+ */
+[[nodiscard]] ExecStatus buffer_save(
+    Buffer* buffer,
+    Arena* scratch,
+    ByteSlice override_path,
+    bool force
+) {
+    return buffer_save_with_hook(buffer, scratch, override_path, force, nullptr);
 }
 
 /**

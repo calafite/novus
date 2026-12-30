@@ -1,19 +1,44 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-18
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
+#include "core/fs.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"
 #include "ex.h"
 #include "keymap.h"
+#include "msgbuf.h"
 #include "registers.h"
 #include "selection/selection.h"
 #include "term/input.h"
 #include "editor_test_util.h"
 #include "test_harness.h"
+
+#include <sys/stat.h>
+
+/** retain the complete recovery filename in status and history. */
+static void test_long_recovery_message(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "");
+    u8 name[220];
+    for (u32 index = 0; index < sizeof(name); index += 1U) {
+        name[index] = 'a';
+    }
+    MsgBuf message = { 0 };
+    msgbuf_append(&message, SLICE_LIT("save failed; recovery copy: "));
+    msgbuf_append(&message, slice_from_parts(name, sizeof(name)));
+    msgbuf_publish_error(fx.ws, &message);
+    TEST_ASSERT(fx.ws->msg_log->message_len == 28U + sizeof(name));
+    MsgHistoryEntry* entry = &fx.ws->msg_log->history[fx.ws->msg_log->history_head];
+    TEST_ASSERT(entry->len == fx.ws->msg_log->message_len);
+    TEST_ASSERT(slice_ends_with(
+        slice_from_parts(entry->text, entry->len), slice_from_parts(name, sizeof(name))
+    ));
+    fx_destroy(&fx);
+}
 
 /** checks directional motions and arrow aliases in normal mode. */
 static void test_hjkl_arrows(void) {
@@ -359,6 +384,38 @@ static void test_register_prefix(void) {
     keys(&fx, "\"al");
     TEST_ASSERT(reg_id_eq(fx.ws->modal.reg, REG_DEFAULT));
     FX_SELS(&fx, fwd(1, 2));
+    fx_destroy(&fx);
+}
+
+/** report a regular-file error for a forced write to a fifo. */
+static void test_write_fifo_message(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "contents");
+    TEST_ASSERT(
+        buffer_apply_edit(fx_buf(&fx), (BufferApplySpec){ .text = SLICE_LIT("changed") }, nullptr)
+        == STATUS_OK
+    );
+    ByteBuffer* directory = nullptr;
+    ByteBuffer* path = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &path) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(fx.frame, directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(path, byte_buffer_slice(directory)) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(path, SLICE_LIT("/pipe")) == STATUS_OK);
+    const char* name = nullptr;
+    TEST_ASSERT(arena_push_cstr(fx.frame, byte_buffer_slice(path), &name) == STATUS_OK);
+    TEST_ASSERT(mkfifo(name, 0600) == 0);
+    keys(&fx, ":w! ");
+    for (u64 index = 0; index < byte_buffer_length(path); index += 1U) {
+        fx_key(&fx, KEY_CODEPOINT, 0, byte_buffer_data(path)[index]);
+    }
+    keys(&fx, "<CR>");
+    TEST_ASSERT(fx_message_is(&fx, "not a regular file"));
+    TEST_ASSERT(buffer_is_dirty(fx_buf(&fx)));
+    TEST_ASSERT(fs_unlink(fx.frame, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(fx.frame, byte_buffer_slice(directory)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(directory);
     fx_destroy(&fx);
 }
 
@@ -1004,6 +1061,7 @@ static void test_editor_pending_fsm(void) {
 /** runs every registered editor conformance case. */
 int main(void) {
     static const TestCase cases[] = {
+        { "long_recovery_message", test_long_recovery_message },
         { "hjkl_and_arrows", test_hjkl_arrows },
         { "goal_column_survives_vertical_runs", test_goal_column },
         { "word_motions", test_word_motions },
@@ -1028,6 +1086,7 @@ int main(void) {
         { "delete_at_end_and_empty_buffer", test_delete_edges },
         { "named_registers", test_named_registers },
         { "register_prefix_state_and_errors", test_register_prefix },
+        { "write_fifo_reports_regular_file_error", test_write_fifo_message },
         { "clipboard_register_and_fallback", test_clipboard },
         { "clipboard_option", test_clipboard_option },
         { "multi_selection_paste_distribution", test_multi_paste },

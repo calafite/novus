@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "script_bridge.h"
 #include "script_internal.h"
@@ -406,13 +406,35 @@ static ExecStatus bridge_buf_apply(
  * @param force true to overwrite despite external disk conflicts.
  * @return status returned by ws_save_buffer, or an arena error.
  */
-static ExecStatus bridge_buf_save(void* context, u32 buffer_id, bool force) {
+static ExecStatus bridge_buf_save(void* context, u32 buffer_id, bool force, ByteSlice* out_error) {
+    *out_error = slice_empty();
     Workspace* workspace = static_cast(Workspace*, context);
     BufferId id = BUFFER_NULL;
     TRY(resolve_buffer_id(workspace, buffer_id, &id));
     Arena* scratch = nullptr;
     TRY(arena_create(EX_SCRATCH_BLOCK, &scratch));
+    u64 identity = ws_buffer_const(workspace, id)->identity;
     ExecStatus status = ws_save_buffer(workspace, id, scratch, slice_empty(), force);
+    if (!session_buffer_live(workspace->session, id.raw)) {
+        arena_destroy(scratch);
+        return status;
+    }
+    const BufferSlot* slot = ws_buffer_const(workspace, id);
+    if (slot->identity != identity) {
+        arena_destroy(scratch);
+        return status;
+    }
+    const Buffer* buffer = slot->buf;
+    if (status != STATUS_OK) {
+        if (buffer_file_path(buffer).len == 0) {
+            ws_set_error(workspace, "no file name");
+        } else {
+            ex_report_save_error(workspace, buffer, status);
+        }
+        *out_error = slice_from_parts(workspace->msg_log->message, workspace->msg_log->message_len);
+    } else if (buffer_durability_unknown(buffer)) {
+        ws_set_message(workspace, "file replaced; may not survive a power loss");
+    }
     arena_destroy(scratch);
     return status;
 }

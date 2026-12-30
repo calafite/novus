@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -16,6 +16,8 @@ typedef struct {
     u64 size;
     i64 mtime_sec;
     i64 mtime_nsec;
+    i64 ctime_sec;
+    i64 ctime_nsec;
     u64 nlink;
     u32 mode;
     u32 uid;
@@ -50,6 +52,18 @@ typedef enum : u8 {
  */
 [[nodiscard]] ExecStatus fs_stat_path(Arena* scratch, ByteSlice path, FileStat* out_stat);
 
+/** retrieve path metadata without following the final symbolic link, with stat path errors. */
+[[nodiscard]] ExecStatus fs_lstat_path(Arena* scratch, ByteSlice path, FileStat* out_stat);
+
+/**
+ * retrieve metadata from an open descriptor without resolving a path again.
+ *
+ * @param descriptor open file descriptor
+ * @param out_stat non-null output receiving the populated metadata record
+ * @return execution status; STATUS_OK on success or STATUS_ERR_IO on fstat failure
+ */
+[[nodiscard]] ExecStatus fs_stat_fd(i32 descriptor, FileStat* out_stat);
+
 /**
  * test whether path itself is a symbolic link without following the final component.
  *
@@ -76,6 +90,9 @@ typedef enum : u8 {
  */
 [[nodiscard]] ExecStatus fs_resolve_path(Arena* scratch, ByteSlice path, ByteBuffer* out_real_path);
 
+/** normalize a path to an absolute path without resolving filesystem entries. */
+[[nodiscard]] ExecStatus fs_normalize_path(ByteSlice path, ByteBuffer* out);
+
 /**
  * open an existing regular file for reading without blocking on special files.
  *
@@ -88,7 +105,8 @@ typedef enum : u8 {
 [[nodiscard]] ExecStatus fs_open_read(Arena* scratch, ByteSlice path, i32* out_descriptor);
 
 /**
- * open or create a regular file for in-place updates without blocking on special files.
+ * open or create a regular file for in-place updates and recovery reads without blocking on
+ * special files.
  *
  * @param scratch non-null arena used for temporary path null-termination
  * @param path destination file path
@@ -101,6 +119,22 @@ typedef enum : u8 {
     Arena* scratch,
     ByteSlice path,
     u32 create_mode,
+    i32* out_descriptor
+);
+
+/**
+ * open an existing regular file for in-place updates without creating a replacement path.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param path existing destination path
+ * @param write_only true to request a write-only descriptor when force permits it
+ * @param out_descriptor non-null output receiving the open file descriptor
+ * @return execution status; STATUS_OK on success, STATUS_ERR_NOT_FOUND when removed, or an error
+ */
+[[nodiscard]] ExecStatus fs_open_existing_inplace(
+    Arena* scratch,
+    ByteSlice path,
+    bool write_only,
     i32* out_descriptor
 );
 
@@ -164,12 +198,12 @@ typedef enum : u8 {
 /**
  * synchronize the parent directory of target_path to make directory entry updates durable.
  *
- * ignores filesystems returning EINVAL, EBADF, or EROFS on directory fsync.
+ * reports unsupported and failed directory sync operations to the caller.
  *
  * @param scratch non-null arena used for temporary directory path null-termination
  * @param target_path file path whose parent directory should be synced
- * @return execution status; STATUS_OK on success or unsupported directory sync, or STATUS_ERR_IO
- * on open or fatal fsync failure
+ * @return execution status; STATUS_OK on success, or STATUS_ERR_IO when directory sync is
+ * unsupported or fails
  */
 [[nodiscard]] ExecStatus fs_sync_parent(Arena* scratch, ByteSlice target_path);
 
@@ -203,6 +237,47 @@ typedef enum : u8 {
     Arena* scratch,
     ByteSlice source_path,
     ByteSlice dest_path
+);
+
+/**
+ * publish source_path only when dest_path has no directory entry.
+ *
+ * uses atomic no-replace rename where available and an exclusive hard-link fallback for files.
+ * the link fallback leaves the source name for the caller to remove. this primitive is
+ * intended for temporary files owned by the caller. directories fail safely when the
+ * platform cannot provide atomic no-replace rename.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param source_path existing source path
+ * @param dest_path destination path that must not exist
+ * @return execution status; STATUS_OK on publication, STATUS_ERR_CONFLICT when occupied,
+ * STATUS_ERR_NOT_FOUND when a source or parent is missing, STATUS_ERR_UNSUPPORTED when no safe
+ * operation is available, or STATUS_ERR_IO on failure
+ */
+[[nodiscard]] ExecStatus fs_publish_noreplace(
+    Arena* scratch,
+    ByteSlice source_path,
+    ByteSlice dest_path
+);
+
+typedef void (*FsPublishHook)(void* context);
+
+/**
+ * publish a path after an optional test callback injects a concurrent directory entry.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param source_path existing source path
+ * @param dest_path destination path that must not exist
+ * @param hook optional callback invoked immediately before no-replace publication
+ * @param context opaque callback context
+ * @return publication status, including STATUS_ERR_CONFLICT when the callback creates the target
+ */
+[[nodiscard]] ExecStatus fs_publish_hook(
+    Arena* scratch,
+    ByteSlice source_path,
+    ByteSlice dest_path,
+    FsPublishHook hook,
+    void* context
 );
 
 /**
@@ -408,18 +483,35 @@ void fs_close(i32 descriptor);
 [[nodiscard]] ExecStatus fs_create_file(Arena* scratch, ByteSlice path, u32 mode);
 
 /**
- * move source_path to dest_path without replacing an existing destination entry.
- *
- * performs an existence check before calling rename, so a path created concurrently between the
- * two calls may still be replaced.
+ * move source_path to dest_path, checking that the destination is absent.
+ * when no-replace rename is unsupported, a concurrent creation between the
+ * check and the plain rename can be replaced.
  *
  * @param scratch non-null arena used for temporary path null-termination
  * @param source_path existing source path
  * @param dest_path destination path that must not already exist
- * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when dest_path exists,
+ * @return execution status; STATUS_OK on success, STATUS_ERR_CONFLICT when dest_path is occupied,
  * STATUS_ERR_NOT_FOUND when source_path is missing, or STATUS_ERR_IO on other failures
  */
 [[nodiscard]] ExecStatus fs_rename(Arena* scratch, ByteSlice source_path, ByteSlice dest_path);
+
+/**
+ * move a path and invoke an optional test callback immediately before publication.
+ *
+ * @param scratch non-null arena used for temporary path null-termination
+ * @param source_path existing source path
+ * @param dest_path destination path that must not exist
+ * @param hook optional callback used to inject a concurrent destination
+ * @param context opaque callback context
+ * @return publication status, including STATUS_ERR_CONFLICT when the destination appears
+ */
+[[nodiscard]] ExecStatus fs_rename_hook(
+    Arena* scratch,
+    ByteSlice source_path,
+    ByteSlice dest_path,
+    FsPublishHook hook,
+    void* context
+);
 
 /**
  * remove an empty directory at dir_path.

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "ex_internal.h"
 
@@ -57,7 +57,10 @@ static void report_save_error(Workspace* workspace, ExecStatus status) {
         ws_set_error(workspace, "file changed on disk: use :w! to overwrite");
         break;
     case STATUS_ERR_INVALID:
-        ws_set_error(workspace, "no file name");
+        ws_set_error(workspace, "not a regular file");
+        break;
+    case STATUS_ERR_UNSUPPORTED:
+        ws_set_error(workspace, "safe file publication is unsupported");
         break;
     case STATUS_ERR_NOT_FOUND:
         ws_set_error(workspace, "save failed: path not found");
@@ -70,6 +73,34 @@ static void report_save_error(Workspace* workspace, ExecStatus status) {
     case STATUS_ERR_BUSY:
         ws_set_error(workspace, "save failed: I/O error");
         break;
+    }
+}
+
+/**
+ * report a retained recovery copy after an in-place save fails.
+ *
+ * @param workspace active workspace
+ * @param buffer buffer whose recovery path may be populated
+ */
+static void report_recovery_copy(Workspace* workspace, const Buffer* buffer) {
+    ByteSlice path = buffer_recovery_path(buffer);
+    if (path.len == 0) {
+        return;
+    }
+    MsgBuf message = { 0 };
+    msgbuf_append(
+        &message, slice_from_parts(workspace->msg_log->message, workspace->msg_log->message_len)
+    );
+    msgbuf_append(&message, SLICE_LIT("; recovery copy: "));
+    msgbuf_append(&message, path);
+    msgbuf_publish_error(workspace, &message);
+}
+
+/** report the save failure and its recovery copy, when present. */
+void ex_report_save_error(Workspace* workspace, const Buffer* buffer, ExecStatus status) {
+    report_save_error(workspace, status);
+    if (status != STATUS_OK) {
+        report_recovery_copy(workspace, buffer);
     }
 }
 
@@ -121,6 +152,10 @@ static ExecStatus write_focused(const ExCmdCtx* context, bool then_quit, bool* o
         path = command->args[0];
     }
     if (!has_path) {
+        if (buffer_file_path(ws_buffer_const(workspace, current_id)->buf).len == 0) {
+            ws_set_error(workspace, "no file name");
+            return STATUS_ERR_INVALID;
+        }
         bool deferred = false;
         ExecStatus cfg_status =
             config_write(config_bridge_port(workspace), command->bang, then_quit, &deferred);
@@ -136,11 +171,24 @@ static ExecStatus write_focused(const ExCmdCtx* context, bool then_quit, bool* o
         }
         TRY(check_write_collision(context, current_id, path));
     }
+    u64 identity = ws_buffer_const(workspace, current_id)->identity;
     ExecStatus status =
         ws_save_buffer(workspace, current_id, context->scratch, path, command->bang);
-    report_save_error(workspace, status);
+    if (!session_buffer_live(workspace->session, current_id.raw)) {
+        return status;
+    }
+    if (ws_buffer_const(workspace, current_id)->identity != identity) {
+        return status;
+    }
+    ex_report_save_error(workspace, ws_buffer_const(workspace, current_id)->buf, status);
     if (status == STATUS_OK) {
-        feedback_file(workspace, current_id, "written");
+        const Buffer* buffer = ws_buffer_const(workspace, current_id)->buf;
+        const char* verb = "written";
+        if (buffer_durability_unknown(buffer)) {
+            ws_set_message(workspace, "file replaced; may not survive a power loss");
+            return STATUS_OK;
+        }
+        feedback_file(workspace, current_id, verb);
     }
     return status;
 }
@@ -153,22 +201,64 @@ static ExecStatus write_focused(const ExCmdCtx* context, bool then_quit, bool* o
  * @param bang true to overwrite externally modified files.
  * @return success when all dirty buffers save cleanly, or the first save error.
  */
-static ExecStatus write_all(Workspace* workspace, Arena* scratch, bool bang) {
+[[nodiscard]] ExecStatus ex_write_all_hook(
+    Workspace* workspace,
+    Arena* scratch,
+    bool bang,
+    bool* out_warning,
+    const ExSaveInjection* injection
+) {
+    *out_warning = false;
+    bool durability_unknown = false;
     for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
         bool dirty = ws_buffer_dirty(workspace, id);
         bool named = buffer_file_path(slot->buf).len > 0;
         if (dirty && named) {
-            ExecStatus status = ws_save_buffer(workspace, id, scratch, slice_empty(), bang);
+            u64 identity = slot->identity;
+            ExecStatus status = STATUS_OK;
+            if (injection != nullptr) {
+                status = injection->hook(injection->context, workspace, id, scratch, bang);
+            } else {
+                status = ws_save_buffer(workspace, id, scratch, slice_empty(), bang);
+            }
+            if (!session_buffer_live(workspace->session, id.raw)) {
+                if (status != STATUS_OK) {
+                    return status;
+                }
+                continue;
+            }
+            slot = ws_buffer_const(workspace, id);
+            if (slot->identity != identity) {
+                if (status != STATUS_OK) {
+                    return status;
+                }
+                continue;
+            }
             if (status != STATUS_OK) {
+                if (durability_unknown) {
+                    ws_set_message(workspace, "files replaced; may not survive a power loss");
+                }
                 report_save_error(workspace, status);
+                report_recovery_copy(workspace, slot->buf);
                 return status;
             }
+            durability_unknown = durability_unknown || buffer_durability_unknown(slot->buf);
         }
     }
-    ws_set_message(workspace, "all saved");
+    if (durability_unknown) {
+        ws_set_message(workspace, "files replaced; may not survive a power loss");
+    } else {
+        ws_set_message(workspace, "all saved");
+    }
+    *out_warning = durability_unknown;
     return STATUS_OK;
+}
+
+/** save all dirty named buffers through the normal workspace operation. */
+static ExecStatus write_all(Workspace* workspace, Arena* scratch, bool bang, bool* warning) {
+    return ex_write_all_hook(workspace, scratch, bang, warning, nullptr);
 }
 
 /**
@@ -714,7 +804,8 @@ static ExecStatus cmd_write(void* user_data, const ExCmdCtx* context) {
  */
 static ExecStatus cmd_write_all(void* user_data, const ExCmdCtx* context) {
     static_cast(void, user_data);
-    return write_all(context->workspace, context->scratch, context->command->bang);
+    bool warning = false;
+    return write_all(context->workspace, context->scratch, context->command->bang, &warning);
 }
 
 /**
@@ -759,6 +850,12 @@ static ExecStatus cmd_write_quit(void* user_data, const ExCmdCtx* context) {
     if (status != STATUS_OK || deferred) {
         return status;
     }
+    if (buffer_durability_unknown(
+            ws_buffer_const(context->workspace, ws_focused_view_const(context->workspace)->buffer)
+                ->buf
+        )) {
+        return STATUS_OK;
+    }
     return quit_one(context->workspace, context->command->bang);
 }
 
@@ -771,7 +868,11 @@ static ExecStatus cmd_write_quit(void* user_data, const ExCmdCtx* context) {
  */
 static ExecStatus cmd_write_quit_all(void* user_data, const ExCmdCtx* context) {
     static_cast(void, user_data);
-    TRY(write_all(context->workspace, context->scratch, context->command->bang));
+    bool warning = false;
+    TRY(write_all(context->workspace, context->scratch, context->command->bang, &warning));
+    if (warning) {
+        return STATUS_OK;
+    }
     if (!ws_try_quit(context->workspace, context->command->bang)) {
         ws_set_error(context->workspace, "unsaved changes: use :wqa! to quit");
         return STATUS_ERR_BUSY;
