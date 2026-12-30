@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-29
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -28,6 +28,15 @@ typedef struct {
  */
 typedef ExecStatus (*SnipExpandFn)(void* context, u32 token, SnipExpansion* out);
 
+/**
+ * where a definition comes from; a later origin always hides an earlier one.
+ */
+typedef enum : u8 {
+    SNIP_FROM_FOLDER = 0,
+    SNIP_FROM_PLUGIN,
+    SNIP_FROM_USER,
+} SnipOrigin;
+
 typedef struct {
     ByteSlice name;
     ByteSlice lang;
@@ -36,6 +45,7 @@ typedef struct {
     u32 token;
     SnipExpandFn expand;
     void* context;
+    SnipOrigin origin;
 } SnipSpec;
 
 typedef struct {
@@ -47,6 +57,7 @@ typedef struct {
     u32 token;
     SnipExpandFn expand;
     void* context;
+    SnipOrigin origin;
 } SnipView;
 
 /**
@@ -69,7 +80,7 @@ void snip_reg_destroy(SnipRegistry* registry);
  * add or replace a definition, copying all supplied string slices. provider
  * and context pointers remain caller-owned and must outlive the active entry.
  *
- * a same-owner definition with the same name and language is replaced in place.
+ * a same-owner, same-origin definition with the same name and language is replaced in place.
  * a different owner shadows the older definition until it is removed.
  *
  * @param registry mutable registry.
@@ -86,6 +97,24 @@ void snip_reg_destroy(SnipRegistry* registry);
 );
 
 /**
+ * register a group of definitions atomically and return replaced callback ids.
+ *
+ * @param registry mutable registry.
+ * @param specs definitions to add, each with a distinct owner/name/language key.
+ * @param count number of entries in each array.
+ * @param out_ids destination array for stable definition ids.
+ * @param out_old_tokens destination array for replaced callbacks, or zero.
+ * @return success, invalid input, overflow, or allocation failure without changes.
+ */
+[[nodiscard]] ExecStatus snip_reg_put_batch(
+    SnipRegistry* registry,
+    const SnipSpec* specs,
+    u32 count,
+    u32* out_ids,
+    u32* out_old_tokens
+);
+
+/**
  * remove one definition by id; stale and unknown ids are harmless.
  *
  * @param registry mutable registry.
@@ -99,8 +128,8 @@ void snip_reg_destroy(SnipRegistry* registry);
  * return the next definition visible in the language after the supplied index.
  *
  * returned string slices are borrowed until the next registry mutation or
- * destruction. exact-language definitions override global definitions of the same name.
- * among definitions with the same name and language, the newest active owner wins.
+ * destruction. among definitions of the same name the origin decides first, then an
+ * exact language beats a global definition, then the newest active owner wins.
  *
  * @param registry registry to query.
  * @param language language name, or an empty slice for an unclassified buffer.

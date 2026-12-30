@@ -44,10 +44,10 @@ The dependencies are not system packages. `subprojects/` holds pinned wrap files
 | `tree-sitter.wrap` | 0.25.9 | Grammar runtime |
 | `yyjson.wrap` | 0.13.0 | JSON for the LSP client |
 | `tomlc17.wrap` | R261116 | `languages.toml` |
-| `mruby.wrap` | 4.1.1 | Embedded Ruby scripting runtime (built out of tree via `custom_target` with `MRB_NO_STDIO` and vendored Prism) |
+| `mruby.wrap` | 4.1.1 | Embedded Ruby scripting runtime (built out of tree via `custom_target` with `MRB_NO_STDIO`, `MRB_USE_DEBUG_HOOK` and vendored Prism) |
 | `tree-sitter-json.wrap` | 0.24.8 | Test fixture only (a grammar built as a shared module for the grammar tests) |
 
-Each wrap has a `patch_directory` under `subprojects/packagefiles/` that supplies a `meson.build` for the upstream source. Downloads are cached in `subprojects/packagecache`; copy that directory to build offline. To bump a dependency, change the wrap's URL and hash together and re-run the tests; a new dependency must pass the gates in [ADR-0008](adr/0008-third-party-dependency-admission.md).
+Each wrap has a `patch_directory` under `subprojects/packagefiles/` that supplies a `meson.build` for the upstream source. Downloads are cached in `subprojects/packagecache`; copy that directory to build offline. Meson copies the `packagefiles` overlay only when it first unpacks a dependency, so after pulling a change to one, run `meson subprojects packagefiles --apply`. To bump a dependency, change the wrap's URL and hash together and re-run the tests; a new dependency must pass the gates in [ADR-0008](adr/0008-third-party-dependency-admission.md).
 
 The Unicode tables in `src/text/src/ucd_tables.c` are generated data; the generator is `tools/gen_ucd.py` ([DESIGN.md](../DESIGN.md), "Lossless UTF-8 & Embedded Unicode Tables").
 

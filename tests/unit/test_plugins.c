@@ -986,7 +986,10 @@ static void test_require_retry(void) {
         .description = slice_empty(),
     };
     TEST_ASSERT(
-        plugin_mgr_push_scope(mgr, byte_buffer_slice(init_rb), byte_buffer_slice(pdir)) == STATUS_OK
+        plugin_mgr_push_scope(
+            mgr, 0U, byte_buffer_slice(init_rb), byte_buffer_slice(pdir), SCRIPT_AUTHOR_USER
+        )
+        == STATUS_OK
     );
     u32 plugin_id = 0U;
     TEST_ASSERT(plugin_mgr_begin(ws, &meta, &plugin_id) == STATUS_OK);
@@ -1305,9 +1308,9 @@ static void test_snippet_rollback(void) {
 }
 
 /**
- * verify unloading a plugin reveals the definition it was shadowing.
+ * verify a plugin loaded or reloaded later never hides the user's own definition.
  */
-static void test_snippet_reveal(void) {
+static void test_snippet_user_wins(void) {
     SnippetPlugin env = { 0 };
     snippet_plugin_init(&env, "Novus.plugin('snips') { |_p| Novus.snippet('sig') { 'plugin' } }\n");
     TEST_ASSERT(script_ensure_bridge(env.ws) == STATUS_OK);
@@ -1318,7 +1321,9 @@ static void test_snippet_reveal(void) {
     const u32 base = snippet_token(env.ws, "sig");
     ByteSlice path = byte_buffer_slice(env.file);
     TEST_ASSERT(exec_with_arg(env.ws, env.frame, "plugin-load ", path) == STATUS_OK);
-    TEST_ASSERT(snippet_count(env.ws, "sig") == 2U && snippet_token(env.ws, "sig") != base);
+    TEST_ASSERT(snippet_count(env.ws, "sig") == 2U && snippet_token(env.ws, "sig") == base);
+    TEST_ASSERT(ex_exec_line(env.ws, env.frame, SLICE_LIT("plugin-reload snips")) == STATUS_OK);
+    TEST_ASSERT(snippet_count(env.ws, "sig") == 2U && snippet_token(env.ws, "sig") == base);
     TEST_ASSERT(ex_exec_line(env.ws, env.frame, SLICE_LIT("plugin-unload snips")) == STATUS_OK);
     TEST_ASSERT(snippet_count(env.ws, "sig") == 1U && snippet_token(env.ws, "sig") == base);
     TEST_ASSERT(!block_released(env.ws, base));
@@ -1348,7 +1353,7 @@ int main(void) {
         { "example_plugins", test_example_plugins },
         { "snippet_reload_unload", test_snippet_reload_unload },
         { "snippet_rollback", test_snippet_rollback },
-        { "snippet_reveal", test_snippet_reveal },
+        { "snippet_user_wins", test_snippet_user_wins },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

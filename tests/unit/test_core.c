@@ -1225,6 +1225,19 @@ static void test_oom_page_list(void) {
 }
 
 /**
+ * verify the processor clock runs and advances with work.
+ */
+static void test_clock_cpu(void) {
+    const u64 start = clock_cpu_ns();
+    TEST_ASSERT(start > 0U);
+    u64 now = start;
+    for (u32 index = 0U; index < 10000000U && now == start; index += 1U) {
+        now = clock_cpu_ns();
+    }
+    TEST_ASSERT(now > start);
+}
+
+/**
  * verify local time formatting expands directives into a cleared buffer.
  */
 static void test_clock_format(void) {
@@ -1344,6 +1357,7 @@ int main(void) {
         { "mapped_buf", test_mapped_buf },
         { "task_scheduler_core", test_task_scheduler_core },
         { "clock_format_local", test_clock_format },
+        { "clock_cpu", test_clock_cpu },
         { "clock_format_rejects", test_clock_rejects },
         { "read_fifo_does_not_block", test_read_fifo },
         { "list_dir_entry_limit", test_list_bounded },

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -17,8 +17,22 @@
 
 typedef struct {
     u32 id;
+    u32 author;
     mrb_value block;
 } ScriptCallback;
+
+/**
+ * processor time left for the running Ruby code. a zero deadline means no limit.
+ * steps counts down to the next check, and spent is set once the deadline passed.
+ * check_at_ns is the earliest wall time at which the deadline can have passed.
+ */
+typedef struct {
+    u64 deadline_ns;
+    u64 check_at_ns;
+    u32 limit_ms;
+    u32 steps;
+    bool spent;
+} ScriptBudget;
 
 struct ScriptVm {
     Allocator allocator;
@@ -30,11 +44,16 @@ struct ScriptVm {
     struct RClass* sel_cls;
     struct RClass* event_cls;
     struct RClass* plugin_cls;
+    struct RClass* timeout_cls;
+    ScriptLimits limits;
+    ScriptBudget budget;
     ScriptCallback* callbacks;
     u32 cb_count;
     u32 cb_cap;
     u32 next_cb_id;
+    u32 author;
     bool expanding;
+    bool timed_out;
 };
 
 /**
@@ -143,3 +162,39 @@ void script_init_host_api(ScriptVm* vm);
  * @param vm active scripting runtime under initialization.
  */
 void script_init_snippets(ScriptVm* vm);
+
+/**
+ * define the timeout exception and start checking the budget between instructions.
+ *
+ * @param vm active scripting runtime under initialization.
+ */
+[[nodiscard]] ExecStatus script_init_budget(ScriptVm* vm);
+
+/**
+ * start timing a Ruby call. inside another timed call the earlier deadline holds.
+ *
+ * @param vm active scripting runtime.
+ * @param limit_ms processor time allowed in milliseconds, or zero for no limit.
+ * @return previous budget, to be passed to script_budget_end.
+ */
+[[nodiscard]] ScriptBudget script_budget_begin(ScriptVm* vm, u32 limit_ms);
+
+/**
+ * stop timing a Ruby call and resume the budget of the call around it.
+ *
+ * @param vm active scripting runtime.
+ * @param previous budget returned by the matching script_budget_begin.
+ */
+void script_budget_end(ScriptVm* vm, ScriptBudget previous);
+
+/**
+ * raise the timeout exception, naming the limit of the current budget.
+ *
+ * has the signature of a protected body, so that host code can turn a block that
+ * swallowed its timeout into a failed one.
+ *
+ * @param mrb active mruby interpreter state.
+ * @param user_data unused.
+ * @return unreachable nil value.
+ */
+mrb_value script_raise_timeout(mrb_state* mrb, void* user_data);

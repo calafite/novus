@@ -230,31 +230,14 @@ static mrb_value rb_config_dir(mrb_state* mrb, mrb_value self) {
 }
 
 /**
- * pin the block and hand one definition for one language to the host.
- *
- * @param vm active scripting runtime.
- * @param spec definition without its callback id.
- * @param block snippet block.
- * @param out_id destination for the host definition id.
- * @return success, or a registration error with the block released again.
- */
-static ExecStatus add_snippet(ScriptVm* vm, ScriptSnippetSpec spec, mrb_value block, u32* out_id) {
-    TRY(script_store_cb(vm, block, &spec.callback_id));
-    ExecStatus status = vm->port.snippet.add(vm->port.context, &spec, out_id);
-    if (status != STATUS_OK) {
-        script_vm_release_callback(vm, spec.callback_id);
-    }
-    return status;
-}
-
-/**
- * register one definition per language, removing them again if any fails.
+ * stage callbacks and register every language as one host transaction.
  *
  * @param vm active scripting runtime.
  * @param spec definition without its language or callback id.
  * @param langs array of language name strings, already checked.
  * @param block snippet block.
- * @return success or the first registration error.
+ * @return success or the first registration error, with existing definitions
+ * intact when staging or registry preparation fails.
  */
 static ExecStatus add_languages(
     ScriptVm* vm,
@@ -262,19 +245,44 @@ static ExecStatus add_languages(
     mrb_value langs,
     mrb_value block
 ) {
-    u32 added[LANG_MAX] = { 0 };
+    ScriptSnippetSpec staged[LANG_MAX] = { 0 };
+    u32 ids[LANG_MAX] = { 0 };
+    u32 old_callbacks[LANG_MAX] = { 0 };
+    u32 count = 0U;
     for (mrb_int index = 0; index < RARRAY_LEN(langs); index += 1) {
         mrb_value lang = mrb_ary_ref(vm->mrb, langs, index);
+        bool repeated = false;
+        for (mrb_int later = index + 1; later < RARRAY_LEN(langs); later += 1) {
+            mrb_value other = mrb_ary_ref(vm->mrb, langs, later);
+            ByteSlice current = slice_from_mrb(RSTRING_PTR(lang), RSTRING_LEN(lang));
+            ByteSlice next = slice_from_mrb(RSTRING_PTR(other), RSTRING_LEN(other));
+            if (slice_eq(current, next)) {
+                repeated = true;
+                break;
+            }
+        }
+        if (repeated) {
+            continue;
+        }
         spec.lang = slice_from_mrb(RSTRING_PTR(lang), RSTRING_LEN(lang));
-        ExecStatus status = add_snippet(vm, spec, block, &added[index]);
+        staged[count] = spec;
+        ExecStatus status = script_store_cb(vm, block, &staged[count].callback_id);
         if (status != STATUS_OK) {
-            for (mrb_int undo = 0; undo < index; undo += 1) {
-                vm->port.snippet.remove(vm->port.context, added[undo]);
+            for (u32 cleanup = 0U; cleanup < count; cleanup += 1U) {
+                script_vm_release_callback(vm, staged[cleanup].callback_id);
             }
             return status;
         }
+        count += 1U;
     }
-    return STATUS_OK;
+    ExecStatus status =
+        vm->port.snippet.add_many(vm->port.context, staged, count, ids, old_callbacks);
+    if (status != STATUS_OK) {
+        for (u32 index = 0U; index < count; index += 1U) {
+            script_vm_release_callback(vm, staged[index].callback_id);
+        }
+    }
+    return status;
 }
 
 /**

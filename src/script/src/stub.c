@@ -159,3 +159,38 @@ void script_vm_release_callback(ScriptVm* vm, u32 callback_id) {
     report_disabled(vm);
     return STATUS_ERR_NOT_FOUND;
 }
+
+/**
+ * ignore time limits in stub builds.
+ *
+ * @param vm unused scripting runtime handle.
+ * @param limits unused limits.
+ */
+void script_vm_set_limits(ScriptVm* vm, ScriptLimits limits) {
+    static_cast(void, vm);
+    static_cast(void, limits);
+}
+
+/**
+ * ignore authorship in stub builds.
+ *
+ * @param vm unused scripting runtime handle.
+ * @param author unused identifier.
+ * @return the user.
+ */
+u32 script_vm_set_author(ScriptVm* vm, u32 author) {
+    static_cast(void, vm);
+    static_cast(void, author);
+    return SCRIPT_AUTHOR_USER;
+}
+
+/**
+ * report the user as the author in stub builds.
+ *
+ * @param vm unused scripting runtime handle.
+ * @return the user.
+ */
+[[nodiscard]] u32 script_vm_author(const ScriptVm* vm) {
+    static_cast(void, vm);
+    return SCRIPT_AUTHOR_USER;
+}

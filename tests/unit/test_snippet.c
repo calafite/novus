@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-29
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "core/slice.h"
 #include "core/types.h"
@@ -130,6 +130,71 @@ static void test_redefine_precedence(void) {
 }
 
 /**
+ * confirm every order of a cycle prone group has one winner.
+ */
+static void test_origin_precedence(void) {
+    const SnipSpec specs[3] = {
+        {
+            .name = SLICE_LIT("head"),
+            .lang = SLICE_LIT("c"),
+            .owner = 1U,
+            .token = 1U,
+            .expand = expand_empty,
+            .origin = SNIP_FROM_PLUGIN,
+        },
+        {
+            .name = SLICE_LIT("head"),
+            .owner = 2U,
+            .token = 2U,
+            .expand = expand_empty,
+            .origin = SNIP_FROM_USER,
+        },
+        {
+            .name = SLICE_LIT("head"),
+            .owner = 3U,
+            .token = 3U,
+            .expand = expand_empty,
+            .origin = SNIP_FROM_PLUGIN,
+        },
+    };
+    const u32 orders[6][3] = {
+        { 0U, 1U, 2U }, { 0U, 2U, 1U }, { 1U, 0U, 2U },
+        { 1U, 2U, 0U }, { 2U, 0U, 1U }, { 2U, 1U, 0U },
+    };
+    for (u32 order = 0U; order < 6U; order += 1U) {
+        SnipRegistry* registry = nullptr;
+        TEST_ASSERT(snip_reg_create(test_allocator(), &registry) == STATUS_OK);
+        u32 ids[3] = { 0 };
+        u32 token = 0U;
+        for (u32 index = 0U; index < 3U; index += 1U) {
+            u32 spec = orders[order][index];
+            TEST_ASSERT(snip_reg_put(registry, &specs[spec], &ids[spec], &token) == STATUS_OK);
+        }
+        u32 scan = 0U;
+        SnipView view = { 0 };
+        TEST_ASSERT(snip_reg_next(registry, SLICE_LIT("c"), &scan, &view));
+        TEST_ASSERT(view.id == ids[1]);
+        TEST_ASSERT(!snip_reg_next(registry, SLICE_LIT("c"), &scan, &view));
+        snip_reg_destroy(registry);
+
+        TEST_ASSERT(snip_reg_create(test_allocator(), &registry) == STATUS_OK);
+        for (u32 index = 0U; index < 3U; index += 1U) {
+            SnipSpec equal = specs[orders[order][index]];
+            equal.origin = SNIP_FROM_PLUGIN;
+            equal.lang = SLICE_LIT("c");
+            TEST_ASSERT(
+                snip_reg_put(registry, &equal, &ids[orders[order][index]], &token) == STATUS_OK
+            );
+        }
+        scan = 0U;
+        TEST_ASSERT(snip_reg_next(registry, SLICE_LIT("c"), &scan, &view));
+        TEST_ASSERT(view.id == ids[orders[order][2]]);
+        TEST_ASSERT(!snip_reg_next(registry, SLICE_LIT("c"), &scan, &view));
+        snip_reg_destroy(registry);
+    }
+}
+
+/**
  * confirm exact-language definitions beat global ones and unrelated languages filter out.
  */
 static void test_language_precedence(void) {
@@ -140,10 +205,10 @@ static void test_language_precedence(void) {
         .owner = 1U,
         .token = 1U,
         .expand = expand_empty,
+        .origin = SNIP_FROM_PLUGIN,
     };
     SnipSpec specific = global;
     specific.lang = SLICE_LIT("c");
-    specific.owner = 2U;
     specific.token = 2U;
     u32 id = 0U;
     u32 token = 0U;
@@ -159,6 +224,7 @@ static void test_language_precedence(void) {
     snip_reg_destroy(registry);
 
     TEST_ASSERT(snip_reg_create(test_allocator(), &registry) == STATUS_OK);
+    specific.owner = 2U;
     TEST_ASSERT(snip_reg_put(registry, &specific, &id, &token) == STATUS_OK);
     TEST_ASSERT(snip_reg_put(registry, &global, &id, &token) == STATUS_OK);
     scan = 0U;
@@ -241,6 +307,43 @@ static void test_replace_oom(void) {
     TEST_ASSERT(snip_reg_find(registry, id, &view));
     TEST_ASSERT(view.token == 11U && slice_eq(view.detail, SLICE_LIT("old")));
     fault_allocator_disarm(&fault);
+    snip_reg_destroy(registry);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
+ * keep every old definition when preparing a later language runs out of memory.
+ */
+static void test_batch_rollback(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    SnipRegistry* registry = nullptr;
+    TEST_ASSERT(snip_reg_create(fault_allocator_iface(&fault), &registry) == STATUS_OK);
+    SnipSpec old[2] = {
+        { .name = SLICE_LIT("sig"),
+          .lang = SLICE_LIT("c"),
+          .owner = 7U,
+          .token = 11U,
+          .expand = expand_empty },
+        { .name = SLICE_LIT("sig"),
+          .lang = SLICE_LIT("python"),
+          .owner = 7U,
+          .token = 12U,
+          .expand = expand_empty },
+    };
+    u32 ids[2] = { 0 };
+    u32 replaced[2] = { 0 };
+    TEST_ASSERT(snip_reg_put(registry, &old[0], &ids[0], &replaced[0]) == STATUS_OK);
+    TEST_ASSERT(snip_reg_put(registry, &old[1], &ids[1], &replaced[1]) == STATUS_OK);
+    SnipSpec fresh[2] = { old[0], old[1] };
+    fresh[0].token = 21U;
+    fresh[1].token = 22U;
+    fault_allocator_arm(&fault, 1U);
+    TEST_ASSERT(snip_reg_put_batch(registry, fresh, 2U, ids, replaced) == STATUS_ERR_OOM);
+    fault_allocator_disarm(&fault);
+    SnipView view = { 0 };
+    TEST_ASSERT(snip_reg_find(registry, ids[0], &view) && view.token == 11U);
+    TEST_ASSERT(snip_reg_find(registry, ids[1], &view) && view.token == 12U);
     snip_reg_destroy(registry);
     TEST_ASSERT(fault_allocator_is_clean(&fault));
 }
@@ -400,6 +503,35 @@ static void test_text_limit(void) {
 }
 
 /**
+ * preserve user definitions when the same owner adds a folder definition.
+ */
+static void test_origin_replacement(void) {
+    SnipRegistry* registry = nullptr;
+    TEST_ASSERT(snip_reg_create(test_allocator(), &registry) == STATUS_OK);
+    SnipSpec spec = {
+        .name = SLICE_LIT("sig"),
+        .lang = SLICE_LIT("c"),
+        .owner = 0U,
+        .token = 1U,
+        .expand = expand_empty,
+        .origin = SNIP_FROM_USER,
+    };
+    u32 user = 0U;
+    u32 folder = 0U;
+    u32 old = 0U;
+    TEST_ASSERT(snip_reg_put(registry, &spec, &user, &old) == STATUS_OK);
+    spec.origin = SNIP_FROM_FOLDER;
+    spec.token = 2U;
+    TEST_ASSERT(snip_reg_put(registry, &spec, &folder, &old) == STATUS_OK);
+    TEST_ASSERT(old == 0U && folder != user);
+    u32 scan = 0U;
+    SnipView view = { 0 };
+    TEST_ASSERT(snip_reg_next(registry, SLICE_LIT("c"), &scan, &view));
+    TEST_ASSERT(view.id == user && view.token == 1U);
+    snip_reg_destroy(registry);
+}
+
+/**
  * run snippet registry behavior and failure contract checks.
  *
  * @return zero when every assertion passes.
@@ -410,9 +542,12 @@ int main(void) {
         { "replace_and_copy", test_replace_and_copy },
         { "redefine_precedence", test_redefine_precedence },
         { "language_precedence", test_language_precedence },
+        { "origin_precedence", test_origin_precedence },
+        { "origin_replacement", test_origin_replacement },
         { "invalid_names", test_invalid_names },
         { "oom", test_oom },
         { "replace_oom", test_replace_oom },
+        { "batch_rollback", test_batch_rollback },
         { "text_indentation", test_text_indentation },
         { "text_crlf_cursor", test_text_crlf_cursor },
         { "text_newline_edges", test_text_newline_edges },

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -24,6 +24,11 @@ typedef enum : u8 {
 } PluginState;
 
 typedef struct PluginManager PluginManager;
+
+/**
+ * author of code in a plugin file that is outside any Novus.plugin block.
+ */
+constexpr u32 PLUGIN_AUTHOR_FILE = UINT32_MAX;
 
 /**
  * read-only snapshot describing a tracked plugin record for status formatting.
@@ -56,6 +61,16 @@ typedef struct {
  * @param mgr plugin manager handle to destroy, or null for a no-op.
  */
 void plugin_mgr_destroy(PluginManager* mgr);
+
+/**
+ * report whether a plugin was declared by the user's own script, such as
+ * init.rb, rather than by a plugin file.
+ *
+ * @param mgr non-null plugin manager handle.
+ * @param plugin_id plugin identifier.
+ * @return true when the user's script declared it.
+ */
+[[nodiscard]] bool plugin_mgr_by_user(const PluginManager* mgr, u32 plugin_id);
 
 /**
  * return the plugin id currently on top of the active load scope stack, or zero.
@@ -104,14 +119,20 @@ void plugin_mgr_destroy(PluginManager* mgr);
 [[nodiscard]] ExecStatus plugin_mgr_track_map(PluginManager* mgr, u32 plugin_id, u32 map_id);
 
 /**
- * record a snippet definition id as owned by plugin_id.
+ * reserve space for plugin-owned definitions before committing them.
  *
  * @param mgr non-null plugin manager handle.
- * @param plugin_id nonzero owning plugin identifier.
- * @param snippet_id registry definition identifier.
- * @return success status STATUS_OK, or a not-found, overflow, or allocation error.
+ * @param plugin_id owning plugin identifier.
+ * @param count maximum number of new definitions.
+ * @return success, missing plugin, overflow, or allocation failure.
  */
-[[nodiscard]] ExecStatus plugin_mgr_track_snip(PluginManager* mgr, u32 plugin_id, u32 snippet_id);
+[[nodiscard]] ExecStatus plugin_mgr_reserve_snips(PluginManager* mgr, u32 plugin_id, u32 count);
+
+/**
+ * track a committed definition using previously reserved space.
+ * the plugin must remain linked between reservation and tracking.
+ */
+void plugin_mgr_track_snip(PluginManager* mgr, u32 plugin_id, u32 snippet_id);
 
 /**
  * begin loading a plugin declared via Novus.plugin and push its active scope.
@@ -206,8 +227,10 @@ void plugin_mgr_end(void* context, u32 plugin_id, bool ok, ByteSlice error);
  */
 [[nodiscard]] ExecStatus plugin_mgr_push_scope(
     PluginManager* mgr,
+    u32 plugin_id,
     ByteSlice source,
-    ByteSlice root_dir
+    ByteSlice root_dir,
+    u32 file_author
 );
 
 /**
@@ -223,12 +246,32 @@ void plugin_mgr_pop_scope(PluginManager* mgr);
  * @param workspace non-null workspace handle.
  * @param scratch temporary arena for path resolution and file reads.
  * @param raw_path file or directory path to load.
+ * @param author author of code outside a plugin block: the user or PLUGIN_AUTHOR_FILE.
  * @return success status STATUS_OK, or an I/O, invalid, not-found, or script error.
  */
 [[nodiscard]] ExecStatus plugin_mgr_load_path(
     Workspace* workspace,
     Arena* scratch,
-    ByteSlice raw_path
+    ByteSlice raw_path,
+    u32 author
+);
+
+/**
+ * reload a file using its original lookup root and source author.
+ *
+ * @param workspace active workspace.
+ * @param scratch temporary storage.
+ * @param path source file path.
+ * @param root original lookup root.
+ * @param author source author.
+ * @return load status.
+ */
+[[nodiscard]] ExecStatus plugin_mgr_load_root(
+    Workspace* workspace,
+    Arena* scratch,
+    ByteSlice path,
+    ByteSlice root,
+    u32 author
 );
 
 /**

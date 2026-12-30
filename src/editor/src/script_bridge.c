@@ -178,7 +178,8 @@ static ExecStatus run_script_cmd(void* user_data, const ExCmdCtx* context) {
 }
 
 /**
- * forward matching workspace lifecycle events into the bound Ruby block.
+ * forward matching workspace lifecycle events into the bound Ruby block. a hook
+ * that hits its time limit is removed, since some events fire on every key.
  *
  * @param user_data pointer to the owning ScriptEvtNode.
  * @param event emitted workspace event payload.
@@ -198,7 +199,13 @@ static void script_on_event(void* user_data, const WsEvent* event) {
         .view_id = event->view.raw,
         .path = event->path,
     };
-    static_cast(void, script_vm_invoke_event(bridge->vm, node->callback_id, &payload));
+    Workspace* workspace = node->workspace;
+    const u32 sub_id = node->sub_id;
+    const ExecStatus status = script_vm_invoke_event(bridge->vm, node->callback_id, &payload);
+    if (status == STATUS_ERR_OVERFLOW) {
+        script_event_remove(workspace, sub_id);
+        ws_post_error(workspace, SLICE_LIT("removed an event hook that ran for too long"));
+    }
 }
 
 /**
@@ -918,7 +925,11 @@ static ExecStatus cmd_eval(void* user_data, const ExCmdCtx* context) {
  */
 static ExecStatus cmd_ruby_load(void* user_data, const ExCmdCtx* context) {
     Workspace* workspace = static_cast(Workspace*, user_data);
-    return plugin_mgr_load_path(workspace, context->scratch, context->command->args[0]);
+    if (workspace->script == nullptr) {
+        TRY(script_ensure_bridge(workspace));
+    }
+    const u32 author = script_vm_author(workspace->script->vm);
+    return plugin_mgr_load_path(workspace, context->scratch, context->command->args[0], author);
 }
 
 /**

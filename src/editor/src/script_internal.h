@@ -50,6 +50,7 @@ typedef struct ScriptBridge {
     ScriptEvtNode* events;
     ScriptMapNode* maps;
     u32 next_map_id;
+    bool loading_folder;
 } ScriptBridge;
 
 /**

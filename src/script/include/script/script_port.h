@@ -182,6 +182,13 @@ typedef struct {
  */
 typedef struct {
     ExecStatus (*add)(void* context, const ScriptSnippetSpec* spec, u32* out_id);
+    ExecStatus (*add_many)(
+        void* context,
+        const ScriptSnippetSpec* specs,
+        u32 count,
+        u32* out_ids,
+        u32* out_old_callbacks
+    );
     void (*remove)(void* context, u32 snippet_id);
 } ScriptSnippetPort;
 
@@ -282,7 +289,13 @@ typedef struct {
     if (!script_buffer_valid(port.buffer) || !script_view_valid(port.view)) {
         return false;
     }
-    if (port.snippet.add == nullptr || port.snippet.remove == nullptr) {
+    bool no_snippet_add = port.snippet.add == nullptr;
+    bool no_snippet_batch = port.snippet.add_many == nullptr;
+    bool no_snippet_remove = port.snippet.remove == nullptr;
+    if (no_snippet_add || no_snippet_batch) {
+        return false;
+    }
+    if (no_snippet_remove) {
         return false;
     }
     if (!script_host_valid(port.host) || !script_ui_valid(port.ui)) {

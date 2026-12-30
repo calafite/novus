@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -26,6 +26,7 @@
 #include "workspace_internal.h"
 
 #include <string.h>
+#include <time.h>
 
 /**
  * return true when the workspace status message equals expected.
@@ -1337,6 +1338,23 @@ static ExecStatus stub_snippet_add(void* context, const ScriptSnippetSpec* spec,
 }
 
 /**
+ * register each stub snippet in order for VM interface tests.
+ */
+static ExecStatus stub_snippet_many(
+    void* context,
+    const ScriptSnippetSpec* specs,
+    u32 count,
+    u32* out_ids,
+    u32* out_old_callbacks
+) {
+    for (u32 index = 0U; index < count; index += 1U) {
+        TRY(stub_snippet_add(context, &specs[index], &out_ids[index]));
+        out_old_callbacks[index] = 0U;
+    }
+    return STATUS_OK;
+}
+
+/**
  * stub snippet removal.
  *
  * @param context unused stub context.
@@ -1433,6 +1451,7 @@ static ScriptPort make_stub_port(u32* evt_cb_id) {
         },
         .snippet = {
             .add = stub_snippet_add,
+            .add_many = stub_snippet_many,
             .remove = stub_snippet_remove,
         },
     };
@@ -1479,6 +1498,63 @@ static void test_fault_allocator_clean(void) {
 }
 
 /**
+ * stand in for a save that blocks for 100 ms without using the processor.
+ *
+ * @param context unused.
+ * @param buffer_id unused.
+ * @param force unused.
+ * @return always success.
+ */
+static ExecStatus slow_save(void* context, u32 buffer_id, bool force) {
+    static_cast(void, context);
+    static_cast(void, buffer_id);
+    static_cast(void, force);
+    const struct timespec pause = { .tv_nsec = 100000000L };
+    TEST_ASSERT(nanosleep(&pause, nullptr) == 0);
+    return STATUS_OK;
+}
+
+/**
+ * verify a blocking call does not use up the limit, and that the code after it
+ * is still limited.
+ */
+static void test_wait_is_free(void) {
+    u32 evt_cb_id = 0;
+    ScriptPort port = make_stub_port(&evt_cb_id);
+    port.buffer.save = slow_save;
+    ScriptVm* vm = nullptr;
+    TEST_ASSERT(script_vm_create(test_allocator(), port, &vm) == STATUS_OK);
+    script_vm_set_limits(vm, (ScriptLimits){ .command_ms = 50U });
+    ByteSlice waits = SLICE_LIT("Novus.buffer.save; i = 0; i += 1 while i < 2000");
+    TEST_ASSERT(script_vm_eval(vm, waits) == STATUS_OK);
+    ByteSlice spins = SLICE_LIT("Novus.buffer.save; while true; end");
+    TEST_ASSERT(script_vm_eval(vm, spins) == STATUS_ERR_INVALID);
+    script_vm_destroy(vm);
+}
+
+/**
+ * verify a late vm initialization failure releases its allocations.
+ */
+static void test_vm_init_oom(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    u32 evt_cb_id = 0U;
+    ScriptPort port = make_stub_port(&evt_cb_id);
+    ScriptVm* vm = nullptr;
+    TEST_ASSERT(script_vm_create(fault_allocator_iface(&fault), port, &vm) == STATUS_OK);
+    const u64 alloc_count = fault.total_allocs;
+    script_vm_destroy(vm);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+
+    fault_allocator_reset_stats(&fault);
+    fault_allocator_arm(&fault, alloc_count - 1U);
+    vm = nullptr;
+    TEST_ASSERT(script_vm_create(fault_allocator_iface(&fault), port, &vm) == STATUS_ERR_OOM);
+    TEST_ASSERT(vm == nullptr);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * run all mruby scripting unit tests.
  *
  * @return zero on success.
@@ -1502,6 +1578,8 @@ int main(void) {
         { "load_file_size_cap", test_load_size_cap },
         { "collection_caps", test_collection_caps },
         { "fault_allocator_clean", test_fault_allocator_clean },
+        { "vm_init_oom", test_vm_init_oom },
+        { "wait_is_free", test_wait_is_free },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

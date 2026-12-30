@@ -13,6 +13,18 @@
 
 typedef struct ScriptVm ScriptVm;
 
+constexpr u32 SCRIPT_AUTHOR_USER = 0U;
+
+/**
+ * processor time that Ruby code may use before it is stopped, in milliseconds.
+ * waiting, for example for a shell command, does not count.
+ */
+typedef struct {
+    u32 snippet_ms;
+    u32 event_ms;
+    u32 command_ms;
+} ScriptLimits;
+
 /**
  * result of a snippet block: the text to insert, written to a caller-owned
  * buffer, and the byte offset of the cursor inside it.
@@ -51,6 +63,33 @@ typedef struct {
 void script_vm_destroy(ScriptVm* vm);
 
 /**
+ * replace the processor time limits. a new runtime allows two seconds for
+ * snippet blocks and event hooks, and ten for everything else.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @param limits new limits; zero removes a limit.
+ */
+void script_vm_set_limits(ScriptVm* vm, ScriptLimits limits);
+
+/**
+ * change who is recorded as the author of the Ruby code about to run. every
+ * callback remembers the author current at its registration, and runs as it.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @param author host-defined identifier, or SCRIPT_AUTHOR_USER.
+ * @return previous author, to be restored by the caller.
+ */
+u32 script_vm_set_author(ScriptVm* vm, u32 author);
+
+/**
+ * return the author of the Ruby code that is running.
+ *
+ * @param vm non-null scripting runtime handle.
+ * @return host-defined identifier, or SCRIPT_AUTHOR_USER.
+ */
+[[nodiscard]] u32 script_vm_author(const ScriptVm* vm);
+
+/**
  * evaluate Ruby source bytes inside vm, catching and reporting any exception.
  *
  * @param vm non-null scripting runtime handle.
@@ -87,8 +126,9 @@ void script_vm_destroy(ScriptVm* vm);
  * @param vm non-null scripting runtime handle.
  * @param callback_id nonzero identifier emitted when the host registered the callback.
  * @param event non-null event payload wrapped as a Ruby Novus::Event object.
- * @return success status STATUS_OK, STATUS_ERR_NOT_FOUND if absent or disabled, or
- * STATUS_ERR_INVALID on Ruby exception.
+ * @return success status STATUS_OK, STATUS_ERR_NOT_FOUND if absent or disabled,
+ * STATUS_ERR_OVERFLOW if the block used up its own time limit, or STATUS_ERR_INVALID on any
+ * other Ruby exception.
  */
 [[nodiscard]] ExecStatus script_vm_invoke_event(
     ScriptVm* vm,
