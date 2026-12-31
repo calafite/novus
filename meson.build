@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-09-04
-# modified: 2026-12-30
+# modified: 2026-12-31
 
 project(
     'novus',
@@ -183,6 +183,9 @@ novus_buffer = static_library(
         'src/buffer/src/piece_tree_query.c',
         'src/buffer/src/undo.c',
         'src/buffer/src/buffer.c',
+        'src/buffer/src/buffer_file.c',
+        'src/buffer/src/buffer_save.c',
+        'src/buffer/src/buffer_text_source.c',
         'src/buffer/src/text_source.c',
     ],
     include_directories: [inc_buffer_public, inc_buffer_private],
@@ -503,6 +506,9 @@ novus_editor = static_library(
         'src/editor/src/command.c',
         'src/editor/src/insert.c',
         'src/editor/src/session.c',
+        'src/editor/src/workspace_language.c',
+        'src/editor/src/workspace_buffers.c',
+        'src/editor/src/workspace_views.c',
         'src/editor/src/split_tree.c',
         'src/editor/src/workspace.c',
         'src/editor/src/ws_bus.c',
