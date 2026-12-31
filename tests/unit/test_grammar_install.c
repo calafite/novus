@@ -772,10 +772,14 @@ static void shebang_case(
     BufferId bid = BUFFER_NULL;
     TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(script_file), &bid) == STATUS_OK);
     TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), bid) == STATUS_OK);
+    const BufferSlot* slot = ws_buffer(fx.ws, bid);
     ByteSlice name = slice_empty();
-    TEST_ASSERT(ws_buffer_language(fx.ws, ws_buffer(fx.ws, bid), &name));
+    TEST_ASSERT(ws_buffer_language(fx.ws, slot, &name));
     TEST_ASSERT(slice_eq(name, SLICE_LIT("python")));
-    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, bid)->gparse) == expected_active);
+    TEST_ASSERT(grammar_parse_is_active(slot->gparse) == expected_active);
+    if (!expected_active) {
+        TEST_ASSERT(syntax_cache_kind(slot->syntax) == LEXER_PYTHON);
+    }
     fx_destroy(&fx);
 }
 
