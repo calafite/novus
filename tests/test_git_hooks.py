@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-29
-# modified: 2026-12-29
+# modified: 2026-12-31
 
 """end-to-end tests for Novus pre-commit and commit-msg git hooks."""
 
@@ -143,10 +143,27 @@ class GitHooksTest(unittest.TestCase):
             invalid_c,
             "test: add invalid c fixture",
         )
-        self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertRegex(
             result.stderr,
             r"(?m)^tests/unit/invalid_test\.c:\d+: no-ambient-heap:",
+        )
+
+    def test_staged_oversized_production_c_is_rejected(self):
+        """reject a staged production C file above the physical line budget."""
+        declarations = "".join(
+            f"static constexpr int line_{index} = {index};\n" for index in range(1196)
+        )
+        content = HEADER + declarations
+        result = self.stage_and_commit(
+            "src/core/src/oversized.c",
+            content,
+            "feat(core): add oversized source",
+        )
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(
+            result.stderr,
+            r"(?m)^src/core/src/oversized\.c:1201: file-lines:",
         )
 
     def test_staged_test_header_violation_is_rejected(self):

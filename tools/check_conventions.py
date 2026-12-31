@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-27
-# modified: 2026-12-29
+# modified: 2026-12-31
 
 """Enforce Novus C23 refactor conventions and module DAG boundaries."""
 
@@ -47,6 +47,25 @@ BOOL_OPERATOR = re.compile(r"&&|\|\|")
 SIG_PREFIX = re.compile(r"\ASIG(?:[A-Z0-9_]+)?(?:\b|(?=\W))")
 FN_PTR_PARAM = re.compile(r"\(\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
 SOURCE_SUFFIXES = (".c", ".h")
+PRODUCTION_C_LINE_LIMIT = 1200
+LEGACY_C_LINE_LIMITS = {
+    "src/config/src/config.c": 1765,
+    "src/core/src/fs.c": 1971,
+    "src/editor/src/app.c": 1263,
+    "src/editor/src/command.c": 1454,
+    "src/editor/src/complete.c": 1309,
+    "src/editor/src/ex_commands.c": 1884,
+    "src/editor/src/githunk.c": 1338,
+    "src/editor/src/keymap.c": 1234,
+    "src/editor/src/mouse.c": 1373,
+    "src/editor/src/plugin_mgr.c": 1461,
+    "src/editor/src/tree_ops.c": 1299,
+    "src/lsp/src/host_lifecycle.c": 1249,
+    "src/syntax/src/lex_generic.c": 1792,
+    "src/term/src/input.c": 1209,
+    "src/term/src/layout.c": 1623,
+    "src/ui/src/file_tree.c": 1557,
+}
 SCRIPT_SUFFIXES = (".py", ".rb", ".sh")
 RUBY_MAX_FUNC_LINES = 40
 RUBY_HEREDOC_OPENER = re.compile(
@@ -1283,6 +1302,18 @@ def check_file(root, path, strict_names, density_limits, func_name_limits, max_l
     body_code = blank_directives(masked)
     functions = find_functions(body_code)
     issues = []
+    if path.startswith("src/"):
+        line_limit = LEGACY_C_LINE_LIMITS.get(path, PRODUCTION_C_LINE_LIMIT)
+        physical_lines = len(text.splitlines())
+        if physical_lines > line_limit:
+            issues.append(
+                format_issue(
+                    path,
+                    line_limit + 1,
+                    "file-lines",
+                    f"production C/H has {physical_lines} physical lines; limit is {line_limit}",
+                )
+            )
     issues.extend(check_header(path, raw_bytes))
     issues.extend(check_emdash(path, text))
     issues.extend(check_inline_comments(path, raw_bytes, inline_comments, offsets))
