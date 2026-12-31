@@ -83,7 +83,7 @@ Each iteration of the main event loop provides a bump-allocated scratch arena th
 
 ### Node Reclamation
 
-Superseded piece nodes are not freed individually, because any node stamped with a frozen generation may still be reachable from an undo-tree root. Each undo group costs `O(log n)` path-copied nodes (typically 1–2 KiB). Nodes stamped with the *open* generation that become unreachable during that generation (through rotations or deletions) were never visible to any frozen root, so they return immediately to a slab free list.
+Superseded piece nodes are not freed individually, because any node stamped with a frozen generation may still be reachable from an undo-tree root. An undo group with one edit costs `O(log n)` path-copied nodes (typically 1–2 KiB), and a group with `k` scattered edits costs up to `O(k log n)`. A batch applied by a rebuild (see Multi-Selection & Modal Grammar) copies every piece instead, `O(n)` nodes. Nodes stamped with the *open* generation that become unreachable during that generation (through rotations or deletions) were never visible to any frozen root, so they return immediately to a slab free list.
 
 Undo history is retained for the life of the buffer by default. `set undolimit N` prunes the oldest undo groups; when the slab has doubled in size since the last pass, an iterative mark-compact pass copies the nodes reachable from the surviving undo roots into a fresh slab and remaps their indices.
 
@@ -172,7 +172,14 @@ After every motion, split, or edit, a single normalization pass enforces two inv
 1. Selections are sorted in ascending order of their start offset.
 2. Overlapping selections (sharing at least one byte) merge into one span, keeping the direction of the selection that contributed the head and keeping the primary selection tracked. Adjacent selections that only touch remain separate.
 
-Multi-selection replacements apply in a single ordered sweep across the `k` sorted selections. The sweep emits one change set and accumulates the net byte delta `Δ` as edits progress, so updated selection offsets compute in `O(k log n)` total time without quadratic re-indexing.
+Multi-selection replacements apply in a single ordered sweep across the `k` sorted selections. The sweep emits one change set and accumulates the net byte delta `Δ` as edits progress, so updated selection offsets compute without quadratic re-indexing.
+
+The sweep reaches the buffer as one batch. Its edits are recorded once, in order, and that change set is composed into the open transaction's change set by a linear merge. The tree is updated in one of two ways:
+
+- **Per edit.** Each replacement splits and joins the tree, `O(k log n)` in total. This is used when the tree holds many more pieces than the batch has edits, and for batches with an edit that needs codepoint snapping or a text longer than one piece (64 KiB).
+- **Rebuild.** The tree is flattened, the edits are merged in, and one balanced tree is built, `O(n + k)` for `n` pieces. This is used for batches of at least two edits when the tree holds at most 32 pieces per edit. Nodes owned by the open generation are reused, and nodes reachable from frozen roots are never changed.
+
+A rebuild also joins the short pieces that repeated typing leaves at each cursor. A run is recopied into the add buffer only when the new run is at least twice as long, up to 1 KiB, so each typed byte is rewritten a bounded number of times and the add buffer stays append-only.
 
 ### Modal State Machine
 

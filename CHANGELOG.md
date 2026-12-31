@@ -18,8 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Typing with many cursors is far faster: all edits of a keystroke now reach the buffer as one batch. With
+  100,000 cursors a key takes about 0.03 to 0.07 s, where it took 1 to 5 s.
+- Tab with many cursors on one long line no longer measures the line again for every cursor.
 - Opening large files is faster: line-ending detection searches for line breaks instead of testing
-  every byte. A 724 MiB log opens in about 0.46 s instead of 0.70 s.
+  every byte. A 724 MiB log opens in about 0.5 s instead of 0.7 s.
 
 ## [0.3.1] - 2026-12-30
 
