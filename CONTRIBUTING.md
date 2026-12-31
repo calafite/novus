@@ -41,6 +41,15 @@ ruby tests/conventions/run.rb
 
 `tools/check_conventions.py --all --check-dag` verifies source headers, conventions, function length, name, and parameter limits, line length, nesting depth, inline comments, and banned constructs (including `no-ambient-heap`) across hand-authored C and headers under `src/` and `tests/`. Generated files listed in `.clang-format-ignore` remain excluded. The acyclic module DAG inventory stays limited to all 14 static libraries under `src/` (including `novus_script`); tests may consume private interfaces by design. The only test-side ambient heap call allowed is the exact `test_allocator()` composition root in `tests/unit/test_harness.h`. Pass `--script-paths` to validate script, git-hook, and `meson.build` headers, or `--check-emdash` to scan arbitrary files for em-dashes. `tools/check_encapsulation.py` compiles 72 probes (2 positive standalone-header probes covering 53 public headers plus `AppConfig`, 45 opaque-type `sizeof` probes, and 25 private `*_internal.h` include probes) to verify encapsulation across all public include paths.
 
+Hand-authored production C and header files under `src/` have a 1200 physical
+line limit. The full Meson and CI convention checks and the staged pre-commit
+check all use `tools/check_conventions.py`, so they share this limit. Existing
+oversized production modules have explicit ceilings equal to their line counts
+when this rule was introduced; these legacy ceilings prevent growth until each
+module is split. New modules and the former `buffer.c` and `workspace.c` files
+receive no grandfathering. Test C and headers are outside this file-size rule,
+so the budget does not expand test style scope.
+
 Run the suite under AddressSanitizer and UndefinedBehaviorSanitizer before sending code
 changes. Unit tests and the randomized fuzzers are expected to be clean:
 

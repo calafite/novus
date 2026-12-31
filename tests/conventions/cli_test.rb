@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-29
-# modified: 2026-12-29
+# modified: 2026-12-31
 
 # frozen_string_literal: true
 
@@ -36,6 +36,26 @@ class CliTest < Conventions::TestCase
       result = run_check('--all', flag, value)
       assert_exit(result, 2, "#{flag} #{value} should fail with exit 2")
     end
+  end
+
+  # accepts the production C budget and rejects the first line above it.
+  def test_source_budget
+    write_text('src/core/src/boundary.c', Conventions::HEADER + "\n" * 1195)
+    assert_clean('--paths', 'src/core/src/boundary.c')
+
+    write_text('src/core/src/over.c', Conventions::HEADER + "\n" * 1196)
+    result = run_check('--paths', 'src/core/src/over.c')
+    assert_issues(result, [['src/core/src/over.c', 1201, 'file-lines']])
+  end
+
+  # allows a legacy file at its recorded ceiling and rejects any growth.
+  def test_legacy_ceiling
+    write_text('src/core/src/fs.c', Conventions::HEADER + "\n" * 1966)
+    assert_clean('--paths', 'src/core/src/fs.c')
+
+    write_text('src/core/src/fs.c', Conventions::HEADER + "\n" * 1967)
+    result = run_check('--paths', 'src/core/src/fs.c')
+    assert_issues(result, [['src/core/src/fs.c', 1972, 'file-lines']])
   end
 
   # scans ordinary test C and headers while excluding the exact generated header.
