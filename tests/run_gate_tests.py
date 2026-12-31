@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-29
-# modified: 2026-12-29
+# modified: 2026-12-31
 
 """run python gate unittest methods concurrently in isolated subprocesses."""
 
@@ -16,6 +16,7 @@ DEFAULT_MODULES = (
     "tests/test_encapsulation.py",
     "tests/test_git_hooks.py",
     "tests/test_ci_image.py",
+    "tests/test_pr_format.py",
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]

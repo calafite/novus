@@ -1,36 +1,19 @@
-## Domains touched
+## Change
 
-<!-- Modules or areas affected, e.g. lsp, ui, config, build, ci, docs. -->
+<!-- Explain what changes, why the change is needed, and the scope it covers. -->
 
-## Why
+## Verification
 
-<!-- The problem or need. Link issues, e.g. Closes #123. -->
+<!-- List commands and their outcomes. If checks were not run, explain why. -->
 
-## What it changes
+## Compatibility
 
-<!-- User-visible and code-level changes. -->
+<!-- Describe compatibility impact and migrations, or state that there are none. -->
 
-## How implemented
+## Review checklist
 
-<!-- Approach, key design decisions, alternatives rejected. -->
+- [ ] I reviewed the change and kept it within the stated scope.
+- [ ] I included test evidence or explained why tests were not run.
+- [ ] I updated relevant docs and the changelog, or explained why neither applies.
 
-## How tested
-
-<!-- Pick any that apply: user confirmation / unit tests / integration tests / no testing necessary. -->
-
-## Known limitations
-
-<!-- Gaps, follow-ups, or "none". -->
-
-## Breaking changes
-
-<!-- Backward-compatibility implications, or "none". -->
-
-## Checklist
-
-- [ ] Title and commits follow `type(domain): description`
-- [ ] Builds with zero warnings (`meson compile -C build`)
-- [ ] Tests pass (`meson test -C build`), including the sanitizer build for code changes
-- [ ] Docs updated (`docs/`) when behavior changes
-- [ ] `CHANGELOG.md` updated
-- [ ] Tests added, or none needed (explain above)
+<!-- Add optional context, links, or sections when they help reviewers. -->

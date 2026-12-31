@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Pull request title and body format validation in a dedicated read-only CI check.
+
 ## [0.3.1] - 2026-12-30
 
 ### Added

@@ -84,6 +84,18 @@ The CI build, `clang-tidy`, and conventions jobs run in prebuilt images defined 
 - The `commit-msg` hook in `tools/git-hooks/` rejects messages that do not match Conventional
   Commits, subjects ending in a period, em-dashes, and `Co-Authored-By:` trailers (case-insensitive).
   It is active once `core.hooksPath` is set (see Formatting below).
+- Pull request titles use the same accepted types and optional lowercase scope as commit subjects,
+  followed by a nonblank description. Titles must not end in a period or contain an em-dash.
+- The pull request body has four required sections: `Change` explains what changes, why, and its
+  scope; `Verification` records commands and outcomes or why checks were not run; `Compatibility`
+  describes impact and migrations or says there are none; `Review checklist` contains the exact
+  unchecked tasks shown in `.github/pull_request_template.md`. Authors check each task before
+  review. Optional sections and links are welcome. The `PR format` workflow rechecks the title
+  and body when a pull request is opened, edited, reopened, synchronized, marked ready, or changed
+  to draft. Drafts are exempt while they remain drafts and are checked when marked ready. The
+  real Dependabot bot is exempt so its maintenance pull requests stay green.
+- To block merges on incomplete format, repository maintainers should mark the `PR format` check
+  as required in branch protection.
 - The `pre-commit` hook in `tools/git-hooks/` is fail-closed and requires `python3`, `clang-format`,
   and `clang-tidy` with a Clang `compile_commands.json` (`build-asan` or `build`, or
   `NOVUS_COMPDB_DIR`). On staged files it runs em-dash checks (`--check-emdash`), script/hook/build

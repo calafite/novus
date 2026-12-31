@@ -1,0 +1,32 @@
+# author: Walter Linhares
+# created: 2026-12-31
+# modified: 2026-12-31
+
+name: PR format
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - ready_for_review
+      - converted_to_draft
+
+permissions:
+  contents: read
+
+jobs:
+  pr-format:
+    name: PR format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate pull request format
+        run: python3 tools/check_pr_format.py
