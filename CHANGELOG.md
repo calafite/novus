@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Pull request title and body format validation in a dedicated read-only CI check.
-
 ## [0.3.1] - 2026-12-30
 
 ### Added
@@ -45,6 +41,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep a synced recovery copy while rewriting hard-linked or extended-attribute files in place.
 - Report failed directory syncs after replacement as durability warnings.
 - Refuse tree changes that would invalidate open paths through symlinks or `..`.
+- Build bundled mruby when the C compiler runs through a launcher such as ccache.
+- Report workspace path-resolution allocation failures instead of risking duplicate buffers.
+
+### Development
+
+- Validate pull request titles and descriptions in CI.
+- Split buffer and workspace responsibilities into smaller modules and enforce a 1,200-line
+  budget for new production C files and headers.
 
 ## [0.3.0] - 2026-12-29
 
