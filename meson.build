@@ -837,6 +837,12 @@ test_autopairs = executable(
     dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, ts_dep, yy_dep, toml_dep, dl_dep],
 )
 
+test_insert_tab = executable(
+    'test_insert_tab',
+    ['tests/unit/test_insert_tab.c'],
+    dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep, ts_dep, yy_dep, dl_dep],
+)
+
 test_completion = executable(
     'test_completion',
     ['tests/unit/test_completion.c'],
@@ -945,6 +951,7 @@ test('encoding', test_encoding)
 test('ui_render', test_ui_render)
 test('file_tree', test_file_tree, priority: 60)
 test('autopairs', test_autopairs)
+test('insert_tab', test_insert_tab)
 test('completion', test_completion, timeout: 120, priority: 60)
 test('picker', test_picker)
 test('grep', test_grep)
