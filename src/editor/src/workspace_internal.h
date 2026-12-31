@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -324,3 +324,54 @@ void ws_drop_view(Workspace* workspace, ViewId view);
  * @param workspace non-null workspace handle.
  */
 void ws_sync_tabline(Workspace* workspace);
+
+/**
+ * detect and apply a file language and loaded grammar to one buffer slot.
+ *
+ * @param workspace active workspace with language registries.
+ * @param slot target buffer slot.
+ * @param path file path used by detection rules.
+ * @return success status or a grammar attach error.
+ */
+[[nodiscard]] ExecStatus ws_detect_syntax(Workspace* workspace, BufferSlot* slot, ByteSlice path);
+
+/**
+ * detach buffer services and destroy a live slot owned by the workspace.
+ *
+ * @param workspace active workspace that owns the slot.
+ * @param id live buffer identifier to destroy.
+ */
+void ws_slot_destroy(Workspace* workspace, BufferId id);
+
+/**
+ * register the built-in observers on the initialized workspace event bus.
+ *
+ * @param workspace active workspace with an initialized bus.
+ * @return success or an allocation error.
+ */
+[[nodiscard]] ExecStatus ws_attach_bus(Workspace* workspace);
+
+/**
+ * resolve a path, or copy the original path when resolution fails.
+ *
+ * @param allocator allocator for temporary and destination buffers.
+ * @param scratch scratch arena for filesystem resolution.
+ * @param path path to resolve.
+ * @param out_path receives the path, allocating storage when needed.
+ * @return success or an allocation error.
+ */
+[[nodiscard]] ExecStatus ws_resolve_path(
+    Allocator allocator,
+    Arena* scratch,
+    ByteSlice path,
+    ByteBuffer** out_path
+);
+
+/**
+ * read the first line, up to the shebang byte limit, into caller-owned storage.
+ *
+ * @param buffer buffer to inspect.
+ * @param scratch storage of at least the shebang byte limit.
+ * @return borrowed first-line bytes without the newline.
+ */
+ByteSlice ws_first_line(const Buffer* buffer, u8* scratch);
