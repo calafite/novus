@@ -310,9 +310,6 @@ void grammar_clear_rules(GrammarRegistry* registry);
     ByteSlice path
 );
 
-/** report whether a language has any explicit extension rules. */
-[[nodiscard]] bool grammar_has_ext_rule(const GrammarRegistry* registry, GrammarId language_id);
-
 /**
  * detect a declared language by basename, extension, and shebang regardless of load state.
  *
