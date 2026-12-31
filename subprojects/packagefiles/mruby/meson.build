@@ -1,6 +1,6 @@
 # author: Walter Linhares
 # created: 2026-12-28
-# modified: 2026-12-29
+# modified: 2026-12-31
 
 project(
     'mruby',
@@ -58,15 +58,6 @@ mrb_inc_dir = mrb_out_root / 'host' / 'include'
 mrb_config = meson.current_source_dir() / 'build_config' / 'novus.rb'
 mrb_helper = meson.current_source_dir() / 'build_mruby.rb'
 
-cc_cmd = cc.cmd_array()[0]
-cc_extra = []
-foreach arg : cc.cmd_array()
-    if arg != cc_cmd
-        cc_extra += [arg]
-    endif
-endforeach
-mrb_cflags = cc_extra + mrb_cflags
-
 mruby_lib = custom_target(
     'mruby_lib',
     output: ['libmruby.a', 'mruby.h'],
@@ -78,12 +69,12 @@ mruby_lib = custom_target(
         mrb_out_root,
         '@OUTPUT0@',
         '@OUTPUT1@',
-        cc_cmd,
         ar_prog.full_path(),
         bison.full_path(),
         ' '.join(mrb_cflags),
         ' '.join(mrb_ldflags),
         rake_path,
+        cc.cmd_array(),
     ],
     depend_files: files('build_config/novus.rb', 'build_mruby.rb'),
     build_by_default: true,

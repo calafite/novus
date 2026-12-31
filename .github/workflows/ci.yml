@@ -245,6 +245,7 @@ jobs:
             timeout_multiplier: 4
           - name: gcc-14 release
             cc: gcc-14
+            compiler_prefix: 'env '
             image: ghcr.io/calafite/novus-ci:gcc-795c86947810
             setup_args: --buildtype=release -Db_ndebug=true
             timeout_multiplier: 1
@@ -289,6 +290,8 @@ jobs:
           ninja --version
 
       - name: Configure
+        env:
+          CC: ${{ matrix.compiler_prefix }}${{ matrix.cc }}
         run: meson setup build ${{ matrix.setup_args }}
 
       - name: Build

@@ -1,11 +1,12 @@
 # author: Walter Linhares
 # created: 2026-12-28
-# modified: 2026-12-29
+# modified: 2026-12-31
 
 # frozen_string_literal: true
 
 require 'fileutils'
 require 'rbconfig'
+require 'shellwords'
 
 # builds the environment mapping passed to the mruby rake invocation.
 def build_env(config_path, out_root, compiler, archiver, parser, cflags, ldflags)
@@ -39,8 +40,9 @@ end
 # orchestrates the mruby build and installs the generated artifacts.
 def run(argv)
   source_dir, config_path, out_root, output_lib, output_header,
-    compiler, archiver, parser, cflags, ldflags, rake_path = argv
+    archiver, parser, cflags, ldflags, rake_path, *compiler_args = argv
 
+  compiler = Shellwords.join(compiler_args)
   environment = build_env(config_path, out_root, compiler, archiver, parser, cflags, ldflags)
   target_lib = File.join(out_root, 'host', 'lib', 'libmruby.a')
   target_header = File.join(out_root, 'host', 'include', 'mruby.h')
