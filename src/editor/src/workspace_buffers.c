@@ -84,6 +84,10 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (status == STATUS_OK) {
         status = fs_resolve_path(scratch, path, resolved);
     }
+    if (status == STATUS_ERR_OOM) {
+        byte_buffer_destroy(resolved);
+        return status;
+    }
     ByteSlice source = path;
     if (status == STATUS_OK) {
         source = byte_buffer_slice(resolved);

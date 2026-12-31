@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-25
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -17,6 +17,7 @@
 #include "selection/selection.h"
 #include "term/layout.h"
 #include "editor_test_util.h"
+#include "fault_allocator.h"
 #include "test_harness.h"
 
 #include <stdio.h>
@@ -1087,6 +1088,39 @@ static void test_snippet_lifecycle(void) {
     fx_destroy(&fx);
 }
 
+/** preserve allocation errors while retaining resolution and missing-path behavior. */
+static void test_resolve_path_oom(void) {
+    Tmp fixture = { 0 };
+    ByteBuffer* resolved = nullptr;
+    temp_init(&fixture);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &resolved) == STATUS_OK);
+    TEST_ASSERT(
+        ws_resolve_path(test_allocator(), fixture.scratch, SLICE_LIT("/"), &resolved) == STATUS_OK
+    );
+    TEST_ASSERT(slice_eq(byte_buffer_slice(resolved), SLICE_LIT("/")));
+    ByteSlice missing = temp_path(&fixture, "missing-parent/file");
+    TEST_ASSERT(
+        ws_resolve_path(test_allocator(), fixture.scratch, missing, &resolved) == STATUS_OK
+    );
+    TEST_ASSERT(slice_eq(byte_buffer_slice(resolved), missing));
+
+    FaultAllocator fault = { 0 };
+    fault_allocator_init(&fault, nullptr);
+    Allocator allocator = fault_allocator_iface(&fault);
+    for (u64 fail_after = 0; fail_after < 2U; fail_after += 1U) {
+        fault_allocator_arm(&fault, fail_after);
+        TEST_ASSERT(
+            ws_resolve_path(allocator, fixture.scratch, SLICE_LIT("/"), &resolved) == STATUS_ERR_OOM
+        );
+        TEST_ASSERT(fault.total_failures > 0U);
+        fault_allocator_disarm(&fault);
+        fault_allocator_reset_stats(&fault);
+    }
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+    byte_buffer_destroy(resolved);
+    temp_cleanup(&fixture, nullptr, 0U);
+}
+
 /** checks opening a go file resolves its language without a syntax override. */
 static void test_go_detection(void) {
     Tmp fixture = { 0 };
@@ -1168,6 +1202,7 @@ int main(void) {
         { "save_buffer_keeps_conflict_refusal", test_save_conflict },
         { "quit_check_counts_every_buffer", test_quit_dirty },
         { "snippet_registry_lifecycle", test_snippet_lifecycle },
+        { "resolve_path_oom", test_resolve_path_oom },
     };
     test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;
