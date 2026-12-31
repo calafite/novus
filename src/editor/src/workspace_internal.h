@@ -344,6 +344,16 @@ void ws_sync_tabline(Workspace* workspace);
 void ws_slot_destroy(Workspace* workspace, BufferId id);
 
 /**
+ * close a live view or request exit when it is the last view.
+ *
+ * @param workspace active workspace.
+ * @param view live view to close.
+ * @param bang true to ignore unsaved changes when exiting.
+ * @return success or an error if closing the view or workspace fails.
+ */
+[[nodiscard]] ExecStatus ws_quit_view(Workspace* workspace, ViewId view, bool bang);
+
+/**
  * register the built-in observers on the initialized workspace event bus.
  *
  * @param workspace active workspace with an initialized bus.

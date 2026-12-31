@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-12
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "toggle_comment.h"
 #include "workspace_internal.h"
@@ -35,9 +35,57 @@ typedef struct {
 
 static const ProtectedOpener PROTECTED_OPENERS[] = {
     { "pascal", "{$" },   { "pascal", "(*$" }, { "agda", "{-#" },
-    { "haskell", "{-#" }, { "julia", "#=" },   { "cmake", "#[" },
-    { "lua", "--[[" },    { "lua", "--[=" },   { "fortran", "!$" },
+    { "haskell", "{-#" }, { "julia", "#=" },   { "fortran", "!$" },
 };
+
+/**
+ * recognize a lua or cmake long bracket opener with its complete delimiter.
+ *
+ * @param buffer source buffer, must not be null.
+ * @param start start of the candidate line.
+ * @param end end of the candidate line.
+ * @param language active language name.
+ * @return true when the complete opening bracket delimiter is present.
+ */
+[[nodiscard]] static bool long_bracket_opener(
+    const Buffer* buffer,
+    u64 start,
+    u64 end,
+    ByteSlice language
+) {
+    const bool lua = slice_eq(language, SLICE_LIT("lua"));
+    if (!lua && !slice_eq(language, SLICE_LIT("cmake"))) {
+        return false;
+    }
+    u64 prefix_length = 2U;
+    ByteSlice expected = SLICE_LIT("#[");
+    if (lua) {
+        prefix_length = 3U;
+        expected = SLICE_LIT("--[");
+    }
+    if (end - start < prefix_length + 1U) {
+        return false;
+    }
+    u8 prefix[3] = { 0 };
+    if (buffer_read(buffer, start, prefix_length, prefix) != STATUS_OK) {
+        return false;
+    }
+    if (!slice_eq(slice_from_parts(prefix, prefix_length), expected)) {
+        return false;
+    }
+    u64 cursor = start + prefix_length;
+    u8 byte = 0;
+    while (cursor < end) {
+        if (buffer_read(buffer, cursor, 1U, &byte) != STATUS_OK) {
+            return false;
+        }
+        if (byte != '=') {
+            return byte == '[';
+        }
+        cursor += 1U;
+    }
+    return false;
+}
 
 /** identify compiler directives and block openers that must remain intact. */
 [[nodiscard]] static bool protected_opener(
@@ -46,6 +94,9 @@ static const ProtectedOpener PROTECTED_OPENERS[] = {
     u64 end,
     ByteSlice language
 ) {
+    if (long_bracket_opener(buffer, start, end, language)) {
+        return true;
+    }
     u8 bytes[4] = { 0 };
     u64 amount = min_u64(sizeof(bytes), end - start);
     if (buffer_read(buffer, start, amount, bytes) != STATUS_OK) {
@@ -375,6 +426,31 @@ typedef struct {
 }
 
 /**
+ * identify selected lines excluded from both toggle decisions and edits.
+ *
+ * @param buffer source buffer, must not be null.
+ * @param start start byte of the line.
+ * @param indent first nonblank byte in the line.
+ * @param end content end of the line.
+ * @param rule active comment settings.
+ * @return true when fixed-form continuation or block-opener rules exclude the line.
+ */
+[[nodiscard]] static bool line_skipped(
+    const Buffer* buffer,
+    u64 start,
+    u64 indent,
+    u64 end,
+    LineComment rule
+) {
+    ByteSlice path = buffer_file_path(buffer);
+    const bool fixed_form =
+        rule.fixed_fortran
+        && (slice_ends_with(path, SLICE_LIT(".f")) || slice_ends_with(path, SLICE_LIT(".for")));
+    return (fixed_form && indent - start == 5U)
+           || protected_opener(buffer, indent, end, rule.language);
+}
+
+/**
  * stages an insertion or removal for one nonblank line using its original coordinates.
  *
  * @param buffer source buffer, must not be null.
@@ -405,14 +481,7 @@ typedef struct {
     if (status != STATUS_OK || indent == end) {
         return status;
     }
-    ByteSlice path = buffer_file_path(buffer);
-    bool fixed_form =
-        rule.fixed_fortran
-        && (slice_ends_with(path, SLICE_LIT(".f")) || slice_ends_with(path, SLICE_LIT(".for")));
-    if (fixed_form && indent - start == 5U) {
-        return STATUS_OK;
-    }
-    if (protected_opener(buffer, indent, end, rule.language)) {
+    if (line_skipped(buffer, start, indent, end, rule)) {
         return STATUS_OK;
     }
     bool commented = false;
@@ -957,7 +1026,7 @@ typedef struct {
             status = line_indent(slot->buf, start, end, &indent);
         }
         bool has_text = status == STATUS_OK && indent < end;
-        if (has_text && !protected_opener(slot->buf, indent, end, language)) {
+        if (has_text && !line_skipped(slot->buf, start, indent, end, rule)) {
             status = line_commented(slot->buf, indent, end, rule, &commented);
             all_commented = all_commented && commented;
         }

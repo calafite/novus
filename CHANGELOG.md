@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep `:wq` scoped to the original split and buffer when save callbacks change focus, and preserve
+  long Lua and CMake comment openers while toggling ordinary bracket-prefixed comments.
+- Ignore fixed-form Fortran continuation records when deciding whether selected comments should be
+  removed.
+
 ## [0.3.1] - 2026-12-30
 
 ### Added

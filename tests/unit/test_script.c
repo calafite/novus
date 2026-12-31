@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -680,6 +680,71 @@ static void test_write_callback_close(void) {
     TEST_ASSERT(fs_remove_dir(frame, byte_buffer_slice(dir)) == STATUS_OK);
     byte_buffer_destroy(path);
     byte_buffer_destroy(dir);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/** keep the sibling split open when a save callback closes the original view. */
+static void test_wq_callback_close(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+    ByteBuffer* temp_dir = nullptr;
+    ByteBuffer* path = nullptr;
+    seed_obj_file(frame, &temp_dir, &path);
+    ByteBuffer* command = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &command) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, SLICE_LIT("e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(workspace, frame, byte_buffer_slice(command)) == STATUS_OK);
+    byte_buffer_destroy(command);
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("sp")) == STATUS_OK);
+    TEST_ASSERT(ws_view_count(workspace) == 2U);
+    TEST_ASSERT(
+        ex_exec_line(workspace, frame, SLICE_LIT("eval Novus.on(:buf_saved) { Novus.exec('q') }"))
+        == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("wq")) == STATUS_OK);
+    TEST_ASSERT(ws_view_count(workspace) == 1U);
+    TEST_ASSERT(!ws_quit_requested(workspace));
+    TEST_ASSERT(fs_unlink(frame, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(frame, byte_buffer_slice(temp_dir)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(temp_dir);
+    ws_destroy(workspace);
+    arena_destroy(frame);
+}
+
+/** keep the sibling split open when :wq has no save callback. */
+static void test_wq_no_callback(void) {
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &frame) == STATUS_OK);
+    Workspace* workspace = nullptr;
+    TEST_ASSERT(
+        ws_create(test_allocator(), frame, (WsOpenSpec){ .rows = 12, .cols = 40 }, &workspace)
+        == STATUS_OK
+    );
+    ByteBuffer* temp_dir = nullptr;
+    ByteBuffer* path = nullptr;
+    seed_obj_file(frame, &temp_dir, &path);
+    ByteBuffer* command = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &command) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, SLICE_LIT("e ")) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_append(command, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(workspace, frame, byte_buffer_slice(command)) == STATUS_OK);
+    byte_buffer_destroy(command);
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("sp")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(workspace, frame, SLICE_LIT("wq")) == STATUS_OK);
+    TEST_ASSERT(ws_view_count(workspace) == 1U);
+    TEST_ASSERT(!ws_quit_requested(workspace));
+    TEST_ASSERT(fs_unlink(frame, byte_buffer_slice(path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(frame, byte_buffer_slice(temp_dir)) == STATUS_OK);
+    byte_buffer_destroy(path);
+    byte_buffer_destroy(temp_dir);
     ws_destroy(workspace);
     arena_destroy(frame);
 }
@@ -1752,6 +1817,8 @@ int main(void) {
         { "write_all_callback_close", test_writeall_close },
         { "ctrl_s_callback_close", test_ctrl_s_close },
         { "write_callback_close", test_write_callback_close },
+        { "wq_callback_close", test_wq_callback_close },
+        { "wq_no_callback", test_wq_no_callback },
         { "keymap_map_unmap", test_keymap_map_unmap },
         { "pick_filter_and_select", test_pick_filter_select },
         { "pick_cancel_clean", test_pick_cancel_clean },

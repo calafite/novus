@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-18
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "config/langconf.h"
@@ -650,6 +650,14 @@ static void test_fortran_column_six(void) {
     keys(&fx, ":set syntax fortran<CR>:toggle-comment<CR>");
     FX_TEXT(&fx, "     !+2");
     fx_destroy(&fx);
+    fx_init(&fx, "      ! PRINT *, 2");
+    TEST_ASSERT(
+        buffer_set_path(ws_buffer(fx.ws, fx_view(&fx)->buffer)->buf, SLICE_LIT("main.f"))
+        == STATUS_OK
+    );
+    keys(&fx, ":set syntax fortran<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "      PRINT *, 2");
+    fx_destroy(&fx);
     fx_init(&fx, "     code");
     TEST_ASSERT(
         buffer_set_path(ws_buffer(fx.ws, fx_view(&fx)->buffer)->buf, SLICE_LIT("main.f90"))
@@ -657,6 +665,40 @@ static void test_fortran_column_six(void) {
     );
     keys(&fx, ":set syntax fortran<CR>:toggle-comment<CR>");
     FX_TEXT(&fx, "     ! code");
+    fx_destroy(&fx);
+}
+
+/** uncomment fixed form comments without editing a continuation record. */
+static void test_fortran_mixed(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "     + PRINT *, 1\n      ! PRINT *, 2");
+    TEST_ASSERT(
+        buffer_set_path(ws_buffer(fx.ws, fx_view(&fx)->buffer)->buf, SLICE_LIT("main.f"))
+        == STATUS_OK
+    );
+    keys(&fx, ":set syntax fortran<CR>%:toggle-comment<CR>");
+    FX_TEXT(&fx, "     + PRINT *, 1\n      PRINT *, 2");
+    fx_destroy(&fx);
+}
+
+/** distinguishes ordinary bracket text from real long block openers. */
+static void test_long_comment_openers(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "--[= note");
+    keys(&fx, ":set syntax lua<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "[= note");
+    fx_destroy(&fx);
+    fx_init(&fx, "--[=[ note\nbody\n]=]");
+    keys(&fx, ":set syntax lua<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "--[=[ note\nbody\n]=]");
+    fx_destroy(&fx);
+    fx_init(&fx, "#[= note");
+    keys(&fx, ":set syntax cmake<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "[= note");
+    fx_destroy(&fx);
+    fx_init(&fx, "#[=[ note\nbody\n]=]");
+    keys(&fx, ":set syntax cmake<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "#[=[ note\nbody\n]=]");
     fx_destroy(&fx);
 }
 
@@ -1297,6 +1339,8 @@ static const TestCase CASES[] = {
     { "toggle_comment_julia_block", test_julia_block_toggle },
     { "toggle_comment_cmake_block", test_cmake_block_toggle },
     { "toggle_comment_fortran_column_six", test_fortran_column_six },
+    { "toggle_comment_long_openers", test_long_comment_openers },
+    { "toggle_comment_fortran_mixed", test_fortran_mixed },
     { "toggle_comment_directives", test_comment_directives },
     { "comment_directive_mixed", test_directive_mixed },
     { "comment_agda_names", test_agda_names },
