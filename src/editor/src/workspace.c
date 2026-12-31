@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-24
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "workspace_internal.h"
 #include "ws_bus.h"
@@ -44,6 +44,7 @@
 #include "selection/motion.h"
 #include "selection/selection.h"
 #include "syntax/lex.h"
+#include "syntax/language_defaults.h"
 #include "syntax/syntax.h"
 #include "term/layout.h"
 #include "text/width.h"
@@ -622,6 +623,17 @@ LayoutConfig ws_buffer_layout(const Workspace* workspace, const BufferSlot* slot
 }
 
 /**
+ * use the configured tab width as a space indentation unit.
+ *
+ * @param slot non-null target buffer slot.
+ */
+static void set_space_indent(BufferSlot* slot) {
+    u32 unit_width = min_u32(slot->indent.tab_width, LANGCONF_UNIT_CAPACITY);
+    slot->indent.unit_len = narrow_u8(unit_width);
+    core_memset(slot->indent.unit, ' ', unit_width);
+}
+
+/**
  * apply language configuration indentation and auto-pair rules onto a buffer slot.
  *
  * @param workspace non-null workspace handle.
@@ -633,12 +645,63 @@ static void apply_lang_opts(Workspace* workspace, BufferSlot* slot) {
     if (ws_buffer_language(workspace, slot, &name)) {
         entry = langconf_find(workspace->langconf, name);
     }
+    slot->pairs = (LangPairs){ 0 };
     if (entry != nullptr) {
-        slot->indent = langconf_entry_indent(entry);
         slot->pairs = langconf_entry_pairs(entry);
-    } else {
-        slot->indent = (LangIndent){ 0 };
-        slot->pairs = (LangPairs){ 0 };
+    }
+    slot->indent = (LangIndent){ 0 };
+    bool explicit_unit = false;
+    const BuiltinLanguage* language = language_defaults_find(name);
+    if (language != nullptr && language->indent_unit != nullptr) {
+        bool valid = langconf_indent_make(
+            &slot->indent, language->tab_width, slice_from_cstr(language->indent_unit)
+        );
+        assert(valid);
+        static_cast(void, valid);
+    }
+    if (entry != nullptr) {
+        LangIndent configured = langconf_entry_indent(entry);
+        if (configured.set) {
+            if (!slot->indent.set) {
+                bool valid = langconf_indent_make(&slot->indent, 4U, SLICE_LIT("    "));
+                assert(valid);
+                static_cast(void, valid);
+            }
+            if (configured.tab_width_set) {
+                slot->indent.tab_width = configured.tab_width;
+                slot->indent.tab_width_set = true;
+            }
+            if (configured.unit_set) {
+                slot->indent.expandtab = configured.expandtab;
+                slot->indent.unit_len = configured.unit_len;
+                core_memcpy(slot->indent.unit, configured.unit, configured.unit_len);
+                slot->indent.unit_set = true;
+                explicit_unit = true;
+            }
+        }
+    }
+    if (slot->indent.set && workspace->options.tabstop_overridden) {
+        slot->indent.tab_width = workspace->options.layout.tabstop;
+        bool preserve_unit = explicit_unit && workspace->options.tabstop_from_rc;
+        if (slot->indent.expandtab && !preserve_unit) {
+            set_space_indent(slot);
+        }
+    }
+    if (slot->indent.set && workspace->options.expandtab_overridden) {
+        bool was_expandtab = slot->indent.expandtab;
+        bool wants_expandtab = workspace->options.expandtab;
+        bool tab_unit = slot->indent.unit_len == 1U && slot->indent.unit[0] == '\t';
+        bool makefile = slice_eq(name, SLICE_LIT("makefile"));
+        bool preserve_unit =
+            explicit_unit && tab_unit && makefile && workspace->options.expandtab_from_rc;
+        bool convert_to_spaces = !was_expandtab && wants_expandtab && !preserve_unit;
+        slot->indent.expandtab = wants_expandtab && !preserve_unit;
+        if (was_expandtab && !wants_expandtab) {
+            slot->indent.unit_len = 1U;
+            slot->indent.unit[0] = '\t';
+        } else if (convert_to_spaces) {
+            set_space_indent(slot);
+        }
     }
     session_sync_tabstop(workspace->session, slot, ws_buffer_layout(workspace, slot).tabstop);
 }
@@ -743,6 +806,164 @@ static ByteSlice first_line(const Buffer* buffer, u8* scratch) {
 }
 
 /**
+ * find an explicit registry rule match before applying built-in fallbacks.
+ */
+[[nodiscard]] static GrammarId detect_configured_grammar(
+    const Workspace* workspace,
+    ByteSlice path,
+    ByteSlice line
+) {
+    return grammar_detect_explicit(workspace->grammars, path, line);
+}
+
+/**
+ * find a loaded grammar that belongs to the detected built-in language.
+ *
+ * @param workspace active workspace with a grammar registry.
+ * @param language detected built-in language row.
+ * @param path detected file path.
+ * @param line first line, currently unused by grammar lookup.
+ * @return the matching loaded grammar or GRAMMAR_NULL.
+ */
+[[nodiscard]] static GrammarId detect_builtin_grammar(
+    const Workspace* workspace,
+    const BuiltinLanguage* language,
+    ByteSlice path,
+    ByteSlice line
+) {
+    const char* language_name = language->name;
+    if (language->grammar != nullptr) {
+        language_name = language->grammar;
+    }
+    GrammarId language_id = grammar_find(workspace->grammars, slice_from_cstr(language_name));
+    bool language_declared = !grammar_id_is_null(language_id);
+    bool has_extension_rule =
+        language_declared && grammar_ext_rule_matches(workspace->grammars, language_id, path);
+    bool has_explicit_extensions = false;
+    if (language_declared) {
+        has_explicit_extensions = grammar_has_ext_rule(workspace->grammars, language_id);
+    }
+    const BuiltinLanguage* path_language = language_defaults_detect(path, slice_empty());
+    const BuiltinLanguage* line_language = language_defaults_detect(path, line);
+    bool selected_by_shebang = line_language == language && path_language != language;
+    if (has_explicit_extensions) {
+        if (!has_extension_rule) {
+            return GRAMMAR_NULL;
+        }
+    }
+    bool explicit_shebang_missing =
+        grammar_id_is_null(grammar_detect_explicit(workspace->grammars, path, line));
+    bool configured_shebang = language_declared && selected_by_shebang;
+    if (configured_shebang && explicit_shebang_missing) {
+        return GRAMMAR_NULL;
+    }
+    bool is_typescript = slice_eq(slice_from_cstr(language->name), SLICE_LIT("typescript"));
+    bool is_tsx_path = slice_ends_with(path, SLICE_LIT(".tsx"));
+    if (is_typescript && is_tsx_path) {
+        GrammarId tsx = grammar_find(workspace->grammars, SLICE_LIT("tsx"));
+        bool limited = !grammar_id_is_null(tsx) && grammar_has_ext_rule(workspace->grammars, tsx);
+        if (limited && !grammar_ext_rule_matches(workspace->grammars, tsx, path)) {
+            tsx = GRAMMAR_NULL;
+        }
+        if (!grammar_id_is_null(tsx) && grammar_lang_is_loaded(workspace->grammars, tsx)) {
+            return tsx;
+        }
+    }
+    const char* grammar_name = language->name;
+    if (language->grammar != nullptr) {
+        grammar_name = language->grammar;
+    }
+    GrammarId grammar = grammar_find(workspace->grammars, slice_from_cstr(grammar_name));
+    bool grammar_has_extension =
+        !grammar_id_is_null(grammar) && grammar_has_ext_rule(workspace->grammars, grammar);
+    bool grammar_extension_matches = false;
+    if (!grammar_id_is_null(grammar)) {
+        grammar_extension_matches = grammar_ext_rule_matches(workspace->grammars, grammar, path);
+    }
+    bool grammar_extension_rejected = grammar_has_extension;
+    if (grammar_extension_matches) {
+        grammar_extension_rejected = false;
+    }
+    if (!grammar_id_is_null(grammar) && grammar_extension_rejected) {
+        return GRAMMAR_NULL;
+    }
+    if (!grammar_id_is_null(grammar) && grammar_lang_is_loaded(workspace->grammars, grammar)) {
+        return grammar;
+    }
+    return GRAMMAR_NULL;
+}
+
+/**
+ * select a loaded grammar when the built-in language matched only by shebang.
+ *
+ * @param workspace active workspace with a grammar registry.
+ * @param language built-in language selected by the first line.
+ * @param path detected file path.
+ * @param line first line of the file.
+ * @return loaded grammar for the shebang language, or GRAMMAR_NULL.
+ */
+[[nodiscard]] static GrammarId detect_shebang_grammar(
+    const Workspace* workspace,
+    const BuiltinLanguage* language,
+    ByteSlice path,
+    ByteSlice line
+) {
+    const BuiltinLanguage* path_language = language_defaults_detect(path, slice_empty());
+    const BuiltinLanguage* line_language = language_defaults_detect(path, line);
+    if (path_language == language || line_language != language) {
+        return GRAMMAR_NULL;
+    }
+    GrammarId explicit = grammar_detect_explicit(workspace->grammars, path, line);
+    if (!grammar_id_is_null(explicit)) {
+        if (grammar_lang_is_loaded(workspace->grammars, explicit)) {
+            return explicit;
+        }
+        return GRAMMAR_NULL;
+    }
+    const char* grammar_name = language->name;
+    if (language->grammar != nullptr) {
+        grammar_name = language->grammar;
+    }
+    GrammarId grammar = grammar_find(workspace->grammars, slice_from_cstr(grammar_name));
+    bool limited =
+        !grammar_id_is_null(grammar) && grammar_has_ext_rule(workspace->grammars, grammar);
+    bool extension_matches = false;
+    if (!grammar_id_is_null(grammar)) {
+        extension_matches = grammar_ext_rule_matches(workspace->grammars, grammar, path);
+    }
+    if (limited && !extension_matches) {
+        return GRAMMAR_NULL;
+    }
+    if (grammar_id_is_null(grammar)) {
+        return GRAMMAR_NULL;
+    }
+    if (grammar_has_explicit_rules(workspace->grammars, grammar, GRAMMAR_RULE_SHEBANG)) {
+        return GRAMMAR_NULL;
+    }
+    if (!grammar_id_is_null(grammar) && grammar_lang_is_loaded(workspace->grammars, grammar)) {
+        return grammar;
+    }
+    return GRAMMAR_NULL;
+}
+
+[[nodiscard]] static ByteSlice builtin_language_name(const BuiltinLanguage* language);
+
+/**
+ * store a language identity in the buffer slot so registry growth cannot invalidate it.
+ *
+ * @param slot non-null buffer slot owning the language name.
+ * @param name language name, at most the grammar name limit.
+ */
+void ws_set_buffer_language(BufferSlot* slot, ByteSlice name) {
+    assert(name.len <= GRAMMAR_NAME_MAX);
+    core_memset(slot->language_name, 0, sizeof(slot->language_name));
+    if (name.len > 0U) {
+        core_memcpy(slot->language_name, name.ptr, name.len);
+    }
+    slot->language_name_len = narrow_u8(name.len);
+}
+
+/**
  * resolve the configuration language name for a buffer slot when known.
  *
  * @param workspace non-null workspace handle.
@@ -752,25 +973,28 @@ static ByteSlice first_line(const Buffer* buffer, u8* scratch) {
  */
 bool ws_buffer_language(const Workspace* workspace, const BufferSlot* slot, ByteSlice* out_name) {
     assert(workspace != nullptr);
-    if (grammar_parse_is_active(slot->gparse)) {
-        *out_name = grammar_lang_name(workspace->grammars, grammar_parse_lang(slot->gparse));
+    if (slot->language_name_len > 0U) {
+        *out_name = slice_from_parts(slot->language_name, slot->language_name_len);
         return true;
     }
-    if (!slot->syntax_overridden && buffer_file_path(slot->buf).len > 0) {
-        u8 head[GRAMMAR_SHEBANG_LINE_MAX];
-        ByteSlice line = first_line(slot->buf, head);
-        GrammarId id =
-            grammar_detect_declared(workspace->grammars, buffer_file_path(slot->buf), line);
-        if (!grammar_id_is_null(id)) {
-            *out_name = grammar_lang_name(workspace->grammars, id);
-            return true;
-        }
+    if (grammar_parse_is_active(slot->gparse)) {
+        ByteSlice grammar_name =
+            grammar_lang_name(workspace->grammars, grammar_parse_lang(slot->gparse));
+        *out_name = grammar_name;
+        return true;
     }
     if (syntax_cache_kind(slot->syntax) != LEXER_PLAIN) {
         *out_name = lexer_name(syntax_cache_kind(slot->syntax));
         return true;
     }
     return false;
+}
+
+/**
+ * return the stable configuration name for a built-in language record.
+ */
+[[nodiscard]] static ByteSlice builtin_language_name(const BuiltinLanguage* language) {
+    return slice_from_cstr(language->name);
 }
 
 /**
@@ -783,17 +1007,17 @@ bool ws_buffer_language(const Workspace* workspace, const BufferSlot* slot, Byte
  */
 bool ws_path_language(const Workspace* workspace, ByteSlice path, ByteSlice* out_name) {
     assert(workspace != nullptr);
-    const GrammarId grammar = grammar_detect_declared(workspace->grammars, path, slice_empty());
-    if (!grammar_id_is_null(grammar)) {
-        *out_name = grammar_lang_name(workspace->grammars, grammar);
+    GrammarId configured = detect_configured_grammar(workspace, path, slice_empty());
+    if (!grammar_id_is_null(configured)) {
+        *out_name = grammar_lang_name(workspace->grammars, configured);
         return true;
     }
-    const LexerKind kind = lexer_detect(path, slice_empty());
-    if (kind == LEXER_PLAIN) {
-        return false;
+    const BuiltinLanguage* language = language_defaults_detect(path, slice_empty());
+    if (language != nullptr) {
+        *out_name = builtin_language_name(language);
+        return true;
     }
-    *out_name = lexer_name(kind);
-    return true;
+    return false;
 }
 
 /**
@@ -807,10 +1031,67 @@ bool ws_path_language(const Workspace* workspace, ByteSlice path, ByteSlice* out
 static ExecStatus detect_syntax(Workspace* workspace, BufferSlot* slot, ByteSlice path) {
     u8 head[GRAMMAR_SHEBANG_LINE_MAX];
     ByteSlice line = first_line(slot->buf, head);
-    GrammarId grammar = grammar_detect(workspace->grammars, path, line);
+    const BuiltinLanguage* language = language_defaults_detect(path, line);
+    GrammarId explicit = grammar_detect_explicit(workspace->grammars, path, line);
+    GrammarId declared = grammar_detect_declared(workspace->grammars, path, line);
+    GrammarId grammar = GRAMMAR_NULL;
     LexerKind kind = LEXER_PLAIN;
-    if (grammar_id_is_null(grammar)) {
-        kind = syntax_detect(slot->buf, path);
+    if (!grammar_id_is_null(explicit)) {
+        ws_set_buffer_language(slot, grammar_lang_name(workspace->grammars, explicit));
+        ByteSlice explicit_name = grammar_lang_name(workspace->grammars, explicit);
+        bool is_typescript = slice_eq(explicit_name, SLICE_LIT("typescript"));
+        bool is_tsx_path = slice_ends_with(path, SLICE_LIT(".tsx"));
+        if (is_typescript && is_tsx_path) {
+            GrammarId tsx = grammar_find(workspace->grammars, SLICE_LIT("tsx"));
+            bool limited =
+                !grammar_id_is_null(tsx) && grammar_has_ext_rule(workspace->grammars, tsx);
+            bool matches = !grammar_id_is_null(tsx);
+            if (matches && limited) {
+                matches = grammar_ext_rule_matches(workspace->grammars, tsx, path);
+            }
+            if (matches && grammar_lang_is_loaded(workspace->grammars, tsx)) {
+                grammar = tsx;
+            }
+        }
+        if (grammar_id_is_null(grammar) && grammar_lang_is_loaded(workspace->grammars, explicit)) {
+            grammar = explicit;
+        }
+        if (grammar_id_is_null(grammar)) {
+            const BuiltinLanguage* explicit_language = language_defaults_find(explicit_name);
+            if (explicit_language == nullptr) {
+                explicit_language =
+                    language_defaults_find(grammar_lang_name(workspace->grammars, explicit));
+            }
+            if (explicit_language != nullptr) {
+                kind = explicit_language->lexer;
+            } else if (language != nullptr) {
+                kind = language->lexer;
+            }
+        }
+    } else if (language != nullptr) {
+        ws_set_buffer_language(slot, builtin_language_name(language));
+        kind = language->lexer;
+        grammar = detect_builtin_grammar(workspace, language, path, line);
+        if (grammar_id_is_null(grammar)) {
+            grammar = detect_shebang_grammar(workspace, language, path, line);
+        }
+    } else if (!grammar_id_is_null(declared)) {
+        ws_set_buffer_language(slot, grammar_lang_name(workspace->grammars, declared));
+        if (grammar_lang_is_loaded(workspace->grammars, declared)) {
+            grammar = declared;
+        }
+    } else {
+        grammar = grammar_detect(workspace->grammars, path, line);
+        if (!grammar_id_is_null(grammar)) {
+            ws_set_buffer_language(slot, grammar_lang_name(workspace->grammars, grammar));
+        } else {
+            kind = syntax_detect(slot->buf, path);
+            ByteSlice name = slice_empty();
+            if (kind != LEXER_PLAIN) {
+                name = lexer_name(kind);
+            }
+            ws_set_buffer_language(slot, name);
+        }
     }
     return ws_set_language(workspace, slot, grammar, kind);
 }
@@ -1065,7 +1346,17 @@ static void hint_missing_grammar(Workspace* workspace, const BufferSlot* slot, B
     }
     u8 head[GRAMMAR_SHEBANG_LINE_MAX];
     ByteSlice line = first_line(slot->buf, head);
-    const GrammarSpec* spec = grammar_catalog_match(path, line);
+    GrammarId explicit = grammar_detect_explicit(workspace->grammars, path, line);
+    if (!grammar_id_is_null(explicit)) {
+        return;
+    }
+    const BuiltinLanguage* language = language_defaults_detect(path, line);
+    const GrammarSpec* spec = nullptr;
+    if (language != nullptr && language->grammar != nullptr) {
+        spec = grammar_catalog_find(slice_from_cstr(language->grammar));
+    } else if (language == nullptr) {
+        spec = grammar_catalog_match(path, line);
+    }
     if (spec == nullptr) {
         return;
     }
@@ -1297,6 +1588,91 @@ static ExecStatus open_reload_buf(
 }
 
 /**
+ * release an unattached replacement buffer and its parser state.
+ *
+ * @param replacement replacement slot whose resources are owned by the caller.
+ */
+static void reload_discard(BufferSlot* replacement) {
+    session_detach_obs(replacement);
+    syntax_cache_destroy(replacement->syntax);
+    grammar_parse_destroy(replacement->gparse);
+    byte_buffer_destroy(replacement->real_path);
+    buffer_destroy(replacement->buf);
+    *replacement = (BufferSlot){ 0 };
+}
+
+/**
+ * prepare replacement contents, language state, and observers before publication.
+ *
+ * @param workspace active workspace.
+ * @param identity stable identity copied from the live buffer.
+ * @param scratch scratch arena for disk path resolution.
+ * @param path file path to reopen.
+ * @param replacement receives owned resources on success.
+ * @return success or an error while the live buffer remains untouched.
+ */
+[[nodiscard]] static ExecStatus reload_prepare(
+    Workspace* workspace,
+    u64 identity,
+    Arena* scratch,
+    ByteSlice path,
+    BufferSlot* replacement
+) {
+    *replacement = (BufferSlot){ .identity = identity };
+    ExecStatus status =
+        open_reload_buf(workspace, scratch, path, &replacement->buf, &replacement->real_path);
+    if (status == STATUS_OK) {
+        status = syntax_cache_create(workspace->allocator, LEXER_PLAIN, &replacement->syntax);
+    }
+    if (status == STATUS_OK) {
+        status = grammar_parse_create(workspace->allocator, &replacement->gparse);
+    }
+    if (status == STATUS_OK) {
+        status = detect_syntax(workspace, replacement, path);
+    }
+    if (status == STATUS_OK) {
+        status = session_attach_obs(replacement, workspace->grammars);
+    }
+    if (status != STATUS_OK) {
+        reload_discard(replacement);
+    }
+    return status;
+}
+
+/**
+ * publish prepared resources into the live slot and destroy its old state.
+ *
+ * @param slot live buffer slot receiving the prepared state.
+ * @param replacement prepared resources transferred into the live slot.
+ */
+static void reload_publish(BufferSlot* slot, BufferSlot* replacement) {
+    session_detach_obs(slot);
+    buffer_destroy(slot->buf);
+    byte_buffer_destroy(slot->real_path);
+    syntax_cache_destroy(slot->syntax);
+    grammar_parse_destroy(slot->gparse);
+    slot->buf = replacement->buf;
+    slot->real_path = replacement->real_path;
+    slot->syntax = replacement->syntax;
+    slot->gparse = replacement->gparse;
+    slot->syntax_obs = replacement->syntax_obs;
+    slot->grammar_obs = replacement->grammar_obs;
+    slot->syntax_attached = replacement->syntax_attached;
+    slot->grammar_attached = replacement->grammar_attached;
+    ws_set_buffer_language(
+        slot, slice_from_parts(replacement->language_name, replacement->language_name_len)
+    );
+    slot->indent = replacement->indent;
+    slot->pairs = replacement->pairs;
+    replacement->buf = nullptr;
+    replacement->real_path = nullptr;
+    replacement->syntax = nullptr;
+    replacement->gparse = nullptr;
+    replacement->syntax_attached = false;
+    replacement->grammar_attached = false;
+}
+
+/**
  * reload a buffer's contents from disk and reattach observers to the new buffer handle.
  *
  * @param workspace non-null workspace handle.
@@ -1324,27 +1700,19 @@ static ExecStatus open_reload_buf(
     bool was_dirty = ws_buffer_dirty(workspace, id);
     ByteSlice path_copy = slice_empty();
     TRY(arena_copy_slice(scratch, buffer_file_path(slot->buf), &path_copy));
-    Buffer* next = nullptr;
-    ByteBuffer* real = nullptr;
-    TRY(open_reload_buf(workspace, scratch, path_copy, &next, &real));
+    BufferSlot replacement = { 0 };
+    TRY(reload_prepare(workspace, slot->identity, scratch, path_copy, &replacement));
     const ExecStatus identity_status = session_refresh_identity(workspace->session, id);
     if (identity_status != STATUS_OK) {
-        buffer_destroy(next);
-        byte_buffer_destroy(real);
+        reload_discard(&replacement);
         return identity_status;
     }
     job_cancel_buffer(workspace, id);
     filter_cancel_buffer(workspace, id);
     lsp_detach_buffer(workspace->lsp, id.raw);
-    session_detach_obs(slot);
-    buffer_destroy(slot->buf);
-    byte_buffer_destroy(slot->real_path);
-    slot->buf = next;
-    slot->real_path = real;
-    syntax_cache_reset(slot->syntax);
-    grammar_parse_reset(slot->gparse);
+    reload_publish(slot, &replacement);
+    slot->syntax_overridden = false;
     picker_preview_clear(workspace->picker.preview);
-    TRY(session_attach_obs(slot, workspace->grammars));
     for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
          view_id = ws_next_view(workspace, view_id)) {
         if (buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id)) {

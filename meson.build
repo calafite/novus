@@ -246,6 +246,7 @@ novus_syntax = static_library(
     'novus_syntax',
     [
         'src/syntax/src/state_table.c',
+        'src/syntax/src/language_defaults.c',
         'src/syntax/src/lex.c',
         'src/syntax/src/lex_c.c',
         'src/syntax/src/lex_diff.c',
@@ -878,6 +879,7 @@ test_syntax = executable(
 test_lexers = executable(
     'test_lexers',
     ['tests/unit/test_lexers.c'],
+    c_args: ['-DTEST_SOURCE_DIR="' + meson.project_source_root() + '"'],
     dependencies: [novus_editor_test_dep, novus_core_base_dep, novus_git_dep, novus_text_dep, novus_buffer_dep, novus_regex_dep, novus_selection_dep, novus_syntax_test_dep, novus_grammar_dep, novus_term_dep, novus_ui_dep],
 )
 
@@ -1063,6 +1065,30 @@ if ts_dep.found()
         name_prefix: '',
     )
 
+    tsx_fixture = shared_module(
+        'tsx_fixture',
+        ts_json.get_variable('json_parser_source'),
+        include_directories: ts_json.get_variable('json_parser_inc'),
+        c_args: ['-Dtree_sitter_json=tree_sitter_tsx', '-w'],
+        name_prefix: '',
+    )
+
+    typescript_fixture = shared_module(
+        'typescript_fixture',
+        ts_json.get_variable('json_parser_source'),
+        include_directories: ts_json.get_variable('json_parser_inc'),
+        c_args: ['-Dtree_sitter_json=tree_sitter_typescript', '-w'],
+        name_prefix: '',
+    )
+
+    python_fixture = shared_module(
+        'python_fixture',
+        ts_json.get_variable('json_parser_source'),
+        include_directories: ts_json.get_variable('json_parser_inc'),
+        c_args: ['-Dtree_sitter_json=tree_sitter_python', '-w'],
+        name_prefix: '',
+    )
+
     test_grammar = executable(
         'test_grammar',
         ['tests/unit/test_grammar.c'],
@@ -1115,8 +1141,11 @@ if ts_dep.found()
             ts_json.get_variable('json_parser_source'),
             files('tests/fixtures/json-highlights.scm'),
             go_fixture,
+            tsx_fixture,
+            typescript_fixture,
+            python_fixture,
         ],
-        depends: [go_fixture],
+        depends: [go_fixture, tsx_fixture, typescript_fixture, python_fixture],
         timeout: 120,
         priority: 80,
     )

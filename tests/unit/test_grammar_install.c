@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-07
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
 #include "config/config.h"
@@ -36,6 +36,9 @@ typedef struct {
     const char* parser_c;
     const char* highlights;
     const char* go_fixture;
+    const char* tsx_fixture;
+    const char* typescript_fixture;
+    const char* python_fixture;
 } InstallArgs;
 
 /**
@@ -235,12 +238,16 @@ static void check_catalog_details(void) {
     TEST_ASSERT(ruby->ext_count == 1U);
     TEST_ASSERT(strcmp(ruby->exts[0], "rb") == 0);
     TEST_ASSERT(ruby->shebang_count == 1U);
-    TEST_ASSERT(strcmp(ruby->shebangs[0], "ruby") == 0);
+    TEST_ASSERT(strcmp(ruby->shebangs[0], "ruby*") == 0);
     TEST_ASSERT(grammar_catalog_match(slice_from_cstr("script.rb"), slice_empty()) == ruby);
     TEST_ASSERT(
         grammar_catalog_match(
             slice_from_cstr("script"), slice_from_cstr("#!/usr/bin/env ruby --disable-gems")
         )
+        == ruby
+    );
+    TEST_ASSERT(
+        grammar_catalog_match(slice_from_cstr("script"), slice_from_cstr("#!/usr/bin/env ruby3.2"))
         == ruby
     );
     TEST_ASSERT(
@@ -685,6 +692,132 @@ static void check_autoload_go(const char* go_file) {
     fx_destroy(&fx);
 }
 
+/** verifies a tsx file keeps its editing defaults without a tsx grammar. */
+static void check_tsx_settings(const char* tsx_file) {
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 8, 60);
+    BufferId bid = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(tsx_file), &bid) == STATUS_OK);
+    TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), bid) == STATUS_OK);
+    ConfigLoadSpec spec = {
+        .languages_path = slice_empty(),
+        .rc_path = slice_empty(),
+        .skip_rc = false,
+        .skip_languages = false,
+    };
+    TEST_ASSERT(config_load(config_bridge_port(fx.ws), fx.frame, &spec) == STATUS_OK);
+    const BufferSlot* slot = ws_buffer(fx.ws, bid);
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(fx.ws, slot, &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("typescript")));
+    TEST_ASSERT(grammar_parse_is_active(slot->gparse));
+    TEST_ASSERT(ws_buffer_expandtab(fx.ws, slot));
+    TEST_ASSERT(ws_indent_width(fx.ws, slot, 4U) == 4U);
+    keys(&fx, ":set syntax tsx<CR>");
+    TEST_ASSERT(ws_buffer_language(fx.ws, slot, &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("typescript")));
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "// {\"k\": 9}\n");
+    fx_destroy(&fx);
+}
+
+/** verifies a tsx file falls back to a loaded typescript grammar. */
+static void check_tsx_fallback(const char* tsx_file) {
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 8, 60);
+    BufferId bid = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(tsx_file), &bid) == STATUS_OK);
+    TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), bid) == STATUS_OK);
+    ConfigLoadSpec spec = {
+        .languages_path = slice_empty(),
+        .rc_path = slice_empty(),
+        .skip_rc = false,
+        .skip_languages = false,
+    };
+    TEST_ASSERT(config_load(config_bridge_port(fx.ws), fx.frame, &spec) == STATUS_OK);
+    GrammarId typescript = grammar_find(fx.ws->grammars, SLICE_LIT("typescript"));
+    TEST_ASSERT(!grammar_id_is_null(typescript));
+    TEST_ASSERT(grammar_lang_is_loaded(fx.ws->grammars, typescript));
+    const BufferSlot* slot = ws_buffer(fx.ws, bid);
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(fx.ws, slot, &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("typescript")));
+    TEST_ASSERT(grammar_parse_is_active(slot->gparse));
+    TEST_ASSERT(grammar_id_eq(grammar_parse_lang(slot->gparse), typescript));
+    fx_destroy(&fx);
+}
+
+/** verifies an explicit rule list blocks an unmatched shebang grammar. */
+static void check_shebang_rule(const char* script_file, const char* toml_file, const char* rules) {
+    write_text_file(toml_file, rules);
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 8, 60);
+    ConfigLoadSpec spec = {
+        .languages_path = slice_from_cstr(toml_file),
+        .rc_path = slice_empty(),
+        .skip_rc = false,
+        .skip_languages = false,
+    };
+    TEST_ASSERT(config_load(config_bridge_port(fx.ws), fx.frame, &spec) == STATUS_OK);
+    GrammarId python = grammar_find(fx.ws->grammars, SLICE_LIT("python"));
+    TEST_ASSERT(!grammar_id_is_null(python));
+    TEST_ASSERT(grammar_lang_is_loaded(fx.ws->grammars, python));
+    BufferId bid = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(script_file), &bid) == STATUS_OK);
+    TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), bid) == STATUS_OK);
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(fx.ws, ws_buffer(fx.ws, bid), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("python")));
+    TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, bid)->gparse));
+    fx_destroy(&fx);
+}
+
+/** verifies an unmatched extension override leaves the tsx grammar available. */
+static void check_tsx_extension_limit(const char* tsx_file) {
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 8, 60);
+    BufferId bid = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(tsx_file), &bid) == STATUS_OK);
+    TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), bid) == STATUS_OK);
+    ConfigLoadSpec spec = {
+        .languages_path = slice_empty(),
+        .rc_path = slice_empty(),
+        .skip_rc = false,
+        .skip_languages = false,
+    };
+    TEST_ASSERT(config_load(config_bridge_port(fx.ws), fx.frame, &spec) == STATUS_OK);
+    BufferSlot* slot = ws_buffer(fx.ws, bid);
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(fx.ws, slot, &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("typescript")));
+    TEST_ASSERT(!grammar_parse_is_active(slot->gparse));
+    fx_destroy(&fx);
+}
+
+/** verifies a configured extension keeps its built-in lexer without a grammar. */
+static void check_custom_builtin_lexer(const char* xdg) {
+    char source[512];
+    char config[512];
+    TEST_ASSERT(snprintf(source, sizeof(source), "%s/main.zsrc", xdg) > 0);
+    TEST_ASSERT(snprintf(config, sizeof(config), "%s/novus/languages.toml", xdg) > 0);
+    write_text_file(source, "const value = 1;\n");
+    write_text_file(config, "[[language]]\nname = \"zig\"\nextensions = [\"zsrc\"]\n");
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 8, 60);
+    ConfigLoadSpec spec = {
+        .languages_path = slice_from_cstr(config),
+        .rc_path = slice_empty(),
+        .skip_rc = false,
+        .skip_languages = false,
+    };
+    TEST_ASSERT(config_load(config_bridge_port(fx.ws), fx.frame, &spec) == STATUS_OK);
+    BufferId id = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(source), &id) == STATUS_OK);
+    TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), id) == STATUS_OK);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_ZIG);
+    fx_destroy(&fx);
+}
+
 /**
  * verify picker reports installed status and custom languages toml maps extra extension.
  *
@@ -725,6 +858,45 @@ static void check_picker_and_toml(const char* gosh_file, const char* toml_file) 
     }
 }
 
+/** verifies tsx fallback and shebang grammar selection with extension overrides. */
+static void check_rule_fallbacks(
+    const InstallArgs* args,
+    const char* xdg,
+    const char* tsx_file,
+    const char* script_file,
+    const char* toml_file
+) {
+    write_text_file(toml_file, "");
+    char cmd[2048];
+    i32 written = snprintf(
+        cmd, sizeof(cmd),
+        "rm -f '%s/novus/grammars/tsx.so' && "
+        "cp '%s' '%s/novus/grammars/typescript.so' && "
+        "mkdir -p '%s/novus/queries/typescript' && "
+        "cp '%s' '%s/novus/queries/typescript/highlights.scm'",
+        xdg, args->typescript_fixture, xdg, xdg, args->highlights, xdg
+    );
+    TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(cmd));
+    run_shell_ok(cmd);
+    check_tsx_fallback(tsx_file);
+
+    written = snprintf(
+        cmd, sizeof(cmd),
+        "cp '%s' '%s/novus/grammars/python.so' && "
+        "mkdir -p '%s/novus/queries/python' && "
+        "cp '%s' '%s/novus/queries/python/highlights.scm'",
+        args->python_fixture, xdg, xdg, args->highlights, xdg
+    );
+    TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(cmd));
+    run_shell_ok(cmd);
+    check_shebang_rule(
+        script_file, toml_file, "[[language]]\nname = \"python\"\nextensions = [\"py\"]\n"
+    );
+    check_shebang_rule(
+        script_file, toml_file, "[[language]]\nname = \"python\"\nshebangs = [\"python-custom\"]\n"
+    );
+}
+
 /**
  * verifies startup loading of an already installed catalog grammar.
  *
@@ -742,31 +914,56 @@ static void test_autoload_catalog(const InstallArgs* args) {
     char cmd[2048];
     i32 written = snprintf(
         cmd, sizeof(cmd),
-        "mkdir -p '%s/novus/grammars' '%s/novus/queries/go' && "
+        "mkdir -p '%s/novus/grammars' '%s/novus/queries/go' '%s/novus/queries/tsx' && "
         "cp '%s' '%s/novus/grammars/go.so' && "
-        "cp '%s' '%s/novus/queries/go/highlights.scm'",
-        xdg, xdg, args->go_fixture, xdg, args->highlights, xdg
+        "cp '%s' '%s/novus/grammars/tsx.so' && "
+        "cp '%s' '%s/novus/queries/go/highlights.scm' && "
+        "cp '%s' '%s/novus/queries/tsx/highlights.scm'",
+        xdg, xdg, xdg, args->go_fixture, xdg, args->tsx_fixture, xdg, args->highlights, xdg,
+        args->highlights, xdg
     );
     TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(cmd));
     run_shell_ok(cmd);
 
     char go_file[512];
+    char tsx_file[512];
     char gosh_file[512];
+    char script_file[512];
     char toml_file[512];
     written = snprintf(go_file, sizeof(go_file), "%s/main.go", xdg);
     TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(go_file));
     written = snprintf(gosh_file, sizeof(gosh_file), "%s/alt.gosh", xdg);
     TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(gosh_file));
-    written = snprintf(toml_file, sizeof(toml_file), "%s/custom.toml", xdg);
+    written = snprintf(script_file, sizeof(script_file), "%s/run.local", xdg);
+    TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(script_file));
+    written = snprintf(tsx_file, sizeof(tsx_file), "%s/view.tsx", xdg);
+    TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(tsx_file));
+    written = snprintf(toml_file, sizeof(toml_file), "%s/novus/languages.toml", xdg);
     TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(toml_file));
     write_text_file(go_file, "{\"k\": 9}\n");
+    write_text_file(tsx_file, "{\"k\": 9}\n");
     write_text_file(gosh_file, "{\"x\": 7}\n");
-    write_text_file(toml_file, "[[language]]\nname = \"go\"\nextensions = [\"go\", \"gosh\"]\n");
+    write_text_file(script_file, "#!/usr/bin/env python3\nprint('ok')\n");
+    write_text_file(
+        toml_file, "[[language]]\nname = \"go\"\nextensions = [\"go\", \"gosh\"]\n"
+                   "[[language]]\nname = \"typescript\"\n"
+                   "extensions = [\"ts\", \"tsx\", \"mts\", \"cts\"]\n"
+                   "indent = { unit = \"    \", tab_width = 4 }\n"
+    );
 
     TEST_ASSERT(setenv("XDG_CONFIG_HOME", xdg, 1) == 0);
     check_autoload_skipped();
     check_autoload_go(go_file);
+    check_tsx_settings(tsx_file);
     check_picker_and_toml(gosh_file, toml_file);
+    write_text_file(
+        toml_file, "[[language]]\nname = \"typescript\"\nextensions = [\"ts\"]\n"
+                   "[[language]]\nname = \"tsx\"\nextensions = [\"template\"]\n"
+                   "indent = { unit = \"    \", tab_width = 4 }\n"
+    );
+    check_tsx_extension_limit(tsx_file);
+    check_custom_builtin_lexer(xdg);
+    check_rule_fallbacks(args, xdg, tsx_file, script_file, toml_file);
     TEST_ASSERT(unsetenv("XDG_CONFIG_HOME") == 0);
 
     remove_tree(xdg);
@@ -780,6 +977,8 @@ typedef struct {
     char c_path[512];
     char go_path[512];
     char rs2_path[512];
+    char ruby_path[512];
+    char docker_path[512];
 } HintPaths;
 
 /**
@@ -795,12 +994,18 @@ static void make_hint_files(const char* work_dir, HintPaths* paths) {
     TEST_ASSERT(snprintf(paths->c_path, sizeof(paths->c_path), "%s/main.c", work_dir) > 0);
     TEST_ASSERT(snprintf(paths->go_path, sizeof(paths->go_path), "%s/main.go", work_dir) > 0);
     TEST_ASSERT(snprintf(paths->rs2_path, sizeof(paths->rs2_path), "%s/lib.html", work_dir) > 0);
+    TEST_ASSERT(snprintf(paths->ruby_path, sizeof(paths->ruby_path), "%s/run_ruby", work_dir) > 0);
+    TEST_ASSERT(
+        snprintf(paths->docker_path, sizeof(paths->docker_path), "%s/Dockerfile", work_dir) > 0
+    );
     write_text_file(paths->rs_path, "fn main() {}\n");
     write_text_file(paths->py_path, "#!/usr/bin/env python3\nprint(1)\n");
     write_text_file(paths->txt_path, "hello\n");
     write_text_file(paths->c_path, "int main(void) { return 0; }\n");
     write_text_file(paths->go_path, "{\"k\": 1}\n");
     write_text_file(paths->rs2_path, "pub fn x() {}\n");
+    write_text_file(paths->ruby_path, "#!/usr/bin/env ruby3.2\nputs 'ok'\n");
+    write_text_file(paths->docker_path, "#!/usr/bin/env ruby3.2\nFROM scratch\n");
 }
 
 /**
@@ -836,6 +1041,15 @@ static void test_onboarding_hint(const InstallArgs* args) {
     fx.ws->msg_log->message_len = 0;
     TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(paths.py_path), &id) == STATUS_OK);
     TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PYTHON);
+    TEST_ASSERT(fx.ws->msg_log->message_len == 0);
+
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(paths.ruby_path), &id) == STATUS_OK);
+    TEST_ASSERT(fx_message_is(&fx, "no grammar for ruby; run :grammar-install ruby"));
+
+    fx.ws->msg_log->message_len = 0;
+    TEST_ASSERT(
+        ws_open_file(fx.ws, fx.frame, slice_from_cstr(paths.docker_path), &id) == STATUS_OK
+    );
     TEST_ASSERT(fx.ws->msg_log->message_len == 0);
 
     char cmd[600];
@@ -890,8 +1104,12 @@ static const InstallCase CASES[] = {
  * returns zero when every case succeeds, or a usage error for invalid arguments.
  */
 int main(int argc, char** argv) {
-    if (argc != 4) {
-        fprintf(stderr, "usage: test_grammar_install <parser.c> <highlights.scm> <go_fixture>\n");
+    if (argc != 7) {
+        fprintf(
+            stderr,
+            "usage: test_grammar_install <parser.c> <highlights.scm> <go_fixture> <tsx_fixture> "
+            "<typescript_fixture> <python_fixture>\n"
+        );
         return 2;
     }
     grammar_runtime_init();
@@ -899,6 +1117,9 @@ int main(int argc, char** argv) {
         .parser_c = argv[1],
         .highlights = argv[2],
         .go_fixture = argv[3],
+        .tsx_fixture = argv[4],
+        .typescript_fixture = argv[5],
+        .python_fixture = argv[6],
     };
     u32 count = static_cast(u32, sizeof(CASES) / sizeof(CASES[0]));
     for (u32 i = 0; i < count; i += 1U) {

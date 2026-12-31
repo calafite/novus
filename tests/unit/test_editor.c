@@ -4,6 +4,7 @@
  * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
+#include "config/langconf.h"
 #include "core/fs.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -17,6 +18,7 @@
 #include "editor_test_util.h"
 #include "test_harness.h"
 
+#include <stdio.h>
 #include <sys/stat.h>
 
 /** retain the complete recovery filename in status and history. */
@@ -528,6 +530,215 @@ static void test_comment_prefix(void) {
     fx_destroy(&fx);
 }
 
+/** checks the default Go comment prefix and undo. */
+static void test_comment_go(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "package main");
+    keys(&fx, ":set syntax go<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "// package main");
+    keys(&fx, "u");
+    FX_TEXT(&fx, "package main");
+    fx_destroy(&fx);
+}
+
+/** checks javascript line comments can be toggled in both directions. */
+static void test_comment_javascript(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "const value = 1;");
+    keys(&fx, ":set syntax javascript<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "// const value = 1;");
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "const value = 1;");
+    fx_destroy(&fx);
+}
+
+/** checks typescript line comments are available without configuration. */
+static void test_comment_typescript(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "let value: number = 1;");
+    keys(&fx, ":set syntax typescript<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "// let value: number = 1;");
+    fx_destroy(&fx);
+}
+
+/** checks lua comments can be toggled without configuration. */
+static void test_comment_lua(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "local value = 1");
+    keys(&fx, ":set syntax lua<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "-- local value = 1");
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "local value = 1");
+    fx_destroy(&fx);
+}
+
+/** checks lua double-hyphen comments without a separator toggle normally. */
+static void test_comment_lua_todo(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "--TODO");
+    keys(&fx, ":set syntax lua<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "TODO");
+    fx_destroy(&fx);
+}
+
+/** preserves a mysql unary-minus expression while toggling a selected sql line. */
+static void test_sql_dash(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "--balance AS n");
+    keys(&fx, ":set syntax sql<CR>");
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "-- --balance AS n");
+    keys(&fx, "u");
+    FX_TEXT(&fx, "--balance AS n");
+    fx_destroy(&fx);
+    fx_init(&fx, "--");
+    keys(&fx, ":set syntax sql<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "");
+    fx_destroy(&fx);
+}
+
+/** keeps the mysql spacing rule when the sql prefix is configured explicitly. */
+static void test_sql_custom_dash(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "--TODO");
+    keys(&fx, ":set syntax sql<CR>");
+    LangEntry* entry = nullptr;
+    TEST_ASSERT(langconf_entry(fx.ws->langconf, SLICE_LIT("sql"), &entry) == STATUS_OK);
+    langconf_entry_set_comment(entry, SLICE_LIT("--"));
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "-- --TODO");
+    fx_destroy(&fx);
+}
+
+/** leaves markup text visible when a wrapped comment would close at its start. */
+static void test_html_comment_arrow(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "->visible");
+    ws_set_buffer_language(ws_buffer(fx.ws, fx_view(&fx)->buffer), SLICE_LIT("html"));
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "->visible");
+    TEST_ASSERT(fx_message_is(&fx, "markup comment would close inside selected line"));
+    fx_destroy(&fx);
+}
+
+/** preserves an existing Julia block opener when toggled. */
+static void test_julia_block_toggle(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "#= note =#");
+    keys(&fx, ":set syntax julia<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "#= note =#");
+    fx_destroy(&fx);
+}
+
+/** preserves a complete CMake bracket comment opener when toggled. */
+static void test_cmake_block_toggle(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "#[=[ note ]=]");
+    keys(&fx, ":set syntax cmake<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "#[=[ note ]=]");
+    fx_destroy(&fx);
+}
+
+/** leaves a fixed-form Fortran continuation untouched when toggling comments. */
+static void test_fortran_column_six(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "     !+2");
+    TEST_ASSERT(
+        buffer_set_path(ws_buffer(fx.ws, fx_view(&fx)->buffer)->buf, SLICE_LIT("main.f"))
+        == STATUS_OK
+    );
+    keys(&fx, ":set syntax fortran<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "     !+2");
+    fx_destroy(&fx);
+    fx_init(&fx, "     code");
+    TEST_ASSERT(
+        buffer_set_path(ws_buffer(fx.ws, fx_view(&fx)->buffer)->buf, SLICE_LIT("main.f90"))
+        == STATUS_OK
+    );
+    keys(&fx, ":set syntax fortran<CR>:toggle-comment<CR>");
+    FX_TEXT(&fx, "     ! code");
+    fx_destroy(&fx);
+}
+
+/** preserves compiler directives and multiline comment openers while toggling. */
+static void test_comment_directives(void) {
+    static const struct {
+        const char* language;
+        const char* source;
+    } cases[] = {
+        { "pascal", "{$mode objfpc}" },
+        { "pascal", "(*$define X*)" },
+        { "agda", "{-# OPTIONS --safe #-}" },
+        { "julia", "#= note" },
+        { "cmake", "#[[ note ]]" },
+        { "cmake", "#[=[ note ]=]" },
+        { "lua", "--[[ note" },
+        { "lua", "--[==[ note" },
+        { "fortran", "!$omp parallel" },
+    };
+    for (u32 index = 0; index < sizeof(cases) / sizeof(cases[0]); index += 1U) {
+        Fx fx = { 0 };
+        char command[64] = { 0 };
+        int length = snprintf(
+            command, sizeof(command), ":set syntax %s<CR>:toggle-comment<CR>", cases[index].language
+        );
+        TEST_ASSERT(length > 0 && static_cast(usize, length) < sizeof(command));
+        fx_init(&fx, cases[index].source);
+        keys(&fx, command);
+        FX_TEXT(&fx, cases[index].source);
+        fx_destroy(&fx);
+    }
+}
+
+/** skips a directive but still toggles the other selected lines. */
+static void test_directive_mixed(void) {
+    Fx fx = { 0 };
+    fx_init(&fx, "{$mode objfpc}\ncode");
+    keys(&fx, ":set syntax pascal<CR>%:toggle-comment<CR>");
+    FX_TEXT(&fx, "{$mode objfpc}\n// code");
+    keys(&fx, "%:toggle-comment<CR>");
+    FX_TEXT(&fx, "{$mode objfpc}\ncode");
+    fx_destroy(&fx);
+}
+
+/** keeps Agda names that start with dashes when toggling. */
+static void test_agda_names(void) {
+    static const char* const NAMES[] = { "--+ : Set", "--\u2295 : Set", "--> : Set" };
+    for (u32 index = 0; index < sizeof(NAMES) / sizeof(NAMES[0]); index += 1U) {
+        Fx fx = { 0 };
+        fx_init(&fx, NAMES[index]);
+        keys(&fx, ":set syntax agda<CR>:toggle-comment<CR>:toggle-comment<CR>");
+        FX_TEXT(&fx, NAMES[index]);
+        fx_destroy(&fx);
+    }
+}
+
+/** verifies each newly supported language inserts its built-in comment form. */
+static void test_comment_added_languages(void) {
+    static const struct {
+        const char* name;
+        const char* marker;
+    } cases[] = {
+        { "zig", "//" },    { "odin", "//" },   { "cmake", "#" }, { "gleam", "//" },
+        { "julia", "#" },   { "pascal", "//" }, { "agda", "--" }, { "ada", "--" },
+        { "fortran", "!" }, { "scheme", ";" },
+    };
+    for (u32 index = 0; index < sizeof(cases) / sizeof(cases[0]); index += 1U) {
+        Fx fx = { 0 };
+        char command[64] = { 0 };
+        char expected[32] = { 0 };
+        int length = snprintf(command, sizeof(command), ":set syntax %s<CR>", cases[index].name);
+        TEST_ASSERT(length > 0 && static_cast(usize, length) < sizeof(command));
+        length = snprintf(expected, sizeof(expected), "%s sample", cases[index].marker);
+        TEST_ASSERT(length > 0 && static_cast(usize, length) < sizeof(expected));
+        fx_init(&fx, "sample");
+        keys(&fx, command);
+        keys(&fx, ":toggle-comment<CR>");
+        fx_expect_text_at(static_cast(u32, __LINE__), &fx, expected);
+        fx_destroy(&fx);
+    }
+}
+
 /** checks blank CRLF lines remain unchanged during comment toggling. */
 static void test_comment_blank_crlf(void) {
     Fx fx = { 0 };
@@ -600,7 +811,7 @@ static void test_comment_missing(void) {
     FX_TEXT(&fx, "{\"key\": true}");
     TEST_ASSERT(slice_eq(
         slice_from_parts(fx.ws->msg_log->message, fx.ws->msg_log->message_len),
-        slice_from_cstr("no line comment prefix for language")
+        slice_from_cstr("no comment form for language")
     ));
     fx_destroy(&fx);
 }
@@ -1058,57 +1269,73 @@ static void test_editor_pending_fsm(void) {
     TEST_ASSERT(pending == PENDING_NONE);
 }
 
+static const TestCase CASES[] = {
+    { "long_recovery_message", test_long_recovery_message },
+    { "hjkl_and_arrows", test_hjkl_arrows },
+    { "goal_column_survives_vertical_runs", test_goal_column },
+    { "word_motions", test_word_motions },
+    { "find_and_till", test_find_till },
+    { "find_pending_state_and_escape", test_find_pending },
+    { "counts", test_counts },
+    { "goto_prefix", test_goto_prefix },
+    { "goto_visual_rows", test_goto_rows },
+    { "select_mode_extends_and_escapes", test_select_extend },
+    { "select_mode_prefixes_extend", test_select_prefix },
+    { "select_line", test_select_line },
+    { "selection_commands", test_selection_commands },
+    { "multi_selection_motion", test_multi_motion },
+    { "delete_yank_paste", test_delete_yank },
+    { "toggle_comment_adds_prefix", test_comment_prefix },
+    { "toggle_comment_go", test_comment_go },
+    { "toggle_comment_javascript", test_comment_javascript },
+    { "toggle_comment_typescript", test_comment_typescript },
+    { "toggle_comment_lua", test_comment_lua },
+    { "toggle_comment_lua_todo", test_comment_lua_todo },
+    { "toggle_comment_sql_dash", test_sql_dash },
+    { "toggle_comment_sql_custom_dash", test_sql_custom_dash },
+    { "toggle_comment_html_arrow", test_html_comment_arrow },
+    { "toggle_comment_julia_block", test_julia_block_toggle },
+    { "toggle_comment_cmake_block", test_cmake_block_toggle },
+    { "toggle_comment_fortran_column_six", test_fortran_column_six },
+    { "toggle_comment_directives", test_comment_directives },
+    { "comment_directive_mixed", test_directive_mixed },
+    { "comment_agda_names", test_agda_names },
+    { "toggle_comment_added_languages", test_comment_added_languages },
+    { "toggle_comment_blank_crlf_line", test_comment_blank_crlf },
+    { "toggle_comment_exclusive_next_line", test_comment_endpoint },
+    { "toggle_comment_preserves_bare_cr", test_comment_bare_cr },
+    { "toggle_comment_multiselect_undo", test_comment_multi_undo },
+    { "toggle_comment_custom_and_disabled_prefix", test_comment_custom },
+    { "toggle_comment_without_prefix", test_comment_missing },
+    { "delete_at_end_and_empty_buffer", test_delete_edges },
+    { "named_registers", test_named_registers },
+    { "register_prefix_state_and_errors", test_register_prefix },
+    { "write_fifo_reports_regular_file_error", test_write_fifo_message },
+    { "clipboard_register_and_fallback", test_clipboard },
+    { "clipboard_option", test_clipboard_option },
+    { "multi_selection_paste_distribution", test_multi_paste },
+    { "linewise_paste", test_linewise_paste },
+    { "change_enters_insert_in_one_group", test_change_group },
+    { "replace_keeps_line_endings", test_replace_lines },
+    { "indent_and_dedent", test_indent },
+    { "undo_redo_restore_selection_sets", test_undo_selections },
+    { "undo_counts_and_branches", test_undo_branches },
+    { "each_normal_command_is_its_own_group", test_command_groups },
+    { "match_bracket_and_text_objects", test_match_objects },
+    { "text_object_count_nests", test_nested_objects },
+    { "surround_commands_and_undo", test_surround_commands },
+    { "surround_pending_states", test_surround_pending },
+    { "paste_event_ignored_outside_insert", test_paste_outside },
+    { "unbound_key_clears_pending_count", test_unbound_pending },
+    { "keymap_is_rebindable", test_keymap_binding },
+    { "keymap_chord_normalization", test_keymap_chords },
+    { "register_store_and_resolution", test_register_store },
+    { "editor_mode_fsm", test_editor_mode_fsm },
+    { "editor_pending_fsm", test_editor_pending_fsm },
+};
+
 /** runs every registered editor conformance case. */
 int main(void) {
-    static const TestCase cases[] = {
-        { "long_recovery_message", test_long_recovery_message },
-        { "hjkl_and_arrows", test_hjkl_arrows },
-        { "goal_column_survives_vertical_runs", test_goal_column },
-        { "word_motions", test_word_motions },
-        { "find_and_till", test_find_till },
-        { "find_pending_state_and_escape", test_find_pending },
-        { "counts", test_counts },
-        { "goto_prefix", test_goto_prefix },
-        { "goto_visual_rows", test_goto_rows },
-        { "select_mode_extends_and_escapes", test_select_extend },
-        { "select_mode_prefixes_extend", test_select_prefix },
-        { "select_line", test_select_line },
-        { "selection_commands", test_selection_commands },
-        { "multi_selection_motion", test_multi_motion },
-        { "delete_yank_paste", test_delete_yank },
-        { "toggle_comment_adds_prefix", test_comment_prefix },
-        { "toggle_comment_blank_crlf_line", test_comment_blank_crlf },
-        { "toggle_comment_exclusive_next_line", test_comment_endpoint },
-        { "toggle_comment_preserves_bare_cr", test_comment_bare_cr },
-        { "toggle_comment_multiselect_undo", test_comment_multi_undo },
-        { "toggle_comment_custom_and_disabled_prefix", test_comment_custom },
-        { "toggle_comment_without_prefix", test_comment_missing },
-        { "delete_at_end_and_empty_buffer", test_delete_edges },
-        { "named_registers", test_named_registers },
-        { "register_prefix_state_and_errors", test_register_prefix },
-        { "write_fifo_reports_regular_file_error", test_write_fifo_message },
-        { "clipboard_register_and_fallback", test_clipboard },
-        { "clipboard_option", test_clipboard_option },
-        { "multi_selection_paste_distribution", test_multi_paste },
-        { "linewise_paste", test_linewise_paste },
-        { "change_enters_insert_in_one_group", test_change_group },
-        { "replace_keeps_line_endings", test_replace_lines },
-        { "indent_and_dedent", test_indent },
-        { "undo_redo_restore_selection_sets", test_undo_selections },
-        { "undo_counts_and_branches", test_undo_branches },
-        { "each_normal_command_is_its_own_group", test_command_groups },
-        { "match_bracket_and_text_objects", test_match_objects },
-        { "text_object_count_nests", test_nested_objects },
-        { "surround_commands_and_undo", test_surround_commands },
-        { "surround_pending_states", test_surround_pending },
-        { "paste_event_ignored_outside_insert", test_paste_outside },
-        { "unbound_key_clears_pending_count", test_unbound_pending },
-        { "keymap_is_rebindable", test_keymap_binding },
-        { "keymap_chord_normalization", test_keymap_chords },
-        { "register_store_and_resolution", test_register_store },
-        { "editor_mode_fsm", test_editor_mode_fsm },
-        { "editor_pending_fsm", test_editor_pending_fsm },
-    };
-    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
+    test_run_all(CASES, static_cast(u32, sizeof(CASES) / sizeof(CASES[0])));
     return 0;
 }

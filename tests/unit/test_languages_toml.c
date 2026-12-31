@@ -26,6 +26,7 @@
 #include "lsp/lsp.h"
 #include "picker.h"
 #include "selection/selection.h"
+#include "syntax/language_defaults.h"
 #include "test_harness.h"
 #include "workspace_internal.h"
 
@@ -879,7 +880,8 @@ static void test_set_overrides_indent(void) {
     t_open(&env, "a.zz", "a\n");
     TEST_ASSERT(ex(&env, "set tabstop 6") == STATUS_OK);
     TEST_ASSERT(fx_view(&env.fx)->cfg.tabstop == 6);
-    TEST_ASSERT(!fx_slot(&env.fx)->indent.set);
+    TEST_ASSERT(fx_slot(&env.fx)->indent.set);
+    TEST_ASSERT(fx_slot(&env.fx)->indent.tab_width == 6U);
     keys(&env.fx, "i<Tab><Esc>");
     FX_TEXT(&env.fx, "      a\n");
     TEST_ASSERT(ex(&env, "set noexpandtab") == STATUS_OK);
@@ -927,6 +929,24 @@ static void test_fmt_save_external(void) {
     WAIT_UNTIL(&env, file_is(path, "XHELLO\n"));
     FX_TEXT(&env.fx, "XHELLO\n");
     WAIT_UNTIL(&env, format_state_phase(env.fx.ws->fmtsave) == FMTSAVE_IDLE);
+    t_destroy(&env);
+}
+
+/** verifies jsx formatting does not inherit the javascript formatter. */
+static void test_fmt_alias_save(void) {
+    T env = { 0 };
+    t_init(
+        &env,
+        "[[language]]\nname = \"javascript\"\nformat_on_save = true\n"
+        "formatter = { command = \"tr\", args = [\"a-z\", \"A-Z\"] }\n",
+        "language jsx ext tpl\n"
+    );
+    t_open(&env, "page.tpl", "hello\n");
+    char path[400];
+    path_in(&env, path, sizeof(path), "page.tpl");
+    keys(&env.fx, "ix<Esc>");
+    TEST_ASSERT(ex(&env, "w") == STATUS_OK);
+    WAIT_UNTIL(&env, file_is(path, "xhello\n"));
     t_destroy(&env);
 }
 
@@ -1209,14 +1229,14 @@ static void test_reload_reapplies_all(void) {
     t_open(&env, "a.fk", "x\n");
     WAIT_UNTIL(&env, doc_open(&env));
     TEST_ASSERT(count_sub(env.log, "\"method\":\"initialize\"") == 1U);
-    TEST_ASSERT(fx_view(&env.fx)->cfg.tabstop == 2);
+    TEST_ASSERT(fx_view(&env.fx)->cfg.tabstop == 7);
 
     write_file(env.rc, "set tabstop 3\n");
     write_server_toml(&env, "v = 1", "");
     TEST_ASSERT(ex(&env, "config-reload") == STATUS_OK);
     TEST_ASSERT(message_has(&env, "config reloaded"));
     TEST_ASSERT(env.fx.ws->options.layout.tabstop == 3);
-    TEST_ASSERT(fx_view(&env.fx)->cfg.tabstop == 2);
+    TEST_ASSERT(fx_view(&env.fx)->cfg.tabstop == 3);
     TEST_ASSERT(count_sub(env.log, "\"method\":\"initialize\"") == 1U);
 
     write_server_toml(&env, "v = 2", "");
@@ -1783,6 +1803,515 @@ static void test_listed_keys_ok(void) {
     check_keys_accepted("[language_server.s]\n", server, 3U);
 }
 
+/**
+ * verifies rc tab settings override built-in indentation for a cpp file.
+ */
+static void test_rc_cpp_indent(void) {
+    T env = { 0 };
+    t_init(
+        &env, "[[language]]\nname = \"c\"\nindent = { unit = \"  \", tab_width = 2 }\n",
+        "set tabstop 8\nset noexpandtab\n"
+    );
+    t_open(&env, "main.cpp", "int main() {}\n");
+    const BufferSlot* slot = ws_focused_buffer(env.fx.ws);
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, slot, &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("c")));
+    TEST_ASSERT(!ws_buffer_expandtab(env.fx.ws, slot));
+    TEST_ASSERT(ws_buffer_layout(env.fx.ws, slot).tabstop == 8U);
+    TEST_ASSERT(ws_indent_width(env.fx.ws, slot, 8U) == 8U);
+    t_destroy(&env);
+}
+
+/** verifies an rc tabstop preserves a language-specific expanded indent unit. */
+static void test_rc_tabstop_unit(void) {
+    T env = { 0 };
+    t_init(&env, "[[language]]\nname = \"ruby\"\nindent = { unit = \"   \" }\n", "set tabstop 8\n");
+    t_open(&env, "main.rb", "puts 'ok'\n");
+    const BufferSlot* slot = ws_focused_buffer(env.fx.ws);
+    TEST_ASSERT(ws_buffer_expandtab(env.fx.ws, slot));
+    TEST_ASSERT(ws_buffer_layout(env.fx.ws, slot).tabstop == 8U);
+    TEST_ASSERT(ws_indent_width(env.fx.ws, slot, 8U) == 3U);
+    t_destroy(&env);
+}
+
+/** verifies rc expandtab converts a configured tab unit using the tab width. */
+static void test_rc_expandtab_width(void) {
+    T env = { 0 };
+    t_init(
+        &env, "[[language]]\nname = \"c\"\nindent = { unit = \"\\t\" }\n",
+        "set tabstop 8\nset expandtab\n"
+    );
+    t_open(&env, "main.cpp", "int main() {}\n");
+    const BufferSlot* slot = ws_focused_buffer(env.fx.ws);
+    TEST_ASSERT(ws_buffer_expandtab(env.fx.ws, slot));
+    TEST_ASSERT(ws_buffer_layout(env.fx.ws, slot).tabstop == 8U);
+    TEST_ASSERT(ws_indent_width(env.fx.ws, slot, 8U) == 8U);
+    t_destroy(&env);
+}
+
+/** verifies changing expandtab preserves another buffer's existing space unit. */
+static void test_expandtab_space(void) {
+    T env = { 0 };
+    t_init(&env, "[[language]]\nname = \"ruby\"\nindent = { unit = \"   \", tab_width = 8 }\n", "");
+    t_open(&env, "main.rb", "puts 'ok'\n");
+    t_open(&env, "main.js", "const ok = true;\n");
+    TEST_ASSERT(ex(&env, "set expandtab") == STATUS_OK);
+    BufferSlot* slot = nullptr;
+    for (BufferId id = ws_next_buffer(env.fx.ws, BUFFER_NULL); !buffer_id_is_null(id);
+         id = ws_next_buffer(env.fx.ws, id)) {
+        BufferSlot* candidate = ws_buffer(env.fx.ws, id);
+        if (slice_ends_with(buffer_file_path(candidate->buf), SLICE_LIT("main.rb"))) {
+            slot = candidate;
+        }
+    }
+    TEST_ASSERT(slot != nullptr);
+    TEST_ASSERT(ws_buffer_expandtab(env.fx.ws, slot));
+    TEST_ASSERT(ws_indent_width(env.fx.ws, slot, 8U) == 3U);
+    t_destroy(&env);
+}
+
+/**
+ * verifies rc indentation widths are kept beyond the language-unit limit.
+ */
+static void test_rc_wide_indent(void) {
+    T env = { 0 };
+    t_init(&env, "", "set tabstop 16\nset expandtab\n");
+    t_open(&env, "main.cpp", "int main() {}\n");
+    const BufferSlot* slot = ws_focused_buffer(env.fx.ws);
+    TEST_ASSERT(ws_buffer_layout(env.fx.ws, slot).tabstop == 16U);
+    TEST_ASSERT(ws_indent_width(env.fx.ws, slot, 16U) == 16U);
+    t_destroy(&env);
+}
+
+/**
+ * verifies built-in filename rules beat shebangs and ruby scripts use shebangs.
+ */
+static void test_shebang_priority(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "Makefile", "#!/usr/bin/env ruby\nall:\n");
+    ByteSlice name = slice_empty();
+    BufferSlot* slot = ws_focused_buffer(env.fx.ws);
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, slot, &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("makefile")));
+    TEST_ASSERT(slot->indent.unit[0] == '\t');
+    t_open(&env, "run", "#!/usr/bin/env ruby3.2\nputs 'ok'\n");
+    slot = ws_focused_buffer(env.fx.ws);
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, slot, &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("ruby")));
+    t_destroy(&env);
+}
+
+/** verifies reloading a changed shebang refreshes language editing defaults. */
+static void test_reload_shebang(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "run", "#!/usr/bin/env ruby\nputs 'ok'\n");
+    char path[400];
+    path_in(&env, path, sizeof(path), "run");
+    write_file(path, "#!/usr/bin/env python3\nprint('ok')\n");
+    BufferId id = session_focused_view(env.fx.ws->session)->buffer;
+    TEST_ASSERT(ws_reload_buffer(env.fx.ws, id, env.fx.frame, true) == STATUS_OK);
+    BufferSlot* slot = ws_buffer(env.fx.ws, id);
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, slot, &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("python")));
+    TEST_ASSERT(ws_buffer_expandtab(env.fx.ws, slot));
+    TEST_ASSERT(ws_indent_width(env.fx.ws, slot, 4U) == 4U);
+    t_destroy(&env);
+}
+
+/** verifies editing a shebang does not split active language settings. */
+static void test_shebang_edit(void) {
+    T env = { 0 };
+    t_init(&env, "[[language]]\nname = \"nodejs\"\nshebangs = [\"node\"]\ncomment = \";\"\n", "");
+    t_open(&env, "run", "#!/usr/bin/env ruby\nputs 'ok'\n");
+    Buffer* buffer = fx_slot(&env.fx)->buf;
+    TEST_ASSERT(
+        buffer_apply_edit(
+            buffer,
+            (BufferApplySpec){
+                .offset = 0U,
+                .delete_length = strlen("#!/usr/bin/env ruby"),
+                .text = SLICE_LIT("#!/usr/bin/env node"),
+                .pre_selection = slice_empty(),
+                .post_selection = slice_empty(),
+            },
+            nullptr
+        )
+        == STATUS_OK
+    );
+    keys(&env.fx, "j:toggle-comment<CR>");
+    FX_TEXT(&env.fx, "#!/usr/bin/env node\n# puts 'ok'\n");
+    t_destroy(&env);
+}
+
+/** verifies registry growth cannot invalidate a detected buffer language name. */
+static void test_registry_name_ownership(void) {
+    T env = { 0 };
+    t_init(&env, "[[language]]\nname = \"custom0\"\ncomment = \"#\"\n", "");
+    TEST_ASSERT(ex(&env, "language custom0 ext xx0") == STATUS_OK);
+    t_open(&env, "main.xx0", "content\n");
+    TEST_ASSERT(ex(&env, "set syntax off") == STATUS_OK);
+    char command[96];
+    for (u32 index = 0; index < 48U; index += 1U) {
+        test_fmt(command, sizeof(command), "language custom%u ext xx%u", index, index);
+        TEST_ASSERT(ex(&env, command) == STATUS_OK);
+    }
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, ws_focused_buffer(env.fx.ws), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("custom0")));
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "# content\n");
+    t_destroy(&env);
+}
+
+/** verifies reload clears a manual syntax override before language resolution. */
+static void test_reload_custom(void) {
+    T env = { 0 };
+    t_init(&env, "[[language]]\nname = \"custompy\"\nextensions = [\"py\"]\ncomment = \"\"\n", "");
+    t_open(&env, "main.py", "print('ok')\n");
+    TEST_ASSERT(ex(&env, "set syntax off") == STATUS_OK);
+    BufferId id = session_focused_view(env.fx.ws->session)->buffer;
+    TEST_ASSERT(ws_reload_buffer(env.fx.ws, id, env.fx.frame, true) == STATUS_OK);
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, ws_buffer(env.fx.ws, id), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("custompy")));
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "print('ok')\n");
+    t_destroy(&env);
+}
+
+/**
+ * verifies jsx and tsx paths use their javascript and typescript names.
+ */
+static void test_script_path_names(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_path_language(env.fx.ws, SLICE_LIT("view.jsx"), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("javascript")));
+    TEST_ASSERT(ws_path_language(env.fx.ws, SLICE_LIT("view.tsx"), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("typescript")));
+    t_destroy(&env);
+}
+
+/** verifies explicit filename rules override the built-in script identity. */
+static void test_script_explicit_rule(void) {
+    T env = { 0 };
+    t_init(
+        &env, "[[language]]\nname = \"template\"\nfilenames = [\"view.tsx\"]\ncomment = \"\"\n", ""
+    );
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_path_language(env.fx.ws, SLICE_LIT("view.tsx"), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("template")));
+    t_open(&env, "view.tsx", "const value = true;\n");
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, ws_focused_buffer(env.fx.ws), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("template")));
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "const value = true;\n");
+    t_destroy(&env);
+}
+
+/** verifies jsx and tsx use their javascript and typescript settings. */
+static void test_script_settings_aliases(void) {
+    T env = { 0 };
+    t_init(
+        &env,
+        "[[language]]\nname = \"javascript\"\ncomment = \";;\"\n"
+        "indent = { unit = \"    \" }\n"
+        "[[language]]\nname = \"typescript\"\nextensions = [\"tsx\"]\ncomment = \"\"\n"
+        "indent = { unit = \"    \" }\n",
+        ""
+    );
+    t_open(&env, "view.jsx", "const value = true;\n");
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, ws_focused_buffer(env.fx.ws), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("javascript")));
+    TEST_ASSERT(ws_indent_width(env.fx.ws, ws_focused_buffer(env.fx.ws), 4U) == 4U);
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, ";; const value = true;\n");
+    t_open(&env, "view.tsx", "const value = true;\n");
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, ws_focused_buffer(env.fx.ws), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("typescript")));
+    TEST_ASSERT(ws_indent_width(env.fx.ws, ws_focused_buffer(env.fx.ws), 4U) == 4U);
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "const value = true;\n");
+    t_destroy(&env);
+}
+
+/** verifies an explicit syntax change updates comment language settings. */
+static void test_syntax_comment_language(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "main.c", "print('ok')\n");
+    keys(&env.fx, ":set syntax python<CR>:toggle-comment<CR>");
+    FX_TEXT(&env.fx, "# print('ok')\n");
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, ws_focused_buffer(env.fx.ws), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("python")));
+    t_destroy(&env);
+}
+
+/**
+ * verifies changing tabstop refreshes every open buffer without losing make tabs.
+ */
+static void test_make_after_tabstop(void) {
+    T env = { 0 };
+    t_init(
+        &env, "[[language]]\nname = \"makefile\"\nindent = { unit = \"\\t\" }\n", "set expandtab\n"
+    );
+    t_open(&env, "Makefile", "all:\n");
+    keys(&env.fx, ":set tabstop 8<CR>Go<Tab>recipe<Esc>");
+    FX_TEXT(&env.fx, "all:\n\trecipe\n");
+    t_destroy(&env);
+}
+
+/** verifies interactive expandtab converts a make recipe indent to spaces. */
+static void test_make_expandtab(void) {
+    T env = { 0 };
+    t_init(&env, "[[language]]\nname = \"makefile\"\nindent = { unit = \"\\t\" }\n", "");
+    t_open(&env, "Makefile", "all:\n");
+    keys(&env.fx, ":set expandtab<CR>Go<Tab>recipe<Esc>");
+    FX_TEXT(&env.fx, "all:\n    recipe\n");
+    t_destroy(&env);
+}
+
+/**
+ * verifies block-only html comments wrap and unwrap the selected line.
+ */
+static void test_html_block_comment(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "page.html", "<p>hello</p>\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "<!--<p>hello</p>-->\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "<p>hello</p>\n");
+    t_destroy(&env);
+}
+
+/**
+ * verifies an existing block closer prevents ambiguous wrapping.
+ */
+static void test_html_block_close(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "page.html", "value --> text\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "value --> text\n");
+    t_destroy(&env);
+
+    t_init(&env, "", "");
+    t_open(&env, "page.xml", "text-  \n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "text-  \n");
+    t_destroy(&env);
+
+    t_init(&env, "", "");
+    t_open(&env, "page.html", ">hello\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, ">hello\n");
+    t_destroy(&env);
+
+    t_init(&env, "", "");
+    t_open(&env, "page.html", "value --> text\n<p>ok</p>\n");
+    FX_SET(&env.fx, 0, fwd(0, 24));
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "value --> text\n<!--<p>ok</p>-->\n");
+    TEST_ASSERT(fx_message_is(&env.fx, "markup comment would close inside selected line"));
+    t_destroy(&env);
+}
+
+/** verifies a haskell arrow operator is preserved while toggling comments. */
+static void test_haskell_operator(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "main.hs", "do\n  --> second\n");
+    keys(&env.fx, "j:toggle-comment<CR>");
+    FX_TEXT(&env.fx, "do\n  -- --> second\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "do\n  --> second\n");
+    t_open(&env, "unicode.hs", "--⊕ b\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "-- --⊕ b\n");
+    t_open(&env, "unicode-cross.hs", "--× b\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "-- --× b\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "--× b\n");
+    t_open(&env, "todo.hs", "--TODO\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "TODO\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "-- TODO\n");
+    t_destroy(&env);
+}
+
+/** verifies blank selected lines do not prevent block comment toggling. */
+static void test_css_blank_blocks(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "page.css", "a {}\n\nb {}\n");
+    FX_SET(&env.fx, 0, fwd(0, 11));
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "/*a {}*/\n\n/*b {}*/\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "a {}\n\nb {}\n");
+    t_destroy(&env);
+}
+
+/** verifies one overlapping delimiter does not cancel other selected lines. */
+static void test_css_overlap(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "page.css", "/*/\na {}\n");
+    FX_SET(&env.fx, 0, fwd(0, 8));
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "/*/\n/*a {}*/\n");
+    t_destroy(&env);
+}
+
+/**
+ * verifies existing block delimiters reject wrapping and ambiguous unwrapping.
+ */
+static void test_block_delimiter_safety(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "page.css", "/* a */\nb {}\n");
+    FX_SET(&env.fx, 0, fwd(0, 13));
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, " a \n/*b {}*/\n");
+    t_destroy(&env);
+
+    t_init(&env, "", "");
+    t_open(&env, "page.css", "a::before { content: \"/*\"; }\np {}\n");
+    FX_SET(&env.fx, 0, fwd(29, 33));
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "a::before { content: \"/*\"; }\n/*p {}*/\n");
+    t_destroy(&env);
+
+    t_init(&env, "", "");
+    t_open(&env, "page.css", "/*\nbody { display: none; }\n*/\n");
+    FX_SET(&env.fx, 0, fwd(0, 2));
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "/*\nbody { display: none; }\n*/\n");
+    t_destroy(&env);
+
+    t_init(&env, "", "");
+    t_open(&env, "page.css", "/* a */ b {} /* c */\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "/* a */ b {} /* c */\n");
+    t_destroy(&env);
+}
+
+/**
+ * verifies xml comments reject content that cannot appear inside a comment.
+ */
+static void test_xml_double_hyphen(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    t_open(&env, "page.xml", "<tag>foo--bar</tag>\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "<tag>foo--bar</tag>\n");
+    TEST_ASSERT(message_has(&env, "would close inside selected line"));
+    t_destroy(&env);
+
+    t_init(&env, "", "");
+    t_open(&env, "page.xml", "text-\n");
+    keys(&env.fx, ":toggle-comment<CR>");
+    FX_TEXT(&env.fx, "text-\n");
+    TEST_ASSERT(message_has(&env, "would close inside selected line"));
+    t_destroy(&env);
+}
+
+/**
+ * verifies a partial language indent override inherits the other table field.
+ */
+static void test_indent_field_merge(void) {
+    T env = { 0 };
+    t_init(
+        &env,
+        "[[language]]\nname = \"ruby\"\nextensions = [\"rb\"]\n"
+        "indent = { unit = \"   \" }\n",
+        ""
+    );
+    t_open(&env, "main.rb", "puts 'ok'\n");
+    const BufferSlot* slot = ws_focused_buffer(env.fx.ws);
+    TEST_ASSERT(ws_buffer_layout(env.fx.ws, slot).tabstop == 2U);
+    TEST_ASSERT(ws_indent_width(env.fx.ws, slot, 2U) == 3U);
+    TEST_ASSERT(ws_buffer_expandtab(env.fx.ws, slot));
+    t_destroy(&env);
+}
+
+/**
+ * toggles the default comment form on a clean-profile language buffer.
+ */
+static void check_default_comment(T* env, const BuiltinLanguage* language) {
+    char expected[128];
+    const char* opener = language->line_comment;
+    const char* closer = "";
+    if (opener == nullptr) {
+        opener = language->block_open;
+        closer = language->block_close;
+    }
+    if (opener == nullptr) {
+        keys(&env->fx, ":toggle-comment<CR>");
+        FX_TEXT(&env->fx, "value\n");
+        TEST_ASSERT(message_has(env, "no comment form for language"));
+        return;
+    }
+    if (closer[0] == '\0') {
+        test_fmt(expected, sizeof(expected), "%s value\n", opener);
+    } else {
+        test_fmt(expected, sizeof(expected), "%svalue%s\n", opener, closer);
+    }
+    keys(&env->fx, ":toggle-comment<CR>");
+    fx_expect_text_at(static_cast(u32, __LINE__), &env->fx, expected);
+    keys(&env->fx, ":toggle-comment<CR>");
+    FX_TEXT(&env->fx, "value\n");
+}
+
+/**
+ * opens every built-in language and checks its resolved name and indentation.
+ */
+static void test_builtin_language_open(void) {
+    T env = { 0 };
+    t_init(&env, "", "");
+    for (u32 index = 0; index < language_defaults_count(); index += 1U) {
+        const BuiltinLanguage* language = language_defaults_at(index);
+        char path[128];
+        if (language->extensions.count > 0U) {
+            test_fmt(path, sizeof(path), "default-%u.%s", index, language->extensions.values[0]);
+        } else {
+            test_fmt(path, sizeof(path), "%s", language->filenames.values[0]);
+        }
+        t_open(&env, path, "value\n");
+        ByteSlice name = slice_empty();
+        BufferSlot* slot = ws_focused_buffer(env.fx.ws);
+        TEST_ASSERT(ws_buffer_language(env.fx.ws, slot, &name));
+        TEST_ASSERT(slice_eq(name, slice_from_cstr(language->name)));
+        TEST_ASSERT(slot->indent.set);
+        TEST_ASSERT(slot->indent.tab_width == language->tab_width);
+        TEST_ASSERT(slot->indent.unit_len == strlen(language->indent_unit));
+        TEST_ASSERT(memcmp(slot->indent.unit, language->indent_unit, slot->indent.unit_len) == 0);
+        TEST_ASSERT(ws_buffer_expandtab(env.fx.ws, slot) == (language->indent_unit[0] != '\t'));
+        ByteSlice comment = language_comment(slice_from_cstr(language->name));
+        TEST_ASSERT((comment.len > 0U) == (language->line_comment != nullptr));
+        check_default_comment(&env, language);
+        if (slice_eq(slice_from_cstr(language->name), SLICE_LIT("makefile"))) {
+            keys(&env.fx, "Go<Tab>recipe<Esc>");
+            FX_TEXT(&env.fx, "value\n\trecipe\n");
+        }
+    }
+    t_open(&env, "script.unknown", "#!/usr/bin/env fish\nvalue\n");
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(env.fx.ws, ws_focused_buffer(env.fx.ws), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("fish")));
+    t_destroy(&env);
+}
+
 static const TestCase CASES[] = {
     { "schema_parses", test_schema_parses },
     { "errors_skip_entry_and_report_lines", test_errors_skip_entries },
@@ -1818,6 +2347,7 @@ static const TestCase CASES[] = {
     { "language_apply_keeps_view_cfg", test_keep_view_cfg },
     { "set_overrides_language_indent", test_set_overrides_indent },
     { "formatter_through_filter", test_formatter_filter },
+    { "formatter_alias_isolation", test_fmt_alias_save },
     { "format_on_save_external", test_fmt_save_external },
     { "format_on_save_failing_formatter", test_save_fail_writes },
     { "format_on_save_timeout", test_fmt_save_timeout },
@@ -1831,6 +2361,31 @@ static const TestCase CASES[] = {
     { "reload", test_reload_reapplies_all },
     { "orthogonal_skip_flags", test_orthogonal_skip_flags },
     { "rc_errors_combine_and_reload", test_rc_errors_reload },
+    { "rc_cpp_indent", test_rc_cpp_indent },
+    { "rc_tabstop_preserves_unit", test_rc_tabstop_unit },
+    { "rc_expandtab_uses_tab_width", test_rc_expandtab_width },
+    { "expandtab_keeps_space_unit", test_expandtab_space },
+    { "rc_wide_indent", test_rc_wide_indent },
+    { "shebang_priority", test_shebang_priority },
+    { "reload_shebang", test_reload_shebang },
+    { "shebang_edit", test_shebang_edit },
+    { "registry_name_ownership", test_registry_name_ownership },
+    { "reload_clears_syntax_override", test_reload_custom },
+    { "script_path_names", test_script_path_names },
+    { "script_explicit_rule", test_script_explicit_rule },
+    { "script_settings_aliases", test_script_settings_aliases },
+    { "syntax_comment_language", test_syntax_comment_language },
+    { "make_after_tabstop", test_make_after_tabstop },
+    { "make_interactive_expandtab", test_make_expandtab },
+    { "html_block_comment", test_html_block_comment },
+    { "html_block_close", test_html_block_close },
+    { "haskell_operator", test_haskell_operator },
+    { "css_blank_block_lines", test_css_blank_blocks },
+    { "css_overlapping_delimiters", test_css_overlap },
+    { "block_delimiter_safety", test_block_delimiter_safety },
+    { "xml_double_hyphen", test_xml_double_hyphen },
+    { "indent_field_merge", test_indent_field_merge },
+    { "builtin_language_open", test_builtin_language_open },
 };
 
 /**

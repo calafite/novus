@@ -22,3 +22,4 @@ ADRs 0001-0009 were recorded retroactively from the "Architectural Decisions Sum
 | [0014](0014-workspace-bus-registries-overlays-and-mruby.md) | WorkspaceBus, CommandRegistry, OverlayStack, and optional mruby embedding | Accepted |
 | [0015](0015-read-only-file-primitives-for-snippets.md) | Read-only file primitives for snippets | Accepted |
 | [0016](0016-processor-time-limits-for-ruby.md) | Processor time limits for Ruby code | Accepted |
+| [0017](0017-static-language-defaults-table.md) | One static table for built-in language defaults | Accepted |

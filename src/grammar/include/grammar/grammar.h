@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-27
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -256,6 +256,17 @@ void grammar_registry_destroy(GrammarRegistry* registry);
 );
 
 /**
+ * register fallback detection rules supplied by the built-in grammar catalog.
+ */
+[[nodiscard]] ExecStatus grammar_set_catalog_rules(
+    GrammarRegistry* registry,
+    GrammarId language_id,
+    GrammarRuleKind kind,
+    const ByteSlice* items,
+    u32 count
+);
+
+/**
  * remove all detection rules while keeping declared languages and loaded libraries.
  *
  * @param registry non-null grammar registry handle
@@ -277,6 +288,32 @@ void grammar_clear_rules(GrammarRegistry* registry);
 );
 
 /**
+ * report whether explicit detection rules replace a category for a language.
+ */
+[[nodiscard]] bool grammar_has_explicit_rules(
+    const GrammarRegistry* registry,
+    GrammarId language_id,
+    GrammarRuleKind kind
+);
+
+/**
+ * report whether an explicit extension rule matches the path.
+ *
+ * @param registry non-null grammar registry handle.
+ * @param language_id live non-null grammar identifier.
+ * @param path file path or basename slice.
+ * @return true when the path extension selects this language explicitly.
+ */
+[[nodiscard]] bool grammar_ext_rule_matches(
+    const GrammarRegistry* registry,
+    GrammarId language_id,
+    ByteSlice path
+);
+
+/** report whether a language has any explicit extension rules. */
+[[nodiscard]] bool grammar_has_ext_rule(const GrammarRegistry* registry, GrammarId language_id);
+
+/**
  * detect a declared language by basename, extension, and shebang regardless of load state.
  *
  * @param registry non-null grammar registry handle
@@ -285,6 +322,24 @@ void grammar_clear_rules(GrammarRegistry* registry);
  * @return matching grammar identifier, or GRAMMAR_NULL when nothing matches
  */
 [[nodiscard]] GrammarId grammar_detect_declared(
+    const GrammarRegistry* registry,
+    ByteSlice path,
+    ByteSlice first_line
+);
+
+/**
+ * detect a declared language using explicit rules and excluding catalog fallbacks.
+ */
+[[nodiscard]] GrammarId grammar_detect_explicit(
+    const GrammarRegistry* registry,
+    ByteSlice path,
+    ByteSlice first_line
+);
+
+/**
+ * detect a loaded language using explicit rules and excluding catalog fallbacks.
+ */
+[[nodiscard]] GrammarId grammar_explicit_loaded(
     const GrammarRegistry* registry,
     ByteSlice path,
     ByteSlice first_line

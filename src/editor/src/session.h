@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -39,6 +39,8 @@ struct BufferSlot {
     ByteBuffer* real_path;
     SyntaxCache* syntax;
     GrammarParse* gparse;
+    u8 language_name[GRAMMAR_NAME_MAX];
+    u8 language_name_len;
     BufferObserver syntax_obs;
     BufferObserver grammar_obs;
     bool syntax_attached;

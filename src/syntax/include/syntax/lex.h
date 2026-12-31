@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-27
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -51,9 +51,19 @@ typedef enum : u8 {
     LEXER_LUA,
     LEXER_MAKEFILE,
     LEXER_SQL,
+    LEXER_ODIN,
+    LEXER_CMAKE,
+    LEXER_GLEAM,
+    LEXER_JULIA,
+    LEXER_PASCAL,
+    LEXER_AGDA,
+    LEXER_ADA,
+    LEXER_FORTRAN,
+    LEXER_SCHEME,
+    LEXER_ZIG,
 } LexerKind;
 
-constexpr u8 LEXER_KIND_LAST = LEXER_SQL;
+constexpr u8 LEXER_KIND_LAST = LEXER_ZIG;
 
 typedef enum : u8 {
     TOKEN_PLAIN = 0,

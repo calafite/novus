@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Terminal-independent `--help` and `--version` output, a first-run help hint,
   and installed third-party notices.
+- File detection, indentation and comment toggling for 37 more languages and file types, among them
+  Java, C#, Kotlin, Swift, Ruby, PHP, Haskell, HTML and CSS. See
+  [docs/languages.md](docs/languages.md).
+- Built-in generic highlighting for Zig, Odin, CMake, Gleam, Julia, Pascal, Agda, Ada, Fortran and
+  Scheme, with matching file detection, comment and indentation defaults.
 - Snippets, accepted by typing `@name` in Insert mode: `Novus.snippet`, `Novus.snippet_file`, and
   `Novus.snippet_dir`, plus a `snippets/` folder in the config directory whose files are loaded as
   snippet text at startup. See [docs/plugins.md](docs/plugins.md#snippets).
@@ -28,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Make the `:languages` report clean after opening it.
 - Keep editable file contents in owned memory so external truncation cannot crash the editor.
 - Reject special files on save without waiting for a FIFO reader.
+- Go, JavaScript and TypeScript buffers use `//` for comment toggling without language configuration.
 - Reading a FIFO reports an error instead of blocking the editor.
 - A Ruby error inside a nested `:eval` no longer unwinds past the editor code that ran it.
 - Publish new saves without replacing names created concurrently; file-tree moves use the same

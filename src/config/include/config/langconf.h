@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -13,6 +13,7 @@
 constexpr u32 LANGCONF_NAME_MAX = 32;
 constexpr u32 LANGCONF_COMMENT_MAX = 15;
 constexpr u32 LANGCONF_UNIT_MAX = 8;
+constexpr u32 LANGCONF_UNIT_CAPACITY = 32;
 constexpr u32 LANGCONF_ENTRIES_MAX = 96;
 constexpr u32 LANGCONF_SERVERS_MAX = 64;
 constexpr u32 LANGCONF_ERRORS_MAX = 64;
@@ -28,10 +29,12 @@ constexpr u32 LANGCONF_SUGGEST_LEN_MAX = 32;
 
 typedef struct {
     bool set;
+    bool tab_width_set;
+    bool unit_set;
     bool expandtab;
     u8 tab_width;
     u8 unit_len;
-    u8 unit[LANGCONF_UNIT_MAX];
+    u8 unit[LANGCONF_UNIT_CAPACITY];
 } LangIndent;
 
 typedef struct {

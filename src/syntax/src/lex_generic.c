@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "lex_generic.h"
+#include "syntax/language_defaults.h"
 
 #include "core/slice.h"
 #include "core/types.h"
@@ -244,6 +245,25 @@ typedef struct {
     u32 start;
     u32 from;
 } ScanSpan;
+
+/** scan a non-nesting Pascal parenthesis comment across lines. */
+[[nodiscard]] static u32 scan_pascal_comment(GenScanner* scanner, ScanSpan span) {
+    u32 cursor = span.from;
+    while (cursor + 1U < scanner->count) {
+        if (scanner->line.ptr[cursor] == '*' && scanner->line.ptr[cursor + 1U] == ')') {
+            u32 end = cursor + 2U;
+            lex_out_push(scanner->out, span.start, end, TOKEN_COMMENT);
+            scanner->state = (GenState){ .mode = GEN_MODE_NORMAL };
+            return end;
+        }
+        cursor += 1U;
+    }
+    if (span.start < scanner->count) {
+        lex_out_push(scanner->out, span.start, scanner->count, TOKEN_COMMENT);
+    }
+    scanner->state = (GenState){ .mode = GEN_MODE_BLOCK, .detail = GEN_DEPTH_MAX };
+    return scanner->count;
+}
 
 /**
  * scan a block comment supporting optional nesting and update scanner->state.
@@ -594,6 +614,15 @@ typedef struct {
     return scan_quote(scanner, start, quote_at + 1U, rule);
 }
 
+/** test whether the dashes before offset belong to an Agda name such as "-->". */
+[[nodiscard]] static bool agda_operator(const GenScanner* scanner, u32 offset) {
+    u32 cursor = offset;
+    while (cursor < scanner->count && scanner->line.ptr[cursor] == '-') {
+        cursor += 1U;
+    }
+    return cursor < scanner->count && language_agda_name(scanner->line.ptr[cursor]);
+}
+
 /**
  * lex a line comment, long bracket comment, or block comment starting at offset.
  *
@@ -603,11 +632,38 @@ typedef struct {
  */
 [[nodiscard]] static u32 lex_comment(GenScanner* scanner, u32 offset) {
     const LangSpec* spec = scanner->spec;
+    if (spec->pascal_paren_comments && match_at(scanner, offset, "(*") > 0U) {
+        return scan_pascal_comment(scanner, (ScanSpan){ .start = offset, .from = offset + 2U });
+    }
+    u32 open_len = match_at(scanner, offset, spec->block_open);
+    if (open_len > 0) {
+        ScanSpan span = { .start = offset, .from = offset + open_len };
+        return scan_block(scanner, span, 1);
+    }
     if (spec->line_comments != nullptr) {
         for (u32 index = 0; spec->line_comments[index] != nullptr; index += 1U) {
             u32 length = match_at(scanner, offset, spec->line_comments[index]);
             if (length == 0) {
                 continue;
+            }
+            if (spec->line_comment_exclude != nullptr) {
+                u32 excluded = match_at(scanner, offset + length, spec->line_comment_exclude);
+                if (excluded > 0U) {
+                    continue;
+                }
+            }
+            if (spec->agda_line_comment && agda_operator(scanner, offset + length)) {
+                continue;
+            }
+            if (spec->line_comment_symbols && offset + length < scanner->count) {
+                u8 next = scanner->line.ptr[offset + length];
+                bool symbol = next >= 0x21U && next <= 0x2fU;
+                symbol = symbol || (next >= 0x3aU && next <= 0x40U);
+                symbol = symbol || (next >= 0x5bU && next <= 0x60U);
+                symbol = symbol || (next >= 0x7bU && next <= 0x7eU);
+                if (symbol) {
+                    continue;
+                }
             }
             if (spec->comment_after_blank && offset > 0) {
                 if (!lex_is_blank(scanner->line.ptr[offset - 1U])) {
@@ -626,11 +682,6 @@ typedef struct {
             lex_out_push(scanner->out, offset, scanner->count, TOKEN_COMMENT);
             return scanner->count;
         }
-    }
-    u32 open_len = match_at(scanner, offset, spec->block_open);
-    if (open_len > 0) {
-        ScanSpan span = { .start = offset, .from = offset + open_len };
-        return scan_block(scanner, span, 1);
     }
     return 0;
 }
@@ -672,6 +723,11 @@ typedef struct {
     }
     if (spec->quotes_at_value && !value_position(scanner, offset)) {
         return 0;
+    }
+    if (spec->char_quote_exact && byte == spec->char_quote) {
+        if (offset + 2U >= scanner->count || scanner->line.ptr[offset + 2U] != byte) {
+            return 0;
+        }
     }
     return lex_string_at(scanner, offset, offset);
 }
@@ -1195,6 +1251,29 @@ typedef struct {
     if (lex_is_blank(byte)) {
         return offset + 1U;
     }
+    bool zig_quoted_identifier = scanner->spec->zig_lines && byte == '@';
+    zig_quoted_identifier = zig_quoted_identifier && offset + 1U < scanner->count;
+    zig_quoted_identifier = zig_quoted_identifier && scanner->line.ptr[offset + 1U] == '"';
+    if (zig_quoted_identifier) {
+        u32 cursor = offset + 2U;
+        while (cursor < scanner->count && scanner->line.ptr[cursor] != '"') {
+            if (scanner->line.ptr[cursor] == '\\' && cursor + 1U < scanner->count) {
+                cursor += 1U;
+            }
+            cursor += 1U;
+        }
+        if (cursor < scanner->count) {
+            return cursor + 1U;
+        }
+        return scanner->count;
+    }
+    bool zig_multiline = scanner->spec->zig_lines && byte == '\\';
+    zig_multiline =
+        zig_multiline && offset + 1U < scanner->count && scanner->line.ptr[offset + 1U] == '\\';
+    if (zig_multiline) {
+        lex_out_push(scanner->out, offset, scanner->count, TOKEN_STRING);
+        return scanner->count;
+    }
     u32 next = lex_comment(scanner, offset);
     if (next == 0) {
         next = lex_quoted(scanner, offset, byte);
@@ -1583,7 +1662,8 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
         if (spec->nest_blocks) {
             limit = GEN_DEPTH_MAX;
         }
-        const bool in_range = state.detail >= 1U && state.detail <= limit;
+        const bool pascal_comment = spec->pascal_paren_comments && state.detail == GEN_DEPTH_MAX;
+        const bool in_range = (state.detail >= 1U && state.detail <= limit) || pascal_comment;
         valid = spec->block_open != nullptr && in_range;
         break;
     }
@@ -1622,6 +1702,9 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
     case GEN_MODE_NORMAL:
         return 0;
     case GEN_MODE_BLOCK:
+        if (incoming.detail == GEN_DEPTH_MAX && scanner->spec->pascal_paren_comments) {
+            return scan_pascal_comment(scanner, (ScanSpan){ 0 });
+        }
         return scan_block(scanner, (ScanSpan){ .start = 0, .from = 0 }, incoming.detail);
     case GEN_MODE_QUOTE:
         return scan_quote(scanner, 0, 0, find_rule(scanner->spec, incoming.detail));
@@ -1706,59 +1789,4 @@ static void make_name(GenScanner* scanner, u32 from, u32 end, TokenKind kind) {
         0,
     };
     return lex_intern_record(table, record, GEN_RECORD_LEN, &out->state);
-}
-
-/**
- * test whether name consists of base followed solely by decimal digits and dots.
- *
- * @param name candidate interpreter basename slice
- * @param base null-terminated interpreter prefix
- * @return true for versioned names such as python3.12
- */
-[[nodiscard]] static bool versioned(ByteSlice name, const char* base) {
-    ByteSlice head = slice_from_cstr(base);
-    if (!slice_starts_with(name, head)) {
-        return false;
-    }
-    for (u64 index = head.len; index < name.len; index += 1U) {
-        if (!lex_is_digit(name.ptr[index]) && name.ptr[index] != '.') {
-            return false;
-        }
-    }
-    return true;
-}
-
-/**
- * test whether name matches a JavaScript runtime interpreter basename.
- *
- * @param name interpreter basename slice
- * @return true for node, nodejs, deno, or bun
- */
-[[nodiscard]] static bool is_js_interpreter(ByteSlice name) {
-    if (slice_eq(name, SLICE_LIT("node")) || slice_eq(name, SLICE_LIT("nodejs"))) {
-        return true;
-    }
-    return slice_eq(name, SLICE_LIT("deno")) || slice_eq(name, SLICE_LIT("bun"));
-}
-
-/**
- * map a shebang interpreter basename to its matching generic lexer kind.
- *
- * @param name interpreter basename returned by lex_shell_interpreter
- * @return matching generic lexer kind, or LEXER_PLAIN when unrecognized
- */
-[[nodiscard]] LexerKind lex_generic_from_interpreter(ByteSlice name) {
-    if (versioned(name, "python") || versioned(name, "pypy")) {
-        return LEXER_PYTHON;
-    }
-    if (versioned(name, "lua") || slice_eq(name, SLICE_LIT("luajit"))) {
-        return LEXER_LUA;
-    }
-    if (is_js_interpreter(name)) {
-        return LEXER_JAVASCRIPT;
-    }
-    if (slice_eq(name, SLICE_LIT("ts-node")) || slice_eq(name, SLICE_LIT("tsx"))) {
-        return LEXER_TYPESCRIPT;
-    }
-    return LEXER_PLAIN;
 }

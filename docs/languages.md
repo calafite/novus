@@ -1,6 +1,9 @@
 # Languages
 
-Language support is data, not code. Novus ships small built-in lexers for fifteen languages; everything else (more precise highlighting, language servers, formatters, indentation, auto-pairs) is described in `languages.toml`, next to the [`rc` file](configuration.md#locations):
+Novus ships built-in highlighting for twenty-five languages and detection, comment,
+and indentation defaults for the full table below. More precise highlighting,
+language servers, formatters, indentation overrides and auto-pairs are described
+in `languages.toml`, next to the [`rc` file](configuration.md#locations):
 
 ```text
 ~/.config/novus/languages.toml        (or $XDG_CONFIG_HOME/novus/languages.toml)
@@ -19,32 +22,88 @@ libraries, download sources, or write configuration.
 
 ## Built-in languages
 
-These highlight without any configuration, using small incremental lexers. The first six have a dedicated lexer; the rest share one table-driven generic lexer that covers keywords, builtins and constants, comments (including nested and multi-line ones), strings (including triple-quoted, raw and multi-line ones), numbers, and decorators or attributes:
+The table below is the source for built-in file detection, comment toggling,
+indentation, and highlighting. The lexer column is `plain` when Novus recognises
+the language but has no built-in highlighter. Exact names win over extensions,
+which win over shebang interpreters.
+The value `none` marks an absent field.
 
-| Name | Detected by |
-|---|---|
-| `c` | extensions `c` `h` `cc` `cpp` `cxx` `hh` `hpp` `hxx` (so it also covers C++) |
-| `shell` | extensions `sh` `bash` `ksh` `zsh`; names `.bashrc` `.bash_profile` `.bash_login` `.bash_logout` `.bash_aliases` `.profile` `.zshrc` `.zshenv` `.zprofile` `.zlogin` `.kshrc` `.envrc` `PKGBUILD` `APKBUILD`; a `#!` line naming `sh` `bash` `dash` `ash` `ksh` `mksh` `pdksh` `zsh` (also through `env`) |
-| `markdown` | extensions `md` `markdown` |
-| `diff` | extensions `diff` `patch` |
-| `json` | extensions `json` `jsonc` |
-| `toml` | extension `toml` |
-| `python` | extensions `py` `pyi` `pyw`; name `SConstruct` `SConscript`; a `#!` line naming `python`, `python3`, `python3.12`, `pypy` |
-| `rust` | extension `rs` |
-| `go` | extension `go` |
-| `javascript` | extensions `js` `mjs` `cjs` `jsx`; a `#!` line naming `node`, `nodejs`, `deno` `bun` |
-| `typescript` | extensions `ts` `mts` `cts` `tsx`; a `#!` line naming `ts-node` `tsx` |
-| `yaml` | extensions `yaml` `yml` |
-| `lua` | extension `lua`; a `#!` line naming `lua`, `lua5.4`, `luajit` |
-| `makefile` | extensions `mk` `mak`; names `Makefile` `makefile` `GNUmakefile` |
-| `sql` | extension `sql` |
-| `plain` | everything else (no highlighting) |
+| Name | Extensions | Exact names | Shebangs | Comment | Indent | Lexer | Grammar |
+|---|---|---|---|---|---|---|---|
+| `c` | `c`, `h`, `cc`, `cpp`, `cxx`, `hh`, `hpp`, `hxx` | none | none | `//` | 4 spaces, tab width 4 | C | none |
+| `java` | `java` | none | none | `//` | 4 spaces, tab width 4 | plain | `java` |
+| `csharp` | `cs` | none | none | `//` | 4 spaces, tab width 4 | plain | none |
+| `kotlin` | `kt`, `kts` | none | none | `//` | 4 spaces, tab width 4 | plain | none |
+| `swift` | `swift` | none | none | `//` | 4 spaces, tab width 4 | plain | none |
+| `zig` | `zig` | none | none | `//` | 4 spaces, tab width 4 | generic | none |
+| `odin` | `odin` | none | none | `//`; block `/* ... */` | tabs, width 4 | generic | none |
+| `gleam` | `gleam` | none | none | `//` | 2 spaces, tab width 2 | generic | none |
+| `pascal` | `pas`, `pp`, `lpr`, `dpr` | none | none | `//`; block `{ ... }` | 2 spaces, tab width 2 | generic | none |
+| `agda` | `agda` | none | none | `--`; block `{- ... -}` | 2 spaces, tab width 2 | generic | none |
+| `ada` | `adb`, `ads` | none | none | `--` | 3 spaces, tab width 3 | generic | none |
+| `fortran` | `f90`, `f95`, `f03`, `f08`, `f`, `for` | none | none | `!` | 2 spaces, tab width 2 | generic | none |
+| `scheme` | `scm`, `ss`, `sld` | none | `guile`, `chibi-scheme` | `;`; block #&#124; ... &#124;# | 2 spaces, tab width 2 | generic | none |
+| `ruby` | `rb`, `rake`, `gemspec` | `Gemfile`, `Rakefile` | `ruby*` | `#` | 2 spaces, tab width 2 | plain | `ruby` |
+| `php` | `php`, `phtml` | none | none | `//` | 4 spaces, tab width 4 | plain | none |
+| `haskell` | `hs`, `lhs` | none | none | `--`; block `{- ... -}` | 4 spaces, tab width 4 | plain | none |
+| `ocaml` | `ml`, `mli` | none | none | block `(* ... *)` | 2 spaces, tab width 2 | plain | none |
+| `elixir` | `ex`, `exs` | none | none | `#` | 2 spaces, tab width 2 | plain | none |
+| `scala` | `scala`, `sc` | none | none | `//` | 4 spaces, tab width 4 | plain | none |
+| `dart` | `dart` | none | none | `//` | 2 spaces, tab width 2 | plain | none |
+| `lua` | `lua` | none | `lua*`, `luajit` | `--` | 2 spaces, tab width 2 | generic | `lua` |
+| `python` | `py`, `pyi`, `pyw` | `SConstruct`, `SConscript` | `python*`, `pypy*` | `#` | 4 spaces, tab width 4 | generic | `python` |
+| `rust` | `rs` | none | none | `//`; block `/* ... */` | 4 spaces, tab width 4 | generic | `rust` |
+| `go` | `go` | none | none | `//`; block `/* ... */` | tabs, width 4 | generic | `go` |
+| `javascript` | `js`, `mjs`, `cjs`, `jsx` | none | `node`, `nodejs`, `deno`, `bun` | `//`; block `/* ... */` | 2 spaces, tab width 2 | generic | `javascript` |
+| `typescript` | `ts`, `mts`, `cts`, `tsx` | none | `ts-node`, `tsx` | `//`; block `/* ... */` | 2 spaces, tab width 2 | generic | `typescript` |
+| `html` | `html`, `htm` | none | none | block `<!-- ... -->` | 2 spaces, tab width 2 | plain | `html` |
+| `css` | `css` | none | none | block `/* ... */` | 2 spaces, tab width 2 | plain | `css` |
+| `scss` | `scss`, `sass` | none | none | `//`; block `/* ... */` | 2 spaces, tab width 2 | plain | none |
+| `vue` | `vue` | none | none | block `<!-- ... -->` | 2 spaces, tab width 2 | plain | none |
+| `svelte` | `svelte` | none | none | block `<!-- ... -->` | 2 spaces, tab width 2 | plain | none |
+| `sql` | `sql` | none | none | `--`; block `/* ... */` | 4 spaces, tab width 4 | generic | none |
+| `shell` | `sh`, `bash`, `ksh`, `zsh` | `.bash_aliases`, `.bash_login`, `.bash_logout`, `.bash_profile`, `.bashrc`, `.envrc`, `.kshrc`, `.profile`, `.zlogin`, `.zprofile`, `.zshenv`, `.zshrc`, `APKBUILD`, `PKGBUILD` | `sh`, `bash`, `dash`, `ksh`, `zsh`, `ash`, `mksh`, `pdksh` | `#` | 2 spaces, tab width 2 | dedicated | none |
+| `fish` | `fish` | none | `fish` | `#` | 2 spaces, tab width 2 | plain | none |
+| `nix` | `nix` | none | none | `#`; block `/* ... */` | 2 spaces, tab width 2 | plain | none |
+| `dockerfile` | `dockerfile` | `Dockerfile`, `Containerfile` | none | `#` | 2 spaces, tab width 2 | plain | none |
+| `cmake` | `cmake` | `CMakeLists.txt` | none | `#` | 2 spaces, tab width 2 | generic | none |
+| `meson` | `build`, `wrap` | `meson.build`, `meson.options`, `meson_options.txt` | none | `#` | 2 spaces, tab width 2 | plain | none |
+| `toml` | `toml` | none | none | `#` | 2 spaces, tab width 2 | dedicated | none |
+| `yaml` | `yaml`, `yml` | none | none | `#` | 2 spaces, tab width 2 | generic | `yaml` |
+| `json` | `json`, `jsonc` | none | none | none | 2 spaces, tab width 2 | dedicated | none |
+| `xml` | `xml`, `xsd`, `xsl`, `xslt` | none | none | block `<!-- ... -->` | 2 spaces, tab width 2 | plain | none |
+| `latex` | `tex`, `latex` | none | none | `%` | 4 spaces, tab width 4 | plain | none |
+| `markdown` | `md`, `markdown` | none | none | block `<!-- ... -->` | 2 spaces, tab width 2 | dedicated | none |
+| `protobuf` | `proto` | none | none | `//` | 2 spaces, tab width 2 | plain | none |
+| `terraform` | `tf`, `tfvars` | none | none | `#`; block `/* ... */` | 2 spaces, tab width 2 | plain | none |
+| `graphql` | `graphql`, `gql` | none | none | `#` | 2 spaces, tab width 2 | plain | none |
+| `perl` | `pl`, `pm` | none | `perl*` | `#` | 4 spaces, tab width 4 | plain | none |
+| `r` | `r`, `R` | none | none | `#` | 2 spaces, tab width 2 | plain | none |
+| `julia` | `jl` | none | none | `#`; block `#= ... =#` | 4 spaces, tab width 4 | generic | none |
+| `makefile` | `mk`, `mak` | `GNUmakefile`, `Makefile`, `makefile` | none | `#` | tabs, width 4 | generic | none |
+| `diff` | `diff`, `patch` | none | none | none | 4 spaces, tab width 4 | dedicated | none |
 
-Unknown files are `plain`. Force one for the focused buffer with `:set syntax <name>`. Besides the names above, `:set syntax` accepts the aliases `bash`, `c++`, `cpp`, `jsonc`, `js`, `ksh`, `make`, `md`, `patch`, `py`, `rs`, `sh`, `ts`, `yml` and `zsh`; `:set syntax auto` returns to detection and `:set syntax off` disables highlighting.
+Unknown files are `plain`. Force highlighting for the focused buffer with `:set syntax <name>`. This command accepts lexer names and the aliases `bash`, `c++`, `cpp`, `jsonc`, `js`, `ksh`, `make`, `md`, `patch`, `py`, `rs`, `sh`, `ts`, `yml` and `zsh`; metadata-only language names such as `fish` are not lexer names. `:set syntax auto` returns to detection and `:set syntax off` disables highlighting.
+
+`.jsx` files use the JavaScript language and `.tsx` files use TypeScript for
+settings and comments. A `.tsx` file tries the optional `tsx` grammar before
+the TypeScript grammar. An explicit extension list for a language restricts
+its installed grammar to matching files too.
 
 The generic lexer is a stand-in, not a parser: it highlights line by line (a regular expression literal in JavaScript or a `${}` hole in a template string is not understood). It never competes with the better options: an installed tree-sitter grammar for the file wins over it, and the dedicated lexers (C, shell, Markdown, diff, JSON, TOML) are tried before it, by name, extension and `#!` line. A grammar installed with `:grammar-install` therefore replaces the generic highlighting of that language as soon as it loads.
 
+Zig highlighting follows the 0.17.1 release tokenizer and includes keywords also
+present in the current development tokenizer. Zig syntax changes between
+releases, so this built-in lexer is a best-effort highlighter.
+
 The built-in names are also language names for `languages.toml`: an entry named `c` attaches a language server, formatter or indentation to the built-in C lexer.
+
+`:toggle-comment` uses the line or block form shown above. For block-only
+languages it wraps each selected line. A complete wrapper on a selected line is
+removed on the next toggle. Lines containing an unmatched or interior block
+delimiter are left unchanged, and a message identifies skipped lines even when
+other selected lines were changed. Toggling a line inside an existing multiline
+block comment is not detected and can add a nested wrapper.
 
 ## Schema
 
@@ -59,8 +118,8 @@ The built-in names are also language names for `languages.toml`: an entry named 
 | `filenames` | array of strings | Exact file names, such as `Makefile` or `go.mod`. |
 | `shebangs` | array of strings | Interpreter names matched against a `#!` first line (`python3` matches `#!/usr/bin/env python3`). |
 | `roots` | array of strings | Project root marker files for the language server, see [Roots](#roots). |
-| `comment` | string, 0 to 15 bytes | Line-comment prefix such as `"//"`. When omitted, C, Rust, Python and shell use their stock prefix. An explicit empty string disables `:toggle-comment`; JSON and other unsupported formats have no inferred prefix. |
-| `indent` | table | `tab_width` (integer 1 to 32, default 4) and `unit` (a string of 1 to 8 spaces, or one tab `"\t"`). Sets how `Tab`, `>` and `<` indent this language; a tab unit means tab characters. `tab_width` is the display width of a tab. |
+| `comment` | string, 0 to 15 bytes | Line-comment prefix such as `"//"`. When omitted, the built-in line or block comment form from the language table applies. An explicit empty string disables `:toggle-comment`; formats without a comment form have no inferred prefix. |
+| `indent` | table | `tab_width` (integer 1 to 32) and `unit` (a string of 1 to 8 spaces, or one tab `"\t"`). Sets how `Tab`, `>` and `<` indent this language; a tab unit means tab characters. `tab_width` is the display width of a tab. When omitted, both values come from the built-in language table when the language is listed there. |
 | `auto_pairs` | table | `opener = "closer"` pairs, each a single ASCII graphic character, distinct openers, at most 16. Replaces the default pair list for this language. A quote pair has the same character on both sides. |
 | `grammar` | string | Path to a compiled tree-sitter grammar (`.so`). `~/` is expanded. |
 | `highlights` | string | Path to the highlight query (`highlights.scm`). `~/` is expanded. |
@@ -104,12 +163,12 @@ For a file name `path`, Novus tests, in order:
 1. **File name**: an exact match with a `filenames` entry.
 2. **Extension**: the text after the last dot of the file name (a name that only has a leading dot has no extension) against `extensions`.
 3. **Shebang**: if the first line starts with `#!`, the interpreter's base name (after `env` and its options) against `shebangs`.
-4. Otherwise the built-in lexer tables above (dedicated lexers first, then the generic ones), and finally `plain`.
+4. Otherwise the built-in language table identifies editing defaults. Highlighting uses that row's lexer or its installed grammar, and falls back to `plain` when neither is available.
 
 Two things are decided separately:
 
-* **Highlighting** uses a declared language only if its tree-sitter grammar is loaded. A declared language without a grammar still highlights through the built-in lexer, if the built-in tables recognise the file.
-* **Everything else** (indentation, auto-pairs, formatter, language server) goes by the declared language, whether or not it has a grammar. If no declared language matches, the built-in lexer's name (`c`, `shell`, ...) is used as the language name.
+* **Highlighting** uses the grammar named by the winning language row only when that grammar is loaded. An installed grammar for a different language cannot override the result.
+* **Everything else** (indentation, auto-pairs, formatter, language server) uses the winning language name, whether or not it has a grammar.
 
 Use `:set syntax` to see which one the focused buffer has, and `:lsp-info` to see which servers run. Detection runs again after `:config-reload`.
 

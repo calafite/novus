@@ -6,7 +6,6 @@
 #include "ex_internal.h"
 
 #include "buffer/buffer.h"
-#include "config/langconf.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
@@ -201,8 +200,12 @@ static ExecStatus set_bool(const ExOptRequest* request, const ExOptionSpec* spec
     }
     ExBoolField field = static_cast(ExBoolField, spec->field_id);
     *bool_slot(&request->workspace->options, field) = enabled;
+    if (field == EX_BOOL_EXPANDTAB) {
+        request->workspace->options.expandtab_overridden = true;
+        request->workspace->options.expandtab_from_rc = request->workspace->options.rc_loading;
+    }
     if ((spec->flags & EX_OPT_CLEAR_INDENT) != 0U) {
-        ws_focused_buffer(request->workspace)->indent = (LangIndent){ 0 };
+        ws_refresh_language(request->workspace);
     }
     if ((spec->flags & EX_OPT_LAYOUT) != 0U) {
         bool reset_scroll = (spec->flags & EX_OPT_RESET_SCROLL) != 0U;
@@ -223,6 +226,8 @@ static void store_uint(Workspace* workspace, const ExOptionSpec* spec, u64 parse
     switch (field) {
     case EX_UINT_TABSTOP:
         workspace->options.layout.tabstop = narrow_u8(parsed);
+        workspace->options.tabstop_overridden = true;
+        workspace->options.tabstop_from_rc = workspace->options.rc_loading;
         break;
     case EX_UINT_FILTER_JOBS:
         workspace->options.filter_jobs = narrow_u32(parsed);
@@ -258,7 +263,7 @@ static ExecStatus set_uint(const ExOptRequest* request, const ExOptionSpec* spec
     }
     store_uint(request->workspace, spec, parsed);
     if ((spec->flags & EX_OPT_CLEAR_INDENT) != 0U) {
-        ws_focused_buffer(request->workspace)->indent = (LangIndent){ 0 };
+        ws_refresh_language(request->workspace);
     }
     if ((spec->flags & EX_OPT_LAYOUT) != 0U) {
         apply_layout(request->workspace, false);
@@ -454,6 +459,18 @@ static ExecStatus set_syntax(
     if (!known) {
         ws_set_error(workspace, "unknown syntax");
         return STATUS_ERR_INVALID;
+    }
+    if (!slice_eq(request->value, SLICE_LIT("off"))) {
+        ByteSlice language = slice_empty();
+        if (grammar_id_is_null(grammar)) {
+            language = lexer_name(kind);
+        } else {
+            language = grammar_lang_name(workspace->grammars, grammar);
+            if (slice_eq(language, SLICE_LIT("tsx"))) {
+                language = SLICE_LIT("typescript");
+            }
+        }
+        ws_set_buffer_language(slot, language);
     }
     slot->syntax_overridden = true;
     TRY(ws_set_language(workspace, slot, grammar, kind));

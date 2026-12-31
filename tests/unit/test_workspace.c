@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-25
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -1087,10 +1087,61 @@ static void test_snippet_lifecycle(void) {
     fx_destroy(&fx);
 }
 
+/** checks opening a go file resolves its language without a syntax override. */
+static void test_go_detection(void) {
+    Tmp fixture = { 0 };
+    temp_init(&fixture);
+    temp_write(&fixture, "main.go", "package main\n");
+    Fx fx = { 0 };
+    fx_init(&fx, "");
+    BufferId id = BUFFER_NULL;
+    TEST_ASSERT(
+        ws_open_file(fx.ws, fixture.scratch, temp_path(&fixture, "main.go"), &id) == STATUS_OK
+    );
+    TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), id) == STATUS_OK);
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(ws_buffer_language(fx.ws, ws_buffer(fx.ws, id), &name));
+    TEST_ASSERT(slice_eq(name, SLICE_LIT("go")));
+    TEST_ASSERT(ws_indent_width(fx.ws, ws_buffer(fx.ws, id), 4U) == 4U);
+    keys(&fx, ":toggle-comment<CR>");
+    FX_TEXT(&fx, "// package main\n");
+    fx_destroy(&fx);
+    const char* names[] = { "main.go" };
+    temp_cleanup(&fixture, names, 1U);
+}
+
+/** checks language indentation defaults on opened files. */
+static void test_indent_defaults(void) {
+    Tmp fixture = { 0 };
+    temp_init(&fixture);
+    temp_write(&fixture, "Makefile", "target:\n");
+    temp_write(&fixture, "main.go", "package main\n");
+    temp_write(&fixture, "main.js", "const x = 1;\n");
+    Fx fx = { 0 };
+    fx_init(&fx, "");
+    const char* names[] = { "Makefile", "main.go", "main.js" };
+    for (u32 index = 0; index < 3U; index += 1U) {
+        BufferId id = BUFFER_NULL;
+        TEST_ASSERT(
+            ws_open_file(fx.ws, fixture.scratch, temp_path(&fixture, names[index]), &id)
+            == STATUS_OK
+        );
+        const BufferSlot* slot = ws_buffer(fx.ws, id);
+        TEST_ASSERT(ws_buffer_expandtab(fx.ws, slot) == (index == 2U));
+        if (index == 2U) {
+            TEST_ASSERT(ws_indent_width(fx.ws, slot, 4U) == 2U);
+        }
+    }
+    fx_destroy(&fx);
+    temp_cleanup(&fixture, names, 3U);
+}
+
 /** run every registered workspace test case once. */
 int main(void) {
     static const TestCase cases[] = {
         { "open_lifecycle", test_open_lifecycle },
+        { "go_file_detection", test_go_detection },
+        { "indent_defaults", test_indent_defaults },
         { "temp_path_growth", test_path_growth },
         { "open_file_reuses_buffer_for_same_real_path", test_open_reuse },
         { "open_all_shows_first_and_keeps_the_rest", test_open_many },

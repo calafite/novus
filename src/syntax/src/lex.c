@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-15
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #include "syntax/lex.h"
+#include "syntax/language_defaults.h"
 
 #include "core/slice.h"
 #include "core/types.h"
@@ -23,64 +24,6 @@ typedef struct {
     LexerKind kind;
 } NameEntry;
 
-static const NameEntry EXTENSIONS[] = {
-    { "bash", LEXER_SHELL },
-    { "c", LEXER_C },
-    { "cc", LEXER_C },
-    { "cpp", LEXER_C },
-    { "cxx", LEXER_C },
-    { "diff", LEXER_DIFF },
-    { "h", LEXER_C },
-    { "hh", LEXER_C },
-    { "hpp", LEXER_C },
-    { "hxx", LEXER_C },
-    { "json", LEXER_JSON },
-    { "jsonc", LEXER_JSON },
-    { "ksh", LEXER_SHELL },
-    { "markdown", LEXER_MARKDOWN },
-    { "md", LEXER_MARKDOWN },
-    { "patch", LEXER_DIFF },
-    { "sh", LEXER_SHELL },
-    { "toml", LEXER_TOML },
-    { "zsh", LEXER_SHELL },
-    { "cjs", LEXER_JAVASCRIPT },
-    { "cts", LEXER_TYPESCRIPT },
-    { "go", LEXER_GO },
-    { "js", LEXER_JAVASCRIPT },
-    { "jsx", LEXER_JAVASCRIPT },
-    { "lua", LEXER_LUA },
-    { "mak", LEXER_MAKEFILE },
-    { "mjs", LEXER_JAVASCRIPT },
-    { "mk", LEXER_MAKEFILE },
-    { "mts", LEXER_TYPESCRIPT },
-    { "py", LEXER_PYTHON },
-    { "pyi", LEXER_PYTHON },
-    { "pyw", LEXER_PYTHON },
-    { "rs", LEXER_RUST },
-    { "sql", LEXER_SQL },
-    { "ts", LEXER_TYPESCRIPT },
-    { "tsx", LEXER_TYPESCRIPT },
-    { "yaml", LEXER_YAML },
-    { "yml", LEXER_YAML },
-};
-
-static constexpr u32 EXTENSION_COUNT = static_cast(u32, sizeof(EXTENSIONS) / sizeof(EXTENSIONS[0]));
-
-static const NameEntry FILE_NAMES[] = {
-    { ".bash_aliases", LEXER_SHELL },  { ".bash_login", LEXER_SHELL },
-    { ".bash_logout", LEXER_SHELL },   { ".bash_profile", LEXER_SHELL },
-    { ".bashrc", LEXER_SHELL },        { ".envrc", LEXER_SHELL },
-    { ".kshrc", LEXER_SHELL },         { ".profile", LEXER_SHELL },
-    { ".zlogin", LEXER_SHELL },        { ".zprofile", LEXER_SHELL },
-    { ".zshenv", LEXER_SHELL },        { ".zshrc", LEXER_SHELL },
-    { "APKBUILD", LEXER_SHELL },       { "PKGBUILD", LEXER_SHELL },
-    { "GNUmakefile", LEXER_MAKEFILE }, { "Makefile", LEXER_MAKEFILE },
-    { "SConscript", LEXER_PYTHON },    { "SConstruct", LEXER_PYTHON },
-    { "makefile", LEXER_MAKEFILE },
-};
-
-static constexpr u32 FILE_NAME_COUNT = static_cast(u32, sizeof(FILE_NAMES) / sizeof(FILE_NAMES[0]));
-
 static const NameEntry ALIASES[] = {
     { "bash", LEXER_SHELL },    { "c++", LEXER_C },         { "cpp", LEXER_C },
     { "jsonc", LEXER_JSON },    { "ksh", LEXER_SHELL },     { "md", LEXER_MARKDOWN },
@@ -92,9 +35,11 @@ static const NameEntry ALIASES[] = {
 static constexpr u32 ALIAS_COUNT = static_cast(u32, sizeof(ALIASES) / sizeof(ALIASES[0]));
 
 static const LexerKind SELECTABLE[] = {
-    LEXER_PLAIN, LEXER_C,      LEXER_SHELL,    LEXER_MARKDOWN, LEXER_DIFF,       LEXER_JSON,
-    LEXER_TOML,  LEXER_PYTHON, LEXER_RUST,     LEXER_GO,       LEXER_JAVASCRIPT, LEXER_TYPESCRIPT,
-    LEXER_YAML,  LEXER_LUA,    LEXER_MAKEFILE, LEXER_SQL,
+    LEXER_PLAIN,  LEXER_C,      LEXER_SHELL,    LEXER_MARKDOWN, LEXER_DIFF,       LEXER_JSON,
+    LEXER_TOML,   LEXER_PYTHON, LEXER_RUST,     LEXER_GO,       LEXER_JAVASCRIPT, LEXER_TYPESCRIPT,
+    LEXER_YAML,   LEXER_LUA,    LEXER_MAKEFILE, LEXER_SQL,      LEXER_ODIN,       LEXER_CMAKE,
+    LEXER_GLEAM,  LEXER_JULIA,  LEXER_PASCAL,   LEXER_AGDA,     LEXER_ADA,        LEXER_FORTRAN,
+    LEXER_SCHEME, LEXER_ZIG,
 };
 
 static constexpr u32 SELECTABLE_COUNT =
@@ -187,6 +132,16 @@ static const LexerStrategy STRATEGIES[] = {
     [LEXER_LUA] = { .name = "lua", .lex_line = dispatch_generic },
     [LEXER_MAKEFILE] = { .name = "makefile", .lex_line = dispatch_generic },
     [LEXER_SQL] = { .name = "sql", .lex_line = dispatch_generic },
+    [LEXER_ODIN] = { .name = "odin", .lex_line = dispatch_generic },
+    [LEXER_CMAKE] = { .name = "cmake", .lex_line = dispatch_generic },
+    [LEXER_GLEAM] = { .name = "gleam", .lex_line = dispatch_generic },
+    [LEXER_JULIA] = { .name = "julia", .lex_line = dispatch_generic },
+    [LEXER_PASCAL] = { .name = "pascal", .lex_line = dispatch_generic },
+    [LEXER_AGDA] = { .name = "agda", .lex_line = dispatch_generic },
+    [LEXER_ADA] = { .name = "ada", .lex_line = dispatch_generic },
+    [LEXER_FORTRAN] = { .name = "fortran", .lex_line = dispatch_generic },
+    [LEXER_SCHEME] = { .name = "scheme", .lex_line = dispatch_generic },
+    [LEXER_ZIG] = { .name = "zig", .lex_line = dispatch_generic },
 };
 
 static constexpr u32 STRATEGY_COUNT = static_cast(u32, sizeof(STRATEGIES) / sizeof(STRATEGIES[0]));
@@ -268,36 +223,6 @@ void lex_out_push(LexOut* out, u32 start, u32 end, TokenKind kind) {
 }
 
 /**
- * match a file basename against exact known names and then its final extension.
- *
- * @param name basename slice without directory separators
- * @return matched lexer kind, or LEXER_PLAIN when unrecognized
- */
-[[nodiscard]] static LexerKind detect_by_name(ByteSlice name) {
-    for (u32 index = 0; index < FILE_NAME_COUNT; index += 1U) {
-        if (slice_eq(name, slice_from_cstr(FILE_NAMES[index].name))) {
-            return FILE_NAMES[index].kind;
-        }
-    }
-    u64 dot = name.len;
-    for (u64 index = 0; index < name.len; index += 1U) {
-        if (name.ptr[index] == '.') {
-            dot = index;
-        }
-    }
-    if (dot == name.len || dot == 0) {
-        return LEXER_PLAIN;
-    }
-    ByteSlice extension = slice_drop(name, dot + 1U);
-    for (u32 index = 0; index < EXTENSION_COUNT; index += 1U) {
-        if (slice_eq(extension, slice_from_cstr(EXTENSIONS[index].name))) {
-            return EXTENSIONS[index].kind;
-        }
-    }
-    return LEXER_PLAIN;
-}
-
-/**
  * select a lexer from the file name and fallback interpreter shebang on the first line.
  *
  * @param path file path or basename slice
@@ -305,21 +230,11 @@ void lex_out_push(LexOut* out, u32 start, u32 end, TokenKind kind) {
  * @return detected lexer kind, or LEXER_PLAIN when unknown
  */
 [[nodiscard]] LexerKind lexer_detect(ByteSlice path, ByteSlice first_line) {
-    u64 base = 0;
-    for (u64 index = 0; index < path.len; index += 1U) {
-        if (path.ptr[index] == '/') {
-            base = index + 1U;
-        }
+    const BuiltinLanguage* language = language_defaults_detect(path, first_line);
+    if (language == nullptr) {
+        return LEXER_PLAIN;
     }
-    LexerKind kind = detect_by_name(slice_drop(path, base));
-    if (kind != LEXER_PLAIN) {
-        return kind;
-    }
-    ByteSlice interpreter = lex_shell_interpreter(first_line);
-    if (lex_shell_is_interpreter(interpreter)) {
-        return LEXER_SHELL;
-    }
-    return lex_generic_from_interpreter(interpreter);
+    return language->lexer;
 }
 
 /**

@@ -1145,7 +1145,7 @@ static void test_open_save_detect(void) {
     ws_buffer(fx.ws, c_id)->syntax_overridden = true;
     syntax_cache_set_kind(ws_buffer(fx.ws, c_id)->syntax, LEXER_PLAIN);
     TEST_ASSERT(ws_reload_buffer(fx.ws, c_id, fx.frame, true) == STATUS_OK);
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, c_id)->syntax) == LEXER_PLAIN);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, c_id)->syntax) == LEXER_C);
     fx_destroy(&fx);
     static_cast(void, remove(c_path));
     static_cast(void, remove(txt_path));

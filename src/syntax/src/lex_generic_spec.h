@@ -53,6 +53,12 @@ typedef struct {
     bool comment_after_blank;
     bool quotes_at_value;
     bool first_word_only;
+    bool char_quote_exact;
+    bool zig_lines;
+    bool line_comment_symbols;
+    bool agda_line_comment;
+    bool pascal_paren_comments;
+    const char* line_comment_exclude;
 } LangSpec;
 
 /**

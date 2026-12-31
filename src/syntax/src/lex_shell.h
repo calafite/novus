@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-27
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -33,11 +33,3 @@
  * @return interpreter basename slice, or an empty slice when absent
  */
 [[nodiscard]] ByteSlice lex_shell_interpreter(ByteSlice first_line);
-
-/**
- * test whether name matches a known POSIX or common shell interpreter.
- *
- * @param name candidate interpreter basename slice
- * @return true when name belongs to the shell interpreter table
- */
-[[nodiscard]] bool lex_shell_is_interpreter(ByteSlice name);

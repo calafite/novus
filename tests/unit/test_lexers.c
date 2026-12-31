@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -14,6 +14,7 @@
 #include "lex_test_util.h"
 #include "state_table.h"
 #include "syntax/lex.h"
+#include "syntax/language_defaults.h"
 #include "syntax/syntax.h"
 #include "syntax_internal.h"
 #include "syntax_test_util.h"
@@ -25,12 +26,14 @@
 #include <string.h>
 #include <unistd.h>
 
-constexpr u32 ALL_KIND_COUNT = 16;
+constexpr u32 ALL_KIND_COUNT = 26;
 
 static const LexerKind ALL_KINDS[ALL_KIND_COUNT] = {
-    LEXER_PLAIN, LEXER_C,      LEXER_SHELL,    LEXER_MARKDOWN, LEXER_DIFF,       LEXER_JSON,
-    LEXER_TOML,  LEXER_PYTHON, LEXER_RUST,     LEXER_GO,       LEXER_JAVASCRIPT, LEXER_TYPESCRIPT,
-    LEXER_YAML,  LEXER_LUA,    LEXER_MAKEFILE, LEXER_SQL,
+    LEXER_PLAIN,  LEXER_C,      LEXER_SHELL,    LEXER_MARKDOWN, LEXER_DIFF,       LEXER_JSON,
+    LEXER_TOML,   LEXER_PYTHON, LEXER_RUST,     LEXER_GO,       LEXER_JAVASCRIPT, LEXER_TYPESCRIPT,
+    LEXER_YAML,   LEXER_LUA,    LEXER_MAKEFILE, LEXER_SQL,      LEXER_ODIN,       LEXER_CMAKE,
+    LEXER_GLEAM,  LEXER_JULIA,  LEXER_PASCAL,   LEXER_AGDA,     LEXER_ADA,        LEXER_FORTRAN,
+    LEXER_SCHEME, LEXER_ZIG,
 };
 
 /**
@@ -296,9 +299,12 @@ static void test_shell_shebang(void) {
     expect_interpreter("#!/usr/bin/env", "");
     expect_interpreter("# comment", "");
     expect_interpreter("", "");
-    TEST_ASSERT(lex_shell_is_interpreter(slice_from_cstr("dash")));
-    TEST_ASSERT(!lex_shell_is_interpreter(slice_from_cstr("python3")));
-    TEST_ASSERT(!lex_shell_is_interpreter(slice_empty()));
+    const BuiltinLanguage* shell =
+        language_defaults_detect(SLICE_LIT("unknown"), SLICE_LIT("#!/bin/dash"));
+    TEST_ASSERT(shell != nullptr && slice_eq(slice_from_cstr(shell->name), SLICE_LIT("shell")));
+    const BuiltinLanguage* python =
+        language_defaults_detect(SLICE_LIT("unknown"), SLICE_LIT("#!/usr/bin/env python3"));
+    TEST_ASSERT(python != nullptr && slice_eq(slice_from_cstr(python->name), SLICE_LIT("python")));
 }
 
 /**
@@ -1747,6 +1753,319 @@ static void test_eng_gen_multiline(void) {
     syn_fx_destroy(&rust);
 }
 
+/**
+ * format detection names as the language table displays them.
+ */
+static void doc_language_names(char* output, usize capacity, LanguageNames names) {
+    output[0] = '\0';
+    if (names.count == 0U) {
+        test_fmt(output, capacity, "none");
+        return;
+    }
+    usize used = 0;
+    for (u32 index = 0; index < names.count; index += 1U) {
+        const char* separator = "";
+        if (index > 0U) {
+            separator = ", ";
+        }
+        int count =
+            snprintf(output + used, capacity - used, "%s`%s`", separator, names.values[index]);
+        TEST_ASSERT(count > 0);
+        TEST_ASSERT(static_cast(usize, count) < capacity - used);
+        used += static_cast(usize, count);
+    }
+}
+
+/**
+ * format line and block comment forms as the language table displays them.
+ */
+static void doc_language_comment(char* output, usize capacity, const BuiltinLanguage* language) {
+    if (language->line_comment != nullptr && language->block_open != nullptr) {
+        if (slice_eq(slice_from_cstr(language->name), SLICE_LIT("scheme"))) {
+            test_fmt(output, capacity, "`%s`; block #&#124; ... &#124;#", language->line_comment);
+        } else {
+            test_fmt(
+                output, capacity, "`%s`; block `%s ... %s`", language->line_comment,
+                language->block_open, language->block_close
+            );
+        }
+    } else if (language->line_comment != nullptr) {
+        test_fmt(output, capacity, "`%s`", language->line_comment);
+    } else if (language->block_open != nullptr) {
+        test_fmt(
+            output, capacity, "block `%s ... %s`", language->block_open, language->block_close
+        );
+    } else {
+        test_fmt(output, capacity, "none");
+    }
+}
+
+/**
+ * format a lexer category as the language table displays it.
+ */
+static void doc_language_lexer(char* output, usize capacity, LexerKind kind) {
+    switch (kind) {
+    case LEXER_PLAIN:
+        test_fmt(output, capacity, "plain");
+        break;
+    case LEXER_C:
+        test_fmt(output, capacity, "C");
+        break;
+    case LEXER_SHELL:
+    case LEXER_MARKDOWN:
+    case LEXER_DIFF:
+    case LEXER_JSON:
+    case LEXER_TOML:
+        test_fmt(output, capacity, "dedicated");
+        break;
+    case LEXER_PYTHON:
+    case LEXER_RUST:
+    case LEXER_GO:
+    case LEXER_JAVASCRIPT:
+    case LEXER_TYPESCRIPT:
+    case LEXER_YAML:
+    case LEXER_LUA:
+    case LEXER_MAKEFILE:
+    case LEXER_SQL:
+    case LEXER_ODIN:
+    case LEXER_CMAKE:
+    case LEXER_GLEAM:
+    case LEXER_JULIA:
+    case LEXER_PASCAL:
+    case LEXER_AGDA:
+    case LEXER_ADA:
+    case LEXER_FORTRAN:
+    case LEXER_SCHEME:
+    case LEXER_ZIG:
+        test_fmt(output, capacity, "generic");
+        break;
+    }
+}
+
+/**
+ * verifies detection, editing, and grammar values appear in the language guide.
+ */
+static void check_language_doc(const BuiltinLanguage* language, const char* document) {
+    char doc_row[96];
+    int row_size = snprintf(doc_row, sizeof(doc_row), "| `%s` |", language->name);
+    TEST_ASSERT(row_size > 0);
+    TEST_ASSERT(static_cast(u64, row_size) < sizeof(doc_row));
+    TEST_ASSERT(strstr(document, doc_row) != nullptr);
+    char extensions[512];
+    char filenames[512];
+    char interpreters[512];
+    char comment[128];
+    char indent_text[48];
+    char lexer[24];
+    char grammar[48];
+    doc_language_names(extensions, sizeof(extensions), language->extensions);
+    doc_language_names(filenames, sizeof(filenames), language->filenames);
+    doc_language_names(interpreters, sizeof(interpreters), language->interpreters);
+    doc_language_comment(comment, sizeof(comment), language);
+    if (language->indent_unit[0] == '\t') {
+        test_fmt(indent_text, sizeof(indent_text), "tabs, width %u", language->tab_width);
+    } else {
+        test_fmt(
+            indent_text, sizeof(indent_text), "%u spaces, tab width %u",
+            static_cast(u32, strlen(language->indent_unit)), language->tab_width
+        );
+    }
+    doc_language_lexer(lexer, sizeof(lexer), language->lexer);
+    if (language->grammar == nullptr) {
+        test_fmt(grammar, sizeof(grammar), "none");
+    } else {
+        test_fmt(grammar, sizeof(grammar), "`%s`", language->grammar);
+    }
+    char expected_row[1800];
+    int expected_size = snprintf(
+        expected_row, sizeof(expected_row), "| `%s` | %s | %s | %s | %s | %s | %s | %s |",
+        language->name, extensions, filenames, interpreters, comment, indent_text, lexer, grammar
+    );
+    TEST_ASSERT(expected_size > 0);
+    TEST_ASSERT(static_cast(u64, expected_size) < sizeof(expected_row));
+    TEST_ASSERT(strstr(document, expected_row) != nullptr);
+}
+
+/** verifies additional exact-name and versioned interpreter rules. */
+static void test_extra_detection(void) {
+    const BuiltinLanguage* ruby_file =
+        language_defaults_detect(SLICE_LIT("Gemfile"), SLICE_LIT("#!/usr/bin/env perl"));
+    TEST_ASSERT(
+        ruby_file != nullptr && slice_eq(slice_from_cstr(ruby_file->name), SLICE_LIT("ruby"))
+    );
+    ruby_file = language_defaults_detect(SLICE_LIT("Rakefile"), slice_empty());
+    TEST_ASSERT(
+        ruby_file != nullptr && slice_eq(slice_from_cstr(ruby_file->name), SLICE_LIT("ruby"))
+    );
+    const BuiltinLanguage* perl =
+        language_defaults_detect(SLICE_LIT("script"), SLICE_LIT("#!/usr/bin/env perl"));
+    TEST_ASSERT(perl != nullptr && slice_eq(slice_from_cstr(perl->name), SLICE_LIT("perl")));
+    perl = language_defaults_detect(SLICE_LIT("script"), SLICE_LIT("#!/usr/bin/env perl5.38"));
+    TEST_ASSERT(perl != nullptr && slice_eq(slice_from_cstr(perl->name), SLICE_LIT("perl")));
+}
+
+/** checks each table row has metadata and appears once in the language guide. */
+static void test_language_default_rows(void) {
+    TEST_ASSERT(language_defaults_count() >= 40U);
+    test_extra_detection();
+    FILE* docs = fopen(TEST_SOURCE_DIR "/docs/languages.md", "rb");
+    TEST_ASSERT(docs != nullptr);
+    char document[32768] = { 0 };
+    usize doc_size = fread(document, 1U, sizeof(document) - 1U, docs);
+    TEST_ASSERT(fclose(docs) == 0);
+    TEST_ASSERT(doc_size > 0U);
+    u32 documented = 0;
+    for (u32 index = 0; index < language_defaults_count(); index += 1U) {
+        const BuiltinLanguage* language = language_defaults_at(index);
+        TEST_ASSERT(language != nullptr);
+        TEST_ASSERT(language_defaults_find(slice_from_cstr(language->name)) == language);
+        TEST_ASSERT(language->tab_width > 0U);
+        TEST_ASSERT(language->indent_unit != nullptr);
+        ByteSlice comment = language_comment(slice_from_cstr(language->name));
+        ByteSlice expected_comment = slice_empty();
+        if (language->line_comment != nullptr) {
+            expected_comment = slice_from_cstr(language->line_comment);
+        }
+        TEST_ASSERT(slice_eq(comment, expected_comment));
+        TEST_ASSERT(slice_eq(
+            language_indent(slice_from_cstr(language->name)), slice_from_cstr(language->indent_unit)
+        ));
+        check_language_doc(language, document);
+        documented += 1U;
+        if (language->extensions.count > 0U) {
+            char path[96];
+            int count = snprintf(path, sizeof(path), "defaults.%s", language->extensions.values[0]);
+            TEST_ASSERT(count > 0);
+            TEST_ASSERT(static_cast(u64, count) < sizeof(path));
+            TEST_ASSERT(language_defaults_detect(slice_from_cstr(path), slice_empty()) == language);
+        }
+        for (u32 file_index = 0; file_index < language->filenames.count; file_index += 1U) {
+            ByteSlice path = slice_from_cstr(language->filenames.values[file_index]);
+            TEST_ASSERT(
+                language_defaults_detect(path, SLICE_LIT("#!/usr/bin/env python3.12")) == language
+            );
+        }
+    }
+    char* table_start = strstr(document, "## Built-in languages");
+    char* table_end = strstr(document, "## Schema");
+    TEST_ASSERT(table_start != nullptr && table_end != nullptr);
+    u32 actual_rows = 0;
+    char* line = strtok(table_start, "\n");
+    while (line != nullptr && line < table_end) {
+        if (strncmp(line, "| `", 3U) == 0) {
+            actual_rows += 1U;
+        }
+        line = strtok(nullptr, "\n");
+    }
+    TEST_ASSERT(documented == language_defaults_count());
+    TEST_ASSERT(actual_rows == documented);
+}
+
+/**
+ * checks table metadata and basename, extension, and shebang detection.
+ */
+static void test_language_defaults_table(void) {
+    test_language_default_rows();
+    TEST_ASSERT(lexer_detect(SLICE_LIT("unit.cpp"), slice_empty()) == LEXER_C);
+    TEST_ASSERT(lexer_detect(SLICE_LIT("unit.jsx"), slice_empty()) == LEXER_JAVASCRIPT);
+    TEST_ASSERT(lexer_detect(SLICE_LIT("unit.tsx"), slice_empty()) == LEXER_TYPESCRIPT);
+    TEST_ASSERT(
+        lexer_detect(SLICE_LIT("unit.py"), SLICE_LIT("#!/usr/bin/env node")) == LEXER_PYTHON
+    );
+    TEST_ASSERT(
+        lexer_detect(SLICE_LIT("unit.unknown"), SLICE_LIT("#!/usr/bin/env python3.12"))
+        == LEXER_PYTHON
+    );
+    TEST_ASSERT(
+        lexer_detect(SLICE_LIT("unit.unknown"), SLICE_LIT("#!/usr/bin/env tsx")) == LEXER_TYPESCRIPT
+    );
+}
+
+/** checks representative tokens and apostrophe forms for the added generic lexers. */
+static void test_added_generic_languages(void) {
+    struct Sample {
+        LexerKind kind;
+        const char* text;
+        const char* spans;
+    };
+    static const struct Sample samples[] = {
+        { LEXER_ZIG, "const n = 42; // ok", "K0-5 N10-12 C14-19" },
+        { LEXER_ODIN, "proc main() {}", "K0-4 F5-9" },
+        { LEXER_CMAKE, "PROJECT(demo)", "K0-7" },
+        { LEXER_GLEAM, "pub fn main() { 7 }", "K0-3 K4-6 F7-11 N16-17" },
+        { LEXER_JULIA, "function f() = 12 # ok", "K0-8 F9-10 N15-17 C18-22" },
+        { LEXER_PASCAL, "BEGIN writeln('x'); END", "K0-5 F6-13 S14-17 K20-23" },
+        { LEXER_AGDA, "module M where -- ok", "K0-6 K9-14 C15-20" },
+        { LEXER_ADA, "PROCEDURE Main IS X : INTEGER := 3; -- ok", "K0-9 K15-17 N33-34 C36-41" },
+        { LEXER_FORTRAN, "PROGRAM demo\n! ok", "K0-7 C13-17" },
+        { LEXER_SCHEME, "(define x 9) ; ok", "K1-7 N10-11 C13-17" },
+    };
+    for (u32 index = 0; index < sizeof(samples) / sizeof(samples[0]); index += 1U) {
+        LexFx fx = { 0 };
+        lexfx_init(&fx, samples[index].kind);
+        EXPECT_LINE(&fx, samples[index].text, samples[index].spans);
+        lexfx_destroy(&fx);
+    }
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_ADA);
+    EXPECT_LINE(&fx, "X'First", "");
+    lexfx_destroy(&fx);
+    lexfx_init(&fx, LEXER_JULIA);
+    EXPECT_LINE(&fx, "A'", "");
+    lexfx_destroy(&fx);
+    lexfx_init(&fx, LEXER_SCHEME);
+    EXPECT_LINE(&fx, "'x", "");
+    lexfx_destroy(&fx);
+    lexfx_init(&fx, LEXER_ZIG);
+    EXPECT_LINE(&fx, "\\\\ multiline text", "S0-17");
+    EXPECT_LINE(&fx, "  \\\\ multiline text", "S2-19");
+    EXPECT_LINE(&fx, "const s = \\\\hello", "K0-5 S10-17");
+    EXPECT_LINE(&fx, "/// docs", "C0-8");
+    EXPECT_LINE(&fx, "@import(\"std\")", "R0-7 S8-13");
+    EXPECT_LINE(&fx, "@\"quoted name\"", "");
+    EXPECT_LINE(&fx, "'x'", "S0-3");
+    EXPECT_LINE(&fx, "bitpack const", "K0-7 K8-13");
+    lexfx_destroy(&fx);
+    lexfx_init(&fx, LEXER_JULIA);
+    EXPECT_LINE(&fx, "#= outer #= inner =# tail =#", "C0-28");
+    EXPECT_LINE(&fx, "#= outer", "C0-8");
+    EXPECT_LINE(&fx, "function hidden()", "C0-17");
+    EXPECT_LINE(&fx, "=# function visible()", "C0-2 K3-11 F12-19");
+    lexfx_destroy(&fx);
+    lexfx_init(&fx, LEXER_CMAKE);
+    EXPECT_LINE(&fx, "#[=[ outer", "C0-10");
+    EXPECT_LINE(&fx, "PROJECT(hidden)", "C0-15");
+    EXPECT_LINE(&fx, "]=] PROJECT(visible)", "C0-3 K4-11");
+    lexfx_destroy(&fx);
+    lexfx_init(&fx, LEXER_FORTRAN);
+    EXPECT_LINE(&fx, "PRINT *, 'Hello!'", "K0-5 S9-17");
+    lexfx_destroy(&fx);
+    const BuiltinLanguage* scheme =
+        language_defaults_detect(SLICE_LIT("run"), SLICE_LIT("#!/usr/bin/env chibi-scheme"));
+    TEST_ASSERT(scheme != nullptr && slice_eq(slice_from_cstr(scheme->name), SLICE_LIT("scheme")));
+}
+
+/** checks Agda operators and Pascal alternate block comments. */
+static void test_added_comment_edges(void) {
+    LexFx fx = { 0 };
+    lexfx_init(&fx, LEXER_AGDA);
+    EXPECT_LINE(&fx, "{- outer {- inner -} tail -}", "C0-28");
+    EXPECT_LINE(&fx, "-->", "");
+    EXPECT_LINE(&fx, "--+", "");
+    EXPECT_LINE(&fx, "------", "C0-6");
+    EXPECT_LINE(&fx, "---- note", "C0-9");
+    EXPECT_LINE(&fx, "--(note)", "C0-8");
+    EXPECT_LINE(&fx, "--⊕ x", "");
+    lexfx_destroy(&fx);
+    lexfx_init(&fx, LEXER_PASCAL);
+    EXPECT_LINE(&fx, "(* BEGIN *)", "C0-11");
+    EXPECT_LINE(&fx, "(*) BEGIN", "C0-9");
+    EXPECT_LINE(&fx, "", "");
+    EXPECT_LINE(&fx, "BEGIN", "C0-5");
+    EXPECT_LINE(&fx, "*) BEGIN", "C0-2 K3-8");
+    lexfx_destroy(&fx);
+}
+
 static const TestCase CASES[] = {
     { "shell_words_and_comments", test_shell_words },
     { "shell_quotes", test_shell_quotes },
@@ -1802,6 +2121,9 @@ static const TestCase CASES[] = {
     { "generic_opened_files_pick_the_generic_lexer", test_gen_open_files },
     { "engine_generic_edits_converge", test_eng_gen_edits },
     { "engine_generic_multiline_state_across_checkpoints", test_eng_gen_multiline },
+    { "language_defaults_table", test_language_defaults_table },
+    { "added_generic_languages", test_added_generic_languages },
+    { "added_comment_edges", test_added_comment_edges },
 };
 
 /**

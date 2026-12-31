@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-27
- * modified: 2026-12-27
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -52,6 +52,7 @@ typedef struct {
 typedef struct {
     GrammarId lang;
     GrammarRuleKind kind;
+    bool catalog_default;
     u8 len;
     u8 text[GRAMMAR_RULE_MAX];
 } GrammarRule;
