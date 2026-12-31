@@ -389,6 +389,7 @@ novus_lsp = static_library(
     lsp_sources,
     include_directories: [inc_lsp_public, inc_lsp_private],
     dependencies: [novus_core_base_dep, novus_text_dep, novus_buffer_dep, novus_selection_dep, novus_syntax_dep, novus_grammar_dep, novus_term_dep, yy_dep],
+    c_args: ['-DNOVUS_VERSION="' + meson.project_version() + '"'],
 )
 
 novus_lsp_dep = declare_dependency(
