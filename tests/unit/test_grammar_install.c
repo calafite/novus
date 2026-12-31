@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-07
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "config/config.h"
@@ -747,9 +747,16 @@ static void check_tsx_fallback(const char* tsx_file) {
     fx_destroy(&fx);
 }
 
-/** verifies an explicit rule list blocks an unmatched shebang grammar. */
-static void check_shebang_rule(const char* script_file, const char* toml_file, const char* rules) {
+/** verifies shebang rule selection with and without an explicit limit. */
+static void shebang_case(
+    const char* script_file,
+    const char* toml_file,
+    const char* rules,
+    const char* interpreter,
+    bool expected_active
+) {
     write_text_file(toml_file, rules);
+    write_text_file(script_file, interpreter);
     Fx fx = { 0 };
     fx_init_sized(&fx, "", 8, 60);
     ConfigLoadSpec spec = {
@@ -768,6 +775,32 @@ static void check_shebang_rule(const char* script_file, const char* toml_file, c
     ByteSlice name = slice_empty();
     TEST_ASSERT(ws_buffer_language(fx.ws, ws_buffer(fx.ws, bid), &name));
     TEST_ASSERT(slice_eq(name, SLICE_LIT("python")));
+    TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, bid)->gparse) == expected_active);
+    fx_destroy(&fx);
+}
+
+/** verifies an unknown shebang does not select an installed grammar. */
+static void unknown_shebang_case(
+    const char* script_file,
+    const char* toml_file,
+    const char* interpreter
+) {
+    write_text_file(toml_file, "[[language]]\nname = \"python\"\n");
+    write_text_file(script_file, interpreter);
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 8, 60);
+    ConfigLoadSpec spec = {
+        .languages_path = slice_from_cstr(toml_file),
+        .rc_path = slice_empty(),
+        .skip_rc = false,
+        .skip_languages = false,
+    };
+    TEST_ASSERT(config_load(config_bridge_port(fx.ws), fx.frame, &spec) == STATUS_OK);
+    BufferId bid = BUFFER_NULL;
+    TEST_ASSERT(ws_open_file(fx.ws, fx.frame, slice_from_cstr(script_file), &bid) == STATUS_OK);
+    TEST_ASSERT(ws_show_opened(fx.ws, session_focus(fx.ws->session), bid) == STATUS_OK);
+    ByteSlice name = slice_empty();
+    TEST_ASSERT(!ws_buffer_language(fx.ws, ws_buffer(fx.ws, bid), &name));
     TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, bid)->gparse));
     fx_destroy(&fx);
 }
@@ -878,6 +911,9 @@ static void check_rule_fallbacks(
     );
     TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(cmd));
     run_shell_ok(cmd);
+    write_text_file(
+        toml_file, "[[language]]\nname = \"typescript\"\nextensions = [\"ts\", \"tsx\"]\n"
+    );
     check_tsx_fallback(tsx_file);
 
     written = snprintf(
@@ -889,11 +925,18 @@ static void check_rule_fallbacks(
     );
     TEST_ASSERT(written > 0 && static_cast(usize, written) < sizeof(cmd));
     run_shell_ok(cmd);
-    check_shebang_rule(
-        script_file, toml_file, "[[language]]\nname = \"python\"\nextensions = [\"py\"]\n"
+    shebang_case(
+        script_file, toml_file, "[[language]]\nname = \"python\"\n",
+        "#!/usr/bin/env python3\nprint('ok')\n", true
     );
-    check_shebang_rule(
-        script_file, toml_file, "[[language]]\nname = \"python\"\nshebangs = [\"python-custom\"]\n"
+    unknown_shebang_case(script_file, toml_file, "#!/usr/bin/env python-custom\nprint('ok')\n");
+    shebang_case(
+        script_file, toml_file, "[[language]]\nname = \"python\"\nshebangs = [\"python3\"]\n",
+        "#!/usr/bin/env python3\nprint('ok')\n", true
+    );
+    shebang_case(
+        script_file, toml_file, "[[language]]\nname = \"python\"\nshebangs = [\"python3\"]\n",
+        "#!/usr/bin/env python3.2\nprint('ok')\n", false
     );
 }
 

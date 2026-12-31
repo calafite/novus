@@ -128,7 +128,10 @@ Novus is data-oriented C23 with a deliberately small language subset. In short:
 - Use `static constexpr` for file-private constants, `constexpr` in headers, typed enums, and
   `static inline` instead of numeric `#define` constants. Preprocessor use is limited to includes,
   `#pragma once`, platform guards, and the shared helpers in `core/types.h`, `core/slice.h`, and
-  `core/allocator.h`.
+  `core/allocator.h`. GCC 14 and Clang 21 reject non-null pointer initializers in `constexpr`
+  objects under `-std=c23 -Wpedantic -Werror`, including pointer members of structs. Keep immutable
+  pointer-backed tables and strings `static const`; use `constexpr` where the initializer is
+  representable.
 
 **Naming**
 

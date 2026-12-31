@@ -16,6 +16,11 @@ Defaults set in `meson.build`: `c_std=c23`, `buildtype=release` (`-O3`), `b_ndeb
 
 A change must build without warnings. Shared modules that must export symbols (such as `tests/fixtures/abi_fixture.c`) annotate them with `[[gnu::visibility("default")]]`.
 
+GCC 14 and Clang 21 reject non-null pointer initializers in C23 `constexpr` objects with
+`-Wpedantic -Werror`, including pointer members of structs. Immutable pointer-backed strings,
+language defaults, and protected-opener tables use `static const`; pointer-free representable
+constants use `static constexpr`.
+
 ## Feature options
 
 Defined in `meson.options`. All are Meson `feature` options, default `enabled`, so each also accepts `auto` and `disabled`.
