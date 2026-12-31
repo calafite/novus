@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-03
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -1201,6 +1201,48 @@ static void test_sweep_large_k(void) {
 }
 
 /**
+ * verify that repeated sweeps inside one undo group stay linear in the cursor count.
+ *
+ * the cost guard is the input itself: recording each cursor into a growing open change set,
+ * or counting whole pieces on every split, needs minutes at this size.
+ */
+static void test_sweep_cost(void) {
+    constexpr u64 LINES = 400000ULL;
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    SelectionSet* set = nullptr;
+    TEST_ASSERT(sel_set_create(test_allocator(), &set) == STATUS_OK);
+    for (u64 line = 0; line < LINES; line += 1U) {
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("a\n")) == STATUS_OK);
+        TEST_ASSERT(sel_set_push(set, pt(line * 2U)) == STATUS_OK);
+    }
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    BufferApplySpec fill = { .text = byte_buffer_slice(text) };
+    TEST_ASSERT(buffer_apply_edit(buffer, fill, nullptr) == STATUS_OK);
+
+    TEST_ASSERT(buffer_begin_edit(buffer, slice_empty()) == STATUS_OK);
+    const ByteSlice typed = SLICE_LIT("x");
+    const SelEditTexts texts = { &typed, 1U };
+    const SelEditSpec spec = { SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP };
+    for (u32 key = 0; key < 3U; key += 1U) {
+        TEST_ASSERT(sel_edit_sweep(buffer, set, spec, texts, nullptr) == STATUS_OK);
+    }
+    TEST_ASSERT(buffer_total_bytes(buffer) == LINES * 5U);
+    TEST_ASSERT(buffer_line_count(buffer) == LINES + 1U);
+    TEST_ASSERT(change_set_count(buffer_open_changes(buffer)) == LINES);
+    const Change last = change_set_items(buffer_open_changes(buffer))[LINES - 1U];
+    TEST_ASSERT(last.pos == (LINES - 1U) * 2U);
+    TEST_ASSERT(last.deleted_len == 0 && last.inserted_len == 3U);
+    TEST_ASSERT(sel_set_items(set)[LINES - 1U].head == (LINES * 5U) - 2U);
+    TEST_ASSERT(buffer_commit_edit(buffer, slice_empty(), nullptr) == STATUS_OK);
+
+    buffer_destroy(buffer);
+    sel_set_destroy(set);
+    byte_buffer_destroy(text);
+}
+
+/**
  * register and execute all selection unit tests.
  *
  * @return zero on success
@@ -1236,6 +1278,7 @@ int main(void) {
         { "undo_restores_sets", test_undo_selections },
         { "no_op_sweep", test_sweep_no_op },
         { "sweep_large_k", test_sweep_large_k },
+        { "sweep_cost", test_sweep_cost },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

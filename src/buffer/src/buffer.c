@@ -123,6 +123,7 @@ void buffer_destroy(Buffer* buffer) {
     byte_buffer_destroy(buffer->observers);
     byte_buffer_destroy(buffer->open_pre_sel);
     change_set_destroy(buffer->open_changes);
+    change_set_destroy(buffer->batch_changes);
     byte_buffer_destroy(buffer->file_path);
     byte_buffer_destroy(buffer->recovery_path);
     undo_tree_destroy(buffer->undo);

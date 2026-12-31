@@ -29,6 +29,7 @@ struct Buffer {
     u32 open_gen;
     u64 edit_rev;
     ChangeSet* open_changes;
+    ChangeSet* batch_changes;
     ByteBuffer* open_pre_sel;
     ByteBuffer* observers;
     u32 undo_limit;

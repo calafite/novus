@@ -1,9 +1,10 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-10
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "buffer/change.h"
+#include "change_internal.h"
 
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
@@ -600,6 +601,162 @@ typedef struct {
     }
     u64 high = last_overlapping_change(changes, left, edit_end);
     return merge_overlapping_changes(changes, left, high, edit);
+}
+
+typedef struct {
+    Change* items;
+    u64* starts;
+    u64 earlier;
+    u64 earlier_end;
+    const Change* later;
+    u64 next;
+    u64 later_end;
+    u64 earlier_delta;
+    u64 later_delta;
+    u64 written;
+} Composition;
+
+typedef struct {
+    u64 low;
+    u64 high;
+    u64 earlier_net;
+    u64 later_net;
+} Cluster;
+
+/**
+ * grow a cluster by the next earlier or later record that touches it.
+ *
+ * all spans are compared in the text between the two change sets.
+ *
+ * @param merge composition cursors advanced past the absorbed record
+ * @param cluster touching span and net length changes accumulated so far
+ * @return true when a record was absorbed
+ */
+[[nodiscard]] static bool absorb_record(Composition* merge, Cluster* cluster) {
+    if (merge->earlier < merge->earlier_end && merge->starts[merge->earlier] <= cluster->high) {
+        Change record = merge->items[merge->earlier];
+        u64 end = merge->starts[merge->earlier] + record.inserted_len;
+        cluster->high = max_u64(cluster->high, end);
+        cluster->earlier_net += record.inserted_len - record.deleted_len;
+        merge->earlier += 1U;
+        return true;
+    }
+    if (merge->next < merge->later_end && merge->later[merge->next].pos <= cluster->high) {
+        Change record = merge->later[merge->next];
+        cluster->high = max_u64(cluster->high, record.pos + record.deleted_len);
+        cluster->later_net += record.inserted_len - record.deleted_len;
+        merge->next += 1U;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * merge the next run of touching records into at most one composed record.
+ *
+ * the output never overtakes the unread earlier records, so both can share storage.
+ *
+ * @param merge composition cursors with at least one unread record
+ */
+static void compose_cluster(Composition* merge) {
+    bool from_later = merge->earlier == merge->earlier_end;
+    if (!from_later && merge->next < merge->later_end) {
+        from_later = merge->later[merge->next].pos < merge->starts[merge->earlier];
+    }
+    Cluster cluster = { 0 };
+    if (from_later) {
+        cluster.low = merge->later[merge->next].pos;
+    } else {
+        cluster.low = merge->starts[merge->earlier];
+    }
+    cluster.high = cluster.low;
+    while (absorb_record(merge, &cluster)) {
+    }
+    u64 span = cluster.high - cluster.low;
+    Change composed = {
+        .pos = cluster.low - merge->earlier_delta,
+        .deleted_len = span - cluster.earlier_net,
+        .inserted_len = span + cluster.later_net,
+    };
+    if (composed.deleted_len != 0 || composed.inserted_len != 0) {
+        merge->items[merge->written] = composed;
+        merge->starts[merge->written] = cluster.low + merge->later_delta;
+        merge->written += 1U;
+    }
+    merge->earlier_delta += cluster.earlier_net;
+    merge->later_delta += cluster.later_net;
+}
+
+/**
+ * ensure capacity so that recording up to record_count records cannot fail.
+ *
+ * @param changes non-null change set to grow
+ * @param record_count total number of records to make room for
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for null changes,
+ * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM on allocation failure
+ */
+[[nodiscard]] ExecStatus change_set_reserve(ChangeSet* changes, u64 record_count) {
+    if (changes == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    u64 change_bytes = 0;
+    u64 offset_bytes = 0;
+    TRY(checked_byte_size(record_count, static_cast(u64, sizeof(Change)), &change_bytes));
+    TRY(checked_byte_size(record_count, static_cast(u64, sizeof(u64)), &offset_bytes));
+    TRY(byte_buffer_reserve(changes->buffer, change_bytes));
+    return byte_buffer_reserve(changes->prefix_offsets, offset_bytes);
+}
+
+/**
+ * compose a later change set into an earlier one with one linear merge.
+ *
+ * the later records are positioned in the text the earlier set produces. the result matches
+ * recording each later edit in ascending order: touching spans merge and net no-ops vanish.
+ * leaves changes untouched on failure, and cannot fail once room for both has been reserved.
+ *
+ * @param changes non-null earlier change set replaced by the composition
+ * @param later non-null later change set, distinct from changes
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments,
+ * STATUS_ERR_OVERFLOW on size overflow, or STATUS_ERR_OOM on allocation failure
+ */
+[[nodiscard]] ExecStatus change_set_compose(ChangeSet* changes, const ChangeSet* later) {
+    if (changes == nullptr || changes == later) {
+        return STATUS_ERR_INVALID;
+    }
+    if (later == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    u64 earlier_count = change_set_count(changes);
+    u64 later_count = change_set_count(later);
+    if (later_count == 0) {
+        return STATUS_OK;
+    }
+    u64 total = earlier_count + later_count;
+    TRY(change_set_reserve(changes, total));
+    TRY(byte_buffer_resize(changes->buffer, total * static_cast(u64, sizeof(Change))));
+    TRY(byte_buffer_resize(changes->prefix_offsets, total * static_cast(u64, sizeof(u64))));
+
+    Composition merge = {
+        .items = mutable_items(changes),
+        .starts = mutable_offsets(changes),
+        .earlier = later_count,
+        .earlier_end = total,
+        .later = change_set_items(later),
+        .later_end = later_count,
+    };
+    core_memmove(
+        merge.items + later_count, merge.items, earlier_count * static_cast(u64, sizeof(Change))
+    );
+    core_memmove(
+        merge.starts + later_count, merge.starts, earlier_count * static_cast(u64, sizeof(u64))
+    );
+    while (merge.earlier < merge.earlier_end || merge.next < merge.later_end) {
+        compose_cluster(&merge);
+    }
+    TRY(byte_buffer_resize(changes->buffer, merge.written * static_cast(u64, sizeof(Change))));
+    return byte_buffer_resize(
+        changes->prefix_offsets, merge.written * static_cast(u64, sizeof(u64))
+    );
 }
 
 /**

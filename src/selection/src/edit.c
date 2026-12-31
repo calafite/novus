@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "selection/edit.h"
 
@@ -87,67 +87,66 @@ typedef struct {
     return texts.items[index];
 }
 
-typedef struct {
-    Buffer* buffer;
-    SelEditSpec spec;
-    ChangeSet* out_changes;
-} SweepTarget;
-
 /**
- * apply one selection edit using a grouped target descriptor.
+ * describe the replacement one selection asks for, in pre-sweep coordinates.
  *
- * @param target buffer, edit spec, and optional change set output
- * @param slot mutable selection entry updated in place
+ * @param kind edit operation
+ * @param selection selection the edit acts on
  * @param text replacement text slice
- * @param delta in-out running insertion and deletion totals
- * @return execution status; STATUS_OK on success or buffer/change error
+ * @return replacement covering the selection, or an insertion at one of its ends
  */
-[[nodiscard]] static ExecStatus step_edit(
-    const SweepTarget* target,
-    Selection* slot,
-    ByteSlice text,
-    SweepDelta* delta
+[[nodiscard]] static BufferReplaceSpec planned(
+    SelEditKind kind,
+    Selection selection,
+    ByteSlice text
 ) {
-    const Selection original = *slot;
-    u64 pre_pos = sel_start(original);
-    u64 pre_del = 0U;
-    switch (target->spec.kind) {
+    BufferReplaceSpec replace = { .offset = sel_start(selection), .text = text };
+    switch (kind) {
     case SEL_EDIT_REPLACE:
-        pre_del = sel_len(original);
+        replace.delete_length = sel_len(selection);
         break;
     case SEL_EDIT_INSERT_BEFORE:
         break;
     case SEL_EDIT_INSERT_AFTER:
-        pre_pos = sel_end(original);
+        replace.offset = sel_end(selection);
         break;
     }
-    BufferReplaceSpec replace_spec = {
-        .offset = shifted(pre_pos, *delta),
-        .delete_length = pre_del,
-        .text = text,
-    };
-    BufferReplaceResult replaced = buffer_edit_replace(target->buffer, replace_spec);
-    TRY(replaced.status);
-    u64 actual_pos = replaced.actual_offset;
-    u64 actual_del = replaced.actual_delete;
-    if (target->out_changes != nullptr) {
-        TRY(change_set_record_open(target->out_changes, actual_pos, actual_del, text.len));
+    return replace;
+}
+
+/**
+ * move the selections of applied edits to their landing positions.
+ *
+ * @param items selections updated in place
+ * @param spec edit operation and landing policy
+ * @param applied edits rewritten with their actual spans
+ * @param count number of applied edits
+ */
+static void land_all(
+    Selection* items,
+    SelEditSpec spec,
+    const BufferReplaceSpec* applied,
+    u64 count
+) {
+    SweepDelta delta = { 0 };
+    for (u64 index = 0U; index < count; index += 1U) {
+        const LandInput input = {
+            .spec = spec,
+            .original = items[index],
+            .actual_pos = applied[index].offset,
+            .text_len = applied[index].text.len,
+            .delta = delta,
+        };
+        items[index] = landed(&input);
+        delta.inserted_bytes += applied[index].text.len;
+        delta.deleted_bytes += applied[index].delete_length;
     }
-    const LandInput input = {
-        .spec = target->spec,
-        .original = original,
-        .actual_pos = actual_pos,
-        .text_len = text.len,
-        .delta = *delta,
-    };
-    *slot = landed(&input);
-    delta->inserted_bytes += text.len;
-    delta->deleted_bytes += actual_del;
-    return STATUS_OK;
 }
 
 /**
  * apply an edit specification across every selection inside an open undo group.
+ *
+ * the whole sweep reaches the buffer as one batch.
  *
  * @param buffer non-null buffer with an open edit group
  * @param set non-null normalized selection set updated and re-normalized in place
@@ -173,12 +172,28 @@ typedef struct {
     if (out_changes != nullptr) {
         change_set_clear(out_changes);
     }
-    const SweepTarget target = { .buffer = buffer, .spec = spec, .out_changes = out_changes };
-    Selection* items = sel_set_items_mut(set);
-    SweepDelta delta = { 0 };
-    for (u64 index = 0U; index < count; index += 1U) {
-        TRY(step_edit(&target, &items[index], text_for_index(texts, index), &delta));
+    BufferReplaceSpec single = { 0 };
+    BufferReplaceSpec* edits = &single;
+    ByteBuffer* storage = nullptr;
+    if (count > 1U) {
+        TRY(byte_buffer_create(buffer_allocator(buffer), 0U, &storage));
+        const ExecStatus sized =
+            byte_buffer_resize(storage, count * static_cast(u64, sizeof(BufferReplaceSpec)));
+        if (sized != STATUS_OK) {
+            byte_buffer_destroy(storage);
+            return sized;
+        }
+        edits = reinterpret_cast(BufferReplaceSpec*, byte_buffer_mutable_data(storage));
     }
+    Selection* items = sel_set_items_mut(set);
+    for (u64 index = 0U; index < count; index += 1U) {
+        edits[index] = planned(spec.kind, items[index], text_for_index(texts, index));
+    }
+    const BufferBatch batch = { .edits = edits, .count = count, .changes = out_changes };
+    const BufferBatchResult result = buffer_edit_batch(buffer, batch);
+    land_all(items, spec, edits, result.applied);
+    byte_buffer_destroy(storage);
+    TRY(result.status);
     return sel_set_normalize(set);
 }
 

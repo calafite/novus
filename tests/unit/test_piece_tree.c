@@ -1,8 +1,9 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
+#include "piece_tree_batch.h"
 #include "piece_tree_internal.h"
 #include "store_internal.h"
 #include "core/allocator.h"
@@ -431,6 +432,247 @@ static void test_lines_stream_cursor(void) {
 }
 
 /**
+ * verify that splitting a small prefix off a full piece does not rescan the whole piece.
+ *
+ * every byte is a line feed, the slowest input for line counting, and each of the many splits
+ * leaves a long remainder, so rescanning both halves needs minutes under the sanitizers.
+ */
+static void test_split_cost(void) {
+    constexpr u64 ORIG_SIZE = 1ULL << 20U;
+    constexpr u64 STRIDE = 8ULL;
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_resize(text, ORIG_SIZE) == STATUS_OK);
+    core_memset(byte_buffer_mutable_data(text), '\n', ORIG_SIZE);
+
+    OrigStore orig = { 0 };
+    AddStore add = { 0 };
+    PieceTree tree = { 0 };
+    orig_store_init_empty(&orig, test_allocator());
+    TEST_ASSERT(orig_store_from_slice(&orig, byte_buffer_slice(text)) == STATUS_OK);
+    add_store_init(&add, test_allocator());
+    TEST_ASSERT(piece_tree_init(&tree, test_allocator(), &orig, &add, 16) == STATUS_OK);
+    NodeId root = NODE_NULL;
+    TEST_ASSERT(piece_tree_build_orig(&tree, &root) == STATUS_OK);
+
+    u64 inserted = 0;
+    for (u64 offset = STRIDE; offset < ORIG_SIZE; offset += STRIDE) {
+        PieceInsertSpec spec = {
+            .generation = 1,
+            .offset = offset + inserted,
+            .text = slice_from_cstr("x"),
+        };
+        u64 actual = 0;
+        TEST_ASSERT(piece_tree_insert(&tree, &root, spec, &actual) == STATUS_OK);
+        inserted += 1U;
+    }
+    piece_tree_verify_invariants(&tree, root);
+    TEST_ASSERT(piece_tree_total_bytes(&tree, root) == ORIG_SIZE + inserted);
+    TEST_ASSERT(piece_tree_line_count(&tree, root) == ORIG_SIZE + 1U);
+
+    piece_tree_destroy(&tree);
+    add_store_destroy(&add);
+    orig_store_destroy(&orig);
+    byte_buffer_destroy(text);
+}
+
+typedef struct {
+    OrigStore orig;
+    AddStore add;
+    PieceTree tree;
+    NodeId root;
+} TreeFixture;
+
+/**
+ * build a tree over a copy of the given bytes.
+ *
+ * @param fixture storage initialized in place
+ * @param text original contents
+ */
+static void fixture_open(TreeFixture* fixture, ByteSlice text) {
+    *fixture = (TreeFixture){ 0 };
+    orig_store_init_empty(&fixture->orig, test_allocator());
+    TEST_ASSERT(orig_store_from_slice(&fixture->orig, text) == STATUS_OK);
+    add_store_init(&fixture->add, test_allocator());
+    TEST_ASSERT(
+        piece_tree_init(&fixture->tree, test_allocator(), &fixture->orig, &fixture->add, 16)
+        == STATUS_OK
+    );
+    TEST_ASSERT(piece_tree_build_orig(&fixture->tree, &fixture->root) == STATUS_OK);
+}
+
+/**
+ * release a tree fixture.
+ *
+ * @param fixture storage to release
+ */
+static void fixture_close(TreeFixture* fixture) {
+    piece_tree_destroy(&fixture->tree);
+    add_store_destroy(&fixture->add);
+    orig_store_destroy(&fixture->orig);
+}
+
+/**
+ * offer a batch to the rebuild and report whether it was applied.
+ *
+ * @param fixture tree under test
+ * @param edits ordered disjoint edits
+ * @param count number of edits
+ * @return true when the rebuild applied them, false when it declined
+ */
+static bool offer_batch(TreeFixture* fixture, const BufferReplaceSpec* edits, u64 count) {
+    PieceBatch batch = { .edits = edits, .count = count, .generation = 1 };
+    bool applied = false;
+    TEST_ASSERT(piece_tree_rebuild(&fixture->tree, &fixture->root, batch, &applied) == STATUS_OK);
+    piece_tree_verify_invariants(&fixture->tree, fixture->root);
+    return applied;
+}
+
+/**
+ * count the bytes appended to an add store so far.
+ *
+ * @param add store to measure
+ * @return total length of its pages
+ */
+static u64 add_store_bytes(const AddStore* add) {
+    if (add->pages == nullptr) {
+        return 0;
+    }
+    ByteBuffer* const* pages = reinterpret_cast(ByteBuffer* const*, byte_buffer_data(add->pages));
+    u64 count = byte_buffer_length(add->pages) / static_cast(u64, sizeof(ByteBuffer*));
+    u64 total = 0;
+    for (u64 index = 0; index < count; index += 1U) {
+        total += byte_buffer_length(pages[index]);
+    }
+    return total;
+}
+
+/**
+ * verify which batches the rebuild takes, and that a declined batch changes nothing.
+ */
+static void test_rebuild_choice(void) {
+    TreeFixture fixture;
+    ByteSlice text = SLICE_LIT("ab\xE2\x82\xAC\ncd\n");
+    fixture_open(&fixture, text);
+    NodeId before = fixture.root;
+    BufferReplaceSpec one[] = { { .offset = 0, .text = SLICE_LIT("x") } };
+    TEST_ASSERT(!offer_batch(&fixture, one, 1));
+    BufferReplaceSpec inside[] = { { .offset = 0, .text = SLICE_LIT("x") }, { .offset = 3 } };
+    inside[1].text = SLICE_LIT("y");
+    TEST_ASSERT(!offer_batch(&fixture, inside, 2));
+    BufferReplaceSpec past[] = { { .offset = 0 }, { .offset = 8, .delete_length = 9 } };
+    TEST_ASSERT(!offer_batch(&fixture, past, 2));
+    static u8 oversized[PIECE_MAX_BYTES + 1U];
+    BufferReplaceSpec large[] = { { .offset = 0, .text = SLICE_LIT("x") }, { .offset = 2 } };
+    large[1].text = slice_from_parts(oversized, sizeof(oversized));
+    u64 appended = add_store_bytes(&fixture.add);
+    TEST_ASSERT(!offer_batch(&fixture, large, 2));
+    TEST_ASSERT(add_store_bytes(&fixture.add) == appended);
+    TEST_ASSERT(node_id_eq(fixture.root, before));
+    assert_tree_matches_slice(&fixture.tree, fixture.root, text);
+
+    BufferReplaceSpec clean[] = {
+        { .offset = 0, .delete_length = 1, .text = SLICE_LIT("X") },
+        { .offset = 1, .delete_length = 1 },
+        { .offset = 9, .text = SLICE_LIT("!") },
+    };
+    TEST_ASSERT(offer_batch(&fixture, clean, 3));
+    assert_tree_matches_slice(&fixture.tree, fixture.root, SLICE_LIT("X\xE2\x82\xAC\ncd\n!"));
+    fixture_close(&fixture);
+}
+
+typedef struct {
+    u64 paste;
+    u64 again;
+    u64 keys;
+} Burst;
+
+/**
+ * assert that every line holds the two pastes, then the typed letters, then the original text.
+ *
+ * @param fixture tree after the burst
+ * @param burst pasted and typed lengths per line
+ * @param lines number of lines
+ */
+static void assert_burst_text(const TreeFixture* fixture, Burst burst, u64 lines) {
+    u64 width = burst.paste + burst.again + burst.keys;
+    u64 total = lines * (width + 2U);
+    u8* expected = nullptr;
+    TEST_ASSERT(allocator_array(test_allocator(), u8, total, &expected) == STATUS_OK);
+    core_memset(expected, 'x', total);
+    for (u64 index = 0; index < lines; index += 1U) {
+        u8* line = expected + (index * (width + 2U));
+        core_memset(line, 'p', burst.paste);
+        core_memset(line + burst.paste, 'q', burst.again);
+        line[width] = 'a';
+        line[width + 1U] = '\n';
+    }
+    assert_tree_matches_slice(&fixture->tree, fixture->root, slice_from_parts(expected, total));
+    allocator_free(test_allocator(), expected, total);
+}
+
+/**
+ * paste up to two runs at many cursors, then type at them one letter at a time, and check the
+ * text, the add-store bytes and the live pieces.
+ *
+ * each recopied byte joins a run at least twice as long, so a typed byte is written only a few
+ * times over, and a paste longer than the typing that follows is never written again.
+ *
+ * @param burst pasted bytes per cursor, then number of single letters typed
+ */
+static void check_burst(Burst burst) {
+    constexpr u64 CURSORS = 100;
+    constexpr u64 PASTE_CAP = 900;
+    u8 lines[CURSORS * 2U];
+    u8 first[PASTE_CAP];
+    u8 second[PASTE_CAP];
+    BufferReplaceSpec edits[CURSORS];
+    core_memset(first, 'p', sizeof(first));
+    core_memset(second, 'q', sizeof(second));
+    for (u64 index = 0; index < CURSORS; index += 1U) {
+        lines[index * 2U] = 'a';
+        lines[(index * 2U) + 1U] = '\n';
+    }
+    TreeFixture fixture;
+    fixture_open(&fixture, slice_from_parts(lines, sizeof(lines)));
+    u64 width = 0;
+    for (u64 key = 0; key < burst.keys + 2U; key += 1U) {
+        ByteSlice text = SLICE_LIT("x");
+        if (key == 0) {
+            text = slice_from_parts(first, burst.paste);
+        }
+        if (key == 1U) {
+            text = slice_from_parts(second, burst.again);
+        }
+        for (u64 index = 0; index < CURSORS; index += 1U) {
+            edits[index] = (BufferReplaceSpec){
+                .offset = (index * (2U + width)) + width,
+                .text = text,
+            };
+        }
+        if (text.len > 0) {
+            TEST_ASSERT(offer_batch(&fixture, edits, CURSORS));
+        }
+        width += text.len;
+    }
+    assert_burst_text(&fixture, burst, CURSORS);
+    u64 pasted = burst.paste + burst.again;
+    TEST_ASSERT(add_store_bytes(&fixture.add) <= CURSORS * (pasted + (burst.keys * 7U)));
+    TEST_ASSERT(slab_live_count(fixture.tree.nodes) <= CURSORS * (14U + (width / 1024U)));
+    fixture_close(&fixture);
+}
+
+/**
+ * verify a long burst of letters, letters typed after a paste, and two pastes whose joined
+ * length would pass the run cap.
+ */
+static void test_rebuild_runs(void) {
+    check_burst((Burst){ .keys = 1500 });
+    check_burst((Burst){ .paste = 900, .keys = 100 });
+    check_burst((Burst){ .paste = 600, .again = 700 });
+}
+
+/**
  * run all piece tree unit tests.
  *
  * @return zero on success
@@ -441,6 +683,9 @@ int main(void) {
         { "large_orig_and_paste_splits", test_large_paste_splits },
         { "utf8_snapping_persistence_and_compact", test_utf8_compact },
         { "lines_and_streaming_cursor", test_lines_stream_cursor },
+        { "split_line_count_cost", test_split_cost },
+        { "rebuild_choice", test_rebuild_choice },
+        { "rebuild_keeps_runs", test_rebuild_runs },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
