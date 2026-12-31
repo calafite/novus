@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-29
+ * modified: 2026-12-30
  */
 #include "lex_generic_spec.h"
 
@@ -10,6 +10,8 @@
 static const char* const HASH_COMMENT[] = { "#", nullptr };
 static const char* const SLASH_COMMENT[] = { "//", nullptr };
 static const char* const DASH_COMMENT[] = { "--", nullptr };
+static const char* const BANG_COMMENT[] = { "!", nullptr };
+static const char* const SEMI_COMMENT[] = { ";", nullptr };
 
 static const char* const PY_KEYWORDS[] = {
     "and",    "as",   "assert", "async",  "await",    "break", "class", "continue", "def",
@@ -330,6 +332,234 @@ static const LangSpec SPEC_SQL = {
     .numbers = true,
 };
 
+static const char* const ZIG_KEYWORDS[] = {
+    "addrspace",   "align",    "allowzero", "and",      "anyframe",    "anytype",   "asm",
+    "break",       "callconv", "catch",     "comptime", "const",       "continue",  "defer",
+    "else",        "enum",     "errdefer",  "error",    "export",      "extern",    "fn",
+    "for",         "if",       "inline",    "noalias",  "noinline",    "nosuspend", "opaque",
+    "or",          "orelse",   "packed",    "pub",      "resume",      "return",    "linksection",
+    "struct",      "suspend",  "switch",    "test",     "threadlocal", "try",       "union",
+    "unreachable", "var",      "volatile",  "while",    "bitpack",     nullptr,
+};
+static const QuoteRule ZIG_QUOTES[] = { { .quote = '"' }, { .quote = 0 } };
+static const LangSpec SPEC_ZIG = {
+    .groups = { { ZIG_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = SLASH_COMMENT,
+    .quotes = ZIG_QUOTES,
+    .char_quote = '\'',
+    .decorator = '@',
+    .calls = true,
+    .numbers = true,
+    .zig_lines = true,
+};
+
+static const char* const ODIN_KEYWORDS[] = {
+    "align",  "as",      "asm",         "auto_cast", "bit_field", "break",   "case",
+    "cast",   "context", "continue",    "defer",     "distinct",  "do",      "dynamic",
+    "else",   "enum",    "fallthrough", "for",       "foreign",   "if",      "in",
+    "map",    "matrix",  "not_in",      "or_else",   "or_return", "package", "proc",
+    "return", "struct",  "switch",      "transmute", "typeid",    "union",   "using",
+    "when",   nullptr,
+};
+static const QuoteRule CODE_QUOTES[] = {
+    { .quote = '"', .multiline = true },
+    { .quote = '`', .multiline = true, .raw = true },
+    { .quote = 0 },
+};
+static const LangSpec SPEC_ODIN = {
+    .groups = { { ODIN_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = SLASH_COMMENT,
+    .block_open = "/*",
+    .block_close = "*/",
+    .quotes = CODE_QUOTES,
+    .char_quote = '\'',
+    .nest_blocks = true,
+    .calls = true,
+    .numbers = true,
+};
+
+static const char* const GLEAM_KEYWORDS[] = {
+    "as",     "assert", "case", "const", "fn",   "if",  "import", "let",
+    "opaque", "panic",  "pub",  "todo",  "type", "use", nullptr,
+};
+static const QuoteRule DOUBLE_QUOTES[] = { { .quote = '"' }, { .quote = 0 } };
+static const QuoteRule FORTRAN_QUOTES[] = { { .quote = '"' },
+                                            { .quote = '\'', .raw = true },
+                                            { .quote = 0 } };
+static const LangSpec SPEC_GLEAM = {
+    .groups = { { GLEAM_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = SLASH_COMMENT,
+    .quotes = DOUBLE_QUOTES,
+    .numbers = true,
+    .calls = true,
+};
+
+static const char* const CMAKE_KEYWORDS[] = {
+    "if",
+    "elseif",
+    "else",
+    "endif",
+    "foreach",
+    "endforeach",
+    "while",
+    "endwhile",
+    "function",
+    "endfunction",
+    "macro",
+    "endmacro",
+    "return",
+    "break",
+    "continue",
+    "set",
+    "unset",
+    "list",
+    "string",
+    "file",
+    "include",
+    "find_package",
+    "add_executable",
+    "add_library",
+    "project",
+    "cmake_minimum_required",
+    "target_link_libraries",
+    "target_include_directories",
+    nullptr,
+};
+static const QuoteRule CMAKE_QUOTES[] = { { .quote = '"' },
+                                          { .quote = '\'', .raw = true },
+                                          { .quote = 0 } };
+static const LangSpec SPEC_CMAKE = {
+    .groups = { { CMAKE_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = HASH_COMMENT,
+    .long_brackets = true,
+    .quotes = CMAKE_QUOTES,
+    .fold_case = true,
+    .calls = true,
+    .numbers = true,
+};
+
+static const char* const JULIA_KEYWORDS[] = {
+    "baremodule", "begin",     "break",    "catch",  "const",   "continue", "do",
+    "else",       "elseif",    "end",      "export", "finally", "for",      "function",
+    "global",     "if",        "import",   "let",    "local",   "macro",    "module",
+    "mutable",    "primitive", "quote",    "return", "struct",  "try",      "using",
+    "while",      "where",     "abstract", "type",   nullptr,
+};
+static const LangSpec SPEC_JULIA = {
+    .groups = { { JULIA_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = HASH_COMMENT,
+    .block_open = "#=",
+    .block_close = "=#",
+    .quotes = DOUBLE_QUOTES,
+    .nest_blocks = true,
+    .numbers = true,
+    .calls = true,
+};
+
+static const char* const PASCAL_KEYWORDS[] = {
+    "and",         "array",      "begin",   "case",     "class",  "const",
+    "constructor", "destructor", "div",     "do",       "downto", "else",
+    "end",         "except",     "for",     "function", "if",     "implementation",
+    "in",          "interface",  "is",      "mod",      "not",    "of",
+    "or",          "procedure",  "program", "record",   "repeat", "then",
+    "to",          "type",       "unit",    "until",    "uses",   "var",
+    "while",       "with",       nullptr,
+};
+static const QuoteRule PASCAL_QUOTES[] = { { .quote = '\'', .raw = true },
+                                           { .quote = '"', .raw = true },
+                                           { .quote = 0 } };
+static const LangSpec SPEC_PASCAL = {
+    .groups = { { PASCAL_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = SLASH_COMMENT,
+    .block_open = "{",
+    .block_close = "}",
+    .quotes = PASCAL_QUOTES,
+    .fold_case = true,
+    .numbers = true,
+    .calls = true,
+    .nest_blocks = true,
+    .pascal_paren_comments = true,
+};
+
+static const char* const AGDA_KEYWORDS[] = {
+    "Set",       "Prop",    "Setω",     "data",    "record",   "module",  "where",
+    "open",      "import",  "let",      "in",      "with",     "rewrite", "using",
+    "renaming",  "hiding",  "public",   "private", "abstract", "mutual",  "postulate",
+    "primitive", "pattern", "instance", "macro",   nullptr,
+};
+static const LangSpec SPEC_AGDA = {
+    .groups = { { AGDA_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = DASH_COMMENT,
+    .agda_line_comment = true,
+    .block_open = "{-",
+    .block_close = "-}",
+    .quotes = DOUBLE_QUOTES,
+    .nest_blocks = true,
+    .numbers = true,
+};
+
+static const char* const ADA_KEYWORDS[] = {
+    "abort",   "abs",     "abstract", "accept",  "access", "aliased",  "all",       "and",
+    "array",   "at",      "begin",    "body",    "case",   "constant", "declare",   "delay",
+    "delta",   "digits",  "do",       "else",    "elsif",  "end",      "entry",     "exception",
+    "exit",    "for",     "function", "generic", "goto",   "if",       "in",        "interface",
+    "is",      "limited", "loop",     "mod",     "new",    "not",      "null",      "of",
+    "or",      "others",  "out",      "package", "pragma", "private",  "procedure", "protected",
+    "raise",   "range",   "record",   "renames", "return", "reverse",  "select",    "separate",
+    "subtype", "task",    "then",     "type",    "use",    "when",     "while",     "with",
+    "xor",     nullptr,
+};
+static const QuoteRule ADA_QUOTES[] = { { .quote = '"' }, { .quote = 0 } };
+static const LangSpec SPEC_ADA = {
+    .groups = { { ADA_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = DASH_COMMENT,
+    .quotes = ADA_QUOTES,
+    .char_quote = '\'',
+    .char_quote_exact = true,
+    .fold_case = true,
+    .numbers = true,
+    .calls = true,
+};
+
+static const char* const FORTRAN_KEYWORDS[] = {
+    "allocate",   "allocatable", "assignment", "associate", "block",     "call",     "case",
+    "character",  "class",       "close",      "contains",  "continue",  "cycle",    "data",
+    "deallocate", "do",          "else",       "elseif",    "end",       "enddo",    "endif",
+    "entry",      "exit",        "external",   "function",  "if",        "implicit", "include",
+    "inquire",    "integer",     "interface",  "intent",    "logical",   "module",   "namelist",
+    "none",       "open",        "operator",   "optional",  "parameter", "print",    "private",
+    "procedure",  "program",     "public",     "read",      "real",      "return",   "save",
+    "select",     "stop",        "subroutine", "then",      "type",      "use",      "where",
+    "write",      nullptr,
+};
+static const LangSpec SPEC_FORTRAN = {
+    .groups = { { FORTRAN_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = BANG_COMMENT,
+    .quotes = FORTRAN_QUOTES,
+    .fold_case = true,
+    .numbers = true,
+    .calls = true,
+};
+
+static const char* const SCHEME_KEYWORDS[] = {
+    "define",  "define-syntax", "lambda", "let",    "let*",   "letrec",
+    "if",      "cond",          "case",   "begin",  "set!",   "and",
+    "or",      "when",          "unless", "do",     "delay",  "quasiquote",
+    "unquote", "syntax-rules",  "module", "import", "export", "define-library",
+    nullptr,
+};
+static const QuoteRule SCHEME_QUOTES[] = { { .quote = '"' }, { .quote = 0 } };
+static const LangSpec SPEC_SCHEME = {
+    .groups = { { SCHEME_KEYWORDS, TOKEN_KEYWORD } },
+    .line_comments = SEMI_COMMENT,
+    .block_open = "#|",
+    .block_close = "|#",
+    .quotes = SCHEME_QUOTES,
+    .nest_blocks = true,
+    .numbers = true,
+    .ident_dash = true,
+};
+
 /**
  * return the language specification table for a generic lexer kind.
  *
@@ -356,6 +586,26 @@ static const LangSpec SPEC_SQL = {
         return &SPEC_MAKEFILE;
     case LEXER_SQL:
         return &SPEC_SQL;
+    case LEXER_ZIG:
+        return &SPEC_ZIG;
+    case LEXER_ODIN:
+        return &SPEC_ODIN;
+    case LEXER_CMAKE:
+        return &SPEC_CMAKE;
+    case LEXER_GLEAM:
+        return &SPEC_GLEAM;
+    case LEXER_JULIA:
+        return &SPEC_JULIA;
+    case LEXER_PASCAL:
+        return &SPEC_PASCAL;
+    case LEXER_AGDA:
+        return &SPEC_AGDA;
+    case LEXER_ADA:
+        return &SPEC_ADA;
+    case LEXER_FORTRAN:
+        return &SPEC_FORTRAN;
+    case LEXER_SCHEME:
+        return &SPEC_SCHEME;
     case LEXER_PLAIN:
     case LEXER_C:
     case LEXER_SHELL:

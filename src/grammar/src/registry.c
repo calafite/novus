@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-22
- * modified: 2026-12-27
+ * modified: 2026-12-30
  */
 #include "grammar/grammar.h"
 
@@ -12,6 +12,7 @@
 #include "core/slice.h"
 #include "core/types.h"
 #include "grammar_internal.h"
+#include "syntax/language_defaults.h"
 
 #include <assert.h>
 
@@ -360,6 +361,49 @@ void grammar_registry_destroy(GrammarRegistry* registry) {
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad items,
  * STATUS_ERR_OVERFLOW at capacity, or STATUS_ERR_OOM on allocation failure
  */
+typedef struct {
+    const ByteSlice* items;
+    u32 count;
+    bool catalog_default;
+} RuleBatch;
+
+/**
+ * replace rules of one kind with the supplied explicit or catalog batch.
+ */
+[[nodiscard]] static ExecStatus set_rules(
+    GrammarRegistry* registry,
+    GrammarId language_id,
+    GrammarRuleKind kind,
+    RuleBatch batch
+) {
+    assert(registry != nullptr);
+    assert(!grammar_id_is_null(language_id));
+    for (u32 index = 0; index < batch.count; index += 1U) {
+        if (batch.items[index].len == 0 || batch.items[index].len > GRAMMAR_RULE_MAX) {
+            return STATUS_ERR_INVALID;
+        }
+    }
+    u32 kept = remove_rules_of_kind(registry, language_id, kind);
+    TRY(byte_buffer_resize(registry->rules, static_cast(u64, kept) * sizeof(GrammarRule)));
+    if (static_cast(u64, kept) + batch.count > GRAMMAR_RULES_MAX) {
+        return STATUS_ERR_OVERFLOW;
+    }
+    for (u32 index = 0; index < batch.count; index += 1U) {
+        GrammarRule rule = { .lang = language_id,
+                             .kind = kind,
+                             .catalog_default = batch.catalog_default,
+                             .len = narrow_u8(batch.items[index].len) };
+        core_memcpy(rule.text, batch.items[index].ptr, batch.items[index].len);
+        TRY(byte_buffer_append(
+            registry->rules, slice_from_parts(reinterpret_cast(const u8*, &rule), sizeof(rule))
+        ));
+    }
+    return STATUS_OK;
+}
+
+/**
+ * register explicit detection rules for one grammar language.
+ */
 [[nodiscard]] ExecStatus grammar_set_rules(
     GrammarRegistry* registry,
     GrammarId language_id,
@@ -367,28 +411,22 @@ void grammar_registry_destroy(GrammarRegistry* registry) {
     const ByteSlice* items,
     u32 count
 ) {
-    assert(registry != nullptr);
-    assert(!grammar_id_is_null(language_id));
-    for (u32 index = 0; index < count; index += 1U) {
-        if (items[index].len == 0 || items[index].len > GRAMMAR_RULE_MAX) {
-            return STATUS_ERR_INVALID;
-        }
-    }
-    u32 kept = remove_rules_of_kind(registry, language_id, kind);
-    TRY(byte_buffer_resize(registry->rules, static_cast(u64, kept) * sizeof(GrammarRule)));
-    if (static_cast(u64, kept) + count > GRAMMAR_RULES_MAX) {
-        return STATUS_ERR_OVERFLOW;
-    }
-    for (u32 index = 0; index < count; index += 1U) {
-        GrammarRule rule = { .lang = language_id,
-                             .kind = kind,
-                             .len = narrow_u8(items[index].len) };
-        core_memcpy(rule.text, items[index].ptr, items[index].len);
-        TRY(byte_buffer_append(
-            registry->rules, slice_from_parts(reinterpret_cast(const u8*, &rule), sizeof(rule))
-        ));
-    }
-    return STATUS_OK;
+    RuleBatch batch = { .items = items, .count = count, .catalog_default = false };
+    return set_rules(registry, language_id, kind, batch);
+}
+
+/**
+ * register fallback detection rules supplied by the built-in grammar catalog.
+ */
+[[nodiscard]] ExecStatus grammar_set_catalog_rules(
+    GrammarRegistry* registry,
+    GrammarId language_id,
+    GrammarRuleKind kind,
+    const ByteSlice* items,
+    u32 count
+) {
+    RuleBatch batch = { .items = items, .count = count, .catalog_default = true };
+    return set_rules(registry, language_id, kind, batch);
 }
 
 /**
@@ -427,6 +465,105 @@ void grammar_clear_rules(GrammarRegistry* registry) {
 }
 
 /**
+ * report whether explicit detection rules replace a category for a language.
+ *
+ * @param registry non-null grammar registry handle.
+ * @param language_id live non-null grammar identifier.
+ * @param kind rule category to inspect.
+ * @return true when an explicit rule of the category is registered.
+ */
+[[nodiscard]] bool grammar_has_explicit_rules(
+    const GrammarRegistry* registry,
+    GrammarId language_id,
+    GrammarRuleKind kind
+) {
+    assert(registry != nullptr);
+    assert(!grammar_id_is_null(language_id));
+    const GrammarRule* rules = rules_const(registry);
+    u32 count = rule_count(registry);
+    for (u32 index = 0; index < count; index += 1U) {
+        if (!grammar_id_eq(rules[index].lang, language_id)) {
+            continue;
+        }
+        if (rules[index].kind != kind) {
+            continue;
+        }
+        if (!rules[index].catalog_default) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * return the final path component.
+ *
+ * @param path file path or basename slice.
+ * @return basename without its parent path.
+ */
+[[nodiscard]] static ByteSlice base_name(ByteSlice path);
+
+/**
+ * report whether an explicit extension rule matches the final path suffix.
+ *
+ * @param registry non-null grammar registry handle.
+ * @param language_id live non-null grammar identifier.
+ * @param path file path or basename slice.
+ * @return true when this language has a matching explicit extension rule.
+ */
+[[nodiscard]] bool grammar_ext_rule_matches(
+    const GrammarRegistry* registry,
+    GrammarId language_id,
+    ByteSlice path
+) {
+    assert(registry != nullptr);
+    assert(!grammar_id_is_null(language_id));
+    ByteSlice name = base_name(path);
+    u64 dot = name.len;
+    for (u64 index = 0; index < name.len; index += 1U) {
+        if (name.ptr[index] == '.') {
+            dot = index;
+        }
+    }
+    if (dot == 0U || dot == name.len) {
+        return false;
+    }
+    ByteSlice extension = slice_drop(name, dot + 1U);
+    const GrammarRule* rules = rules_const(registry);
+    u32 count = rule_count(registry);
+    for (u32 index = 0; index < count; index += 1U) {
+        const GrammarRule* rule = &rules[index];
+        if (!grammar_id_eq(rule->lang, language_id)) {
+            continue;
+        }
+        if (rule->kind != GRAMMAR_RULE_EXT || rule->catalog_default) {
+            continue;
+        }
+        if (slice_eq(extension, slice_from_parts(rule->text, rule->len))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** report whether a language has any explicit extension rules. */
+[[nodiscard]] bool grammar_has_ext_rule(const GrammarRegistry* registry, GrammarId language_id) {
+    assert(registry != nullptr);
+    assert(!grammar_id_is_null(language_id));
+    const GrammarRule* rules = rules_const(registry);
+    u32 count = rule_count(registry);
+    for (u32 index = 0; index < count; index += 1U) {
+        if (!grammar_id_eq(rules[index].lang, language_id)) {
+            continue;
+        }
+        if (rules[index].kind == GRAMMAR_RULE_EXT && !rules[index].catalog_default) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * search registered detection rules for an exact text match.
  *
  * @param registry non-null grammar registry handle
@@ -439,7 +576,8 @@ void grammar_clear_rules(GrammarRegistry* registry) {
     const GrammarRegistry* registry,
     GrammarRuleKind kind,
     ByteSlice text,
-    bool need_loaded
+    bool need_loaded,
+    bool include_defaults
 ) {
     u32 count = rule_count(registry);
     const GrammarRule* rules = rules_const(registry);
@@ -450,7 +588,15 @@ void grammar_clear_rules(GrammarRegistry* registry) {
         if (rule->kind != kind || !usable) {
             continue;
         }
-        if (slice_eq(slice_from_parts(rule->text, rule->len), text)) {
+        if (!include_defaults && rule->catalog_default) {
+            continue;
+        }
+        ByteSlice rule_text = slice_from_parts(rule->text, rule->len);
+        bool matches = slice_eq(rule_text, text);
+        if (kind == GRAMMAR_RULE_SHEBANG) {
+            matches = language_interpreter_matches(text, rule_text);
+        }
+        if (matches) {
             return rule->lang;
         }
     }
@@ -539,11 +685,12 @@ void grammar_clear_rules(GrammarRegistry* registry) {
     const GrammarRegistry* registry,
     ByteSlice path,
     ByteSlice first_line,
-    bool need_loaded
+    bool need_loaded,
+    bool include_defaults
 ) {
     assert(registry != nullptr);
     ByteSlice name = base_name(path);
-    GrammarId id = find_rule(registry, GRAMMAR_RULE_NAME, name, need_loaded);
+    GrammarId id = find_rule(registry, GRAMMAR_RULE_NAME, name, need_loaded, include_defaults);
     if (!grammar_id_is_null(id)) {
         return id;
     }
@@ -554,7 +701,9 @@ void grammar_clear_rules(GrammarRegistry* registry) {
         }
     }
     if (dot < name.len && dot > 0) {
-        id = find_rule(registry, GRAMMAR_RULE_EXT, slice_drop(name, dot + 1U), need_loaded);
+        id = find_rule(
+            registry, GRAMMAR_RULE_EXT, slice_drop(name, dot + 1U), need_loaded, include_defaults
+        );
         if (!grammar_id_is_null(id)) {
             return id;
         }
@@ -563,7 +712,7 @@ void grammar_clear_rules(GrammarRegistry* registry) {
     if (interpreter.len == 0) {
         return GRAMMAR_NULL;
     }
-    return find_rule(registry, GRAMMAR_RULE_SHEBANG, interpreter, need_loaded);
+    return find_rule(registry, GRAMMAR_RULE_SHEBANG, interpreter, need_loaded, include_defaults);
 }
 
 /**
@@ -579,7 +728,7 @@ void grammar_clear_rules(GrammarRegistry* registry) {
     ByteSlice path,
     ByteSlice first_line
 ) {
-    return detect_rules(registry, path, first_line, true);
+    return detect_rules(registry, path, first_line, true, true);
 }
 
 /**
@@ -595,5 +744,27 @@ void grammar_clear_rules(GrammarRegistry* registry) {
     ByteSlice path,
     ByteSlice first_line
 ) {
-    return detect_rules(registry, path, first_line, false);
+    return detect_rules(registry, path, first_line, false, true);
+}
+
+/**
+ * detect a declared language while excluding catalog fallback rules.
+ */
+[[nodiscard]] GrammarId grammar_detect_explicit(
+    const GrammarRegistry* registry,
+    ByteSlice path,
+    ByteSlice first_line
+) {
+    return detect_rules(registry, path, first_line, false, false);
+}
+
+/**
+ * detect a loaded language while excluding catalog fallback rules.
+ */
+[[nodiscard]] GrammarId grammar_explicit_loaded(
+    const GrammarRegistry* registry,
+    ByteSlice path,
+    ByteSlice first_line
+) {
+    return detect_rules(registry, path, first_line, true, false);
 }

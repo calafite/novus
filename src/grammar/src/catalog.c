@@ -7,6 +7,7 @@
 
 #include "core/slice.h"
 #include "core/types.h"
+#include "syntax/language_defaults.h"
 
 #include <assert.h>
 
@@ -17,11 +18,11 @@ static const char* const JAVA_EXTS[] = { "java" };
 static const char* const JS_EXTS[] = { "js", "mjs", "cjs", "jsx" };
 static const char* const JS_SHEBANGS[] = { "node" };
 static const char* const LUA_EXTS[] = { "lua" };
-static const char* const LUA_SHEBANGS[] = { "lua" };
+static const char* const LUA_SHEBANGS[] = { "lua*" };
 static const char* const PYTHON_EXTS[] = { "py", "pyi" };
-static const char* const PYTHON_SHEBANGS[] = { "python", "python3" };
+static const char* const PYTHON_SHEBANGS[] = { "python*" };
 static const char* const RUBY_EXTS[] = { "rb" };
-static const char* const RUBY_SHEBANGS[] = { "ruby" };
+static const char* const RUBY_SHEBANGS[] = { "ruby*" };
 static const char* const RUST_EXTS[] = { "rs" };
 static const char* const TSX_EXTS[] = { "tsx" };
 static const char* const TS_EXTS[] = { "ts", "mts", "cts" };
@@ -327,7 +328,9 @@ static constexpr u32 CATALOG_COUNT = static_cast(u32, sizeof(CATALOG) / sizeof(C
     }
     for (u32 index = 0; index < CATALOG_COUNT; index += 1U) {
         for (u32 sb_index = 0; sb_index < CATALOG[index].shebang_count; sb_index += 1U) {
-            if (slice_eq(interpreter, slice_from_cstr(CATALOG[index].shebangs[sb_index]))) {
+            if (language_interpreter_matches(
+                    interpreter, slice_from_cstr(CATALOG[index].shebangs[sb_index])
+                )) {
                 return &CATALOG[index];
             }
         }

@@ -525,7 +525,7 @@ static void test_detect_precedence(const GrammarArgs* args) {
     TEST_ASSERT(
         run_line(&fx, "language json ext c json name Jsonfile shebang jsonint") == STATUS_OK
     );
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, before)->syntax) == LEXER_C);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, before)->syntax) == LEXER_JSON);
     TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, before)->gparse));
     TEST_ASSERT(
         grammar_id_is_null(grammar_detect(fx.ws->grammars, slice_from_cstr(path_c), slice_empty()))
@@ -584,7 +584,7 @@ static void test_generic_yields(const GrammarArgs* args) {
     TEST_ASSERT(!grammar_parse_is_active(ws_buffer(fx.ws, id)->gparse));
 
     TEST_ASSERT(run_line(&fx, "language json ext py") == STATUS_OK);
-    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PYTHON);
+    TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_JSON);
     TEST_ASSERT(run_line_arg(&fx, "grammar json", args->module_path) == STATUS_OK);
     TEST_ASSERT(grammar_parse_is_active(ws_buffer(fx.ws, id)->gparse));
     TEST_ASSERT(syntax_cache_kind(ws_buffer(fx.ws, id)->syntax) == LEXER_PLAIN);
@@ -854,7 +854,7 @@ static void test_complete_languages(const GrammarArgs* args) {
     keys(&fx, "<Esc>:grammar z<Tab>");
     TEST_ASSERT(prompt_is(&fx, "grammar zeta"));
     keys(&fx, "<Esc>:set syntax z<Tab>");
-    TEST_ASSERT(prompt_is(&fx, "set syntax z"));
+    TEST_ASSERT(prompt_is(&fx, "set syntax zig"));
     keys(&fx, "<Esc>");
     TEST_ASSERT(run_line(&fx, "language jsonalt ext ja") == STATUS_OK);
     keys(&fx, ":set syntax jsona<Tab>");
@@ -879,7 +879,7 @@ static void test_complete_languages(const GrammarArgs* args) {
     keys(&fx, "<Tab>");
     TEST_ASSERT(prompt_is(&fx, third));
     keys(&fx, "<Esc>:set syntax z<Tab>");
-    TEST_ASSERT(prompt_is(&fx, "set syntax z"));
+    TEST_ASSERT(prompt_is(&fx, "set syntax zig"));
     keys(&fx, "<Esc>");
     fx_destroy(&fx);
 }

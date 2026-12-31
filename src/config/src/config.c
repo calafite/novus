@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #include "config/config.h"
 
@@ -472,6 +472,8 @@ typedef struct {
     }
     u32 tab_width = 4U;
     ByteSlice unit = SLICE_LIT("    ");
+    bool tab_width_set = false;
+    bool unit_set = false;
     ExecStatus status = STATUS_OK;
     for (u32 at = node->first_child; at != TOML_NODE_NONE; at = node_of(scope->load, at)->next) {
         if (status != STATUS_OK) {
@@ -481,8 +483,10 @@ typedef struct {
         ConfigText saved = scope->prefix;
         text_append(&scope->prefix, SLICE_LIT(".indent"));
         if (key_is(scope->load, item, &KEYS_INDENT, "tab_width")) {
+            tab_width_set = true;
             status = read_tab_width(scope, item, &tab_width);
         } else if (key_is(scope->load, item, &KEYS_INDENT, "unit")) {
+            unit_set = true;
             status = read_string(scope, item, &unit, LANGCONF_UNIT_MAX, false);
         } else {
             status = report_unknown_key(scope, item, &KEYS_INDENT);
@@ -490,6 +494,8 @@ typedef struct {
         scope->prefix = saved;
     }
     bool valid_indent = langconf_indent_make(&out_pending->indent, tab_width, unit);
+    out_pending->indent.tab_width_set = tab_width_set;
+    out_pending->indent.unit_set = unit_set;
     if (status != STATUS_OK || scope->bad) {
         return status;
     }

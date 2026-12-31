@@ -89,7 +89,7 @@ An invalid value leaves the option unchanged and reports why. Bad option names r
 
 | Option | Type / range | Default | Effect |
 |---|---|---|---|
-| `tabstop` | integer 1 to 32 | `4` | Display width of a tab, and the indent width unless the language sets `indent`. Also clears the focused buffer's language indent override. |
+| `tabstop` | integer 1 to 32 | `4` | Display width of a tab and the fallback indent width. Applies to all open buffers and later opens; a `languages.toml` unit keeps its width when the value comes from `rc`. |
 | `expandtab` | boolean | `true` | `Tab` and indentation use spaces. `noexpandtab` uses tab characters. |
 | `fileformat` (alias `ff`) | `unix` or `dos` | from file | Line ending the **focused buffer** is saved with. A file is loaded as `dos` when most of its line ends are CRLF. |
 | `bom` / `nobom` | boolean | from file | Whether the **focused buffer** is saved with a UTF-8 byte order mark. |

@@ -176,6 +176,11 @@ typedef struct {
     u32 completion_delay_ms;
     u32 completion_min_chars;
     bool expandtab;
+    bool tabstop_overridden;
+    bool expandtab_overridden;
+    bool rc_loading;
+    bool tabstop_from_rc;
+    bool expandtab_from_rc;
     bool auto_pairs;
     bool auto_completion;
     bool width_mode_overridden;
@@ -978,6 +983,13 @@ bool ws_try_quit(Workspace* workspace, bool confirmed);
     const BufferSlot* slot,
     ByteSlice* out_name
 );
+/**
+ * store an owned language identity on a buffer slot.
+ *
+ * @param slot target buffer slot.
+ * @param name language name to copy, at most GRAMMAR_NAME_MAX bytes.
+ */
+void ws_set_buffer_language(BufferSlot* slot, ByteSlice name);
 
 /**
  * name the language a file path would be highlighted as, using the same

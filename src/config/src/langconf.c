@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-30
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #include "config/langconf.h"
 
@@ -875,6 +875,8 @@ void langconf_cap_pool(LangConf* conf, u64 limit) {
     }
     *out_indent = (LangIndent){
         .set = true,
+        .tab_width_set = true,
+        .unit_set = true,
         .expandtab = !tab,
         .tab_width = narrow_u8(tab_width),
         .unit_len = narrow_u8(unit.len),

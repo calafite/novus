@@ -198,6 +198,7 @@ static ExecStatus source_one_line(
     u32 line_number = 1U;
     u32 error_count = 0;
     u64 first_offset = langconf_errors_len(workspace->langconf);
+    workspace->options.rc_loading = true;
     while (offset < text.len) {
         u64 newline = offset;
         while (newline < text.len && text.ptr[newline] != '\n') {
@@ -206,6 +207,7 @@ static ExecStatus source_one_line(
         ByteSlice line = slice_sub(text, offset, newline);
         ExecStatus status = source_one_line(workspace, scratch, file, line, line_number);
         if (status == STATUS_ERR_OOM) {
+            workspace->options.rc_loading = false;
             return STATUS_ERR_OOM;
         }
         if (status == STATUS_ERR_BUSY) {
@@ -223,6 +225,7 @@ static ExecStatus source_one_line(
     if (error_count > 0) {
         publish_source_summary(workspace, first_offset, error_count);
     }
+    workspace->options.rc_loading = false;
     return STATUS_OK;
 }
 

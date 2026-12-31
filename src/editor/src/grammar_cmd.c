@@ -756,8 +756,9 @@ static ExecStatus ensure_relative_prefix(Allocator allocator, ByteBuffer** path)
             for (u32 index = 0; index < count; index += 1U) {
                 items[index] = slice_from_cstr(spec->exts[index]);
             }
-            ExecStatus status =
-                grammar_set_rules(workspace->grammars, grammar_id, GRAMMAR_RULE_EXT, items, count);
+            ExecStatus status = grammar_set_catalog_rules(
+                workspace->grammars, grammar_id, GRAMMAR_RULE_EXT, items, count
+            );
             if (status != STATUS_OK) {
                 return status;
             }
@@ -769,7 +770,7 @@ static ExecStatus ensure_relative_prefix(Allocator allocator, ByteBuffer** path)
             for (u32 index = 0; index < count; index += 1U) {
                 items[index] = slice_from_cstr(spec->shebangs[index]);
             }
-            return grammar_set_rules(
+            return grammar_set_catalog_rules(
                 workspace->grammars, grammar_id, GRAMMAR_RULE_SHEBANG, items, count
             );
         }

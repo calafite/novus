@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-27
+ * modified: 2026-12-30
  */
 #pragma once
 
@@ -35,11 +35,3 @@
     ByteSlice line,
     LexOut* out
 );
-
-/**
- * map a shebang interpreter basename to its matching generic lexer kind.
- *
- * @param name interpreter basename returned by lex_shell_interpreter
- * @return matching generic lexer kind, or LEXER_PLAIN when unrecognized
- */
-[[nodiscard]] LexerKind lex_generic_from_interpreter(ByteSlice name);

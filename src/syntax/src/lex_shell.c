@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-17
- * modified: 2026-12-28
+ * modified: 2026-12-30
  */
 #include "lex_shell.h"
 
@@ -80,16 +80,10 @@ static const char* const DECLARATIONS[] = {
     "declare", "export", "local", "readonly", "typeset",
 };
 
-static const char* const INTERPRETERS[] = {
-    "ash", "bash", "dash", "ksh", "mksh", "pdksh", "sh", "zsh",
-};
-
 static constexpr u32 KEYWORD_COUNT = static_cast(u32, sizeof(KEYWORDS) / sizeof(KEYWORDS[0]));
 static constexpr u32 BUILTIN_COUNT = static_cast(u32, sizeof(BUILTINS) / sizeof(BUILTINS[0]));
 static constexpr u32 DECLARATION_COUNT =
     static_cast(u32, sizeof(DECLARATIONS) / sizeof(DECLARATIONS[0]));
-static constexpr u32 INTERPRETER_COUNT =
-    static_cast(u32, sizeof(INTERPRETERS) / sizeof(INTERPRETERS[0]));
 
 /**
  * test whether word appears in a fixed-length string table.
@@ -1124,16 +1118,6 @@ static void lex_heredoc_line(ShScanner* scanner) {
         }
     }
     return slice_drop(path, base);
-}
-
-/**
- * test whether name matches a known POSIX or common shell interpreter.
- *
- * @param name candidate interpreter basename slice
- * @return true when name belongs to the shell interpreter table
- */
-[[nodiscard]] bool lex_shell_is_interpreter(ByteSlice name) {
-    return in_table(INTERPRETERS, INTERPRETER_COUNT, name);
 }
 
 /**
