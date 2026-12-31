@@ -10,7 +10,7 @@ Every subsystem owns flat, cache-conscious data layouts behind a narrow public h
 
 ## 2. Naming Conventions
 
-Identifier naming encodes scope, mutability boundaries, and module ownership without relying on IDE tooltips. Types avoid the `_t` suffix because POSIX reserves `*_t` across standard headers. Public functions carry a short subsystem prefix instead of a redundant global project prefix, keeping at most two words after the prefix where practical, while file-private helpers remain unprefixed `static` functions. Compile-time constants use typed C23 `static constexpr` declarations in `.c` files (or `constexpr` in headers) and typed enums rather than untyped preprocessor macros.
+Identifier naming encodes scope, mutability boundaries, and module ownership without relying on IDE tooltips. Types avoid the `_t` suffix because POSIX reserves `*_t` across standard headers. Public functions carry a short subsystem prefix instead of a redundant global project prefix, keeping at most two words after the prefix where practical, while file-private helpers remain unprefixed `static` functions. Compile-time constants use typed C23 `static constexpr` declarations in `.c` files (or `constexpr` in headers) and typed enums rather than untyped preprocessor macros. GCC 14 and Clang 21 reject non-null pointer initializers in `constexpr` objects with `-std=c23 -Wpedantic -Werror`, including pointer members of structs. Immutable pointer-backed strings and tables therefore remain `static const`; use `constexpr` when the initializer is representable.
 
 | Category | Convention | Examples |
 | :--- | :--- | :--- |

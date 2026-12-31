@@ -167,7 +167,7 @@ For a file name `path`, Novus tests, in order:
 
 Two things are decided separately:
 
-* **Highlighting** uses the grammar named by the winning language row only when that grammar is loaded. An installed grammar for a different language cannot override the result.
+* **Highlighting** uses the grammar named by the winning language row only when that grammar is loaded. An installed grammar for a different language cannot override the result. If detection falls back to a built-in shebang match, an explicit `shebangs` list still limits the grammar: for example, `shebangs = ["python3"]` lets an extensionless `#!/usr/bin/env python3.2` script keep Python's built-in highlighting without attaching the installed grammar. This limit does not block an explicit filename or extension match.
 * **Everything else** (indentation, auto-pairs, formatter, language server) uses the winning language name, whether or not it has a grammar.
 
 Use `:set syntax` to see which one the focused buffer has, and `:lsp-info` to see which servers run. Detection runs again after `:config-reload`.
