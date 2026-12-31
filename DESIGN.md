@@ -93,7 +93,7 @@ Undo history is retained for the life of the buffer by default. `set undolimit N
 
 ### Backing Stores & Node Summaries
 
-When opening an existing file, small and medium files read into an immutable contiguous allocation, while large files above a configurable threshold map read-only pages into memory. All subsequent insertions append to the paged add buffer.
+When opening an existing file, its bytes are always read into an immutable contiguous private allocation, whatever the size. Files opened for editing are never memory-mapped, so another process that changes or truncates the file cannot alter the text under the editor. All subsequent insertions append to the paged add buffer.
 
 At load, the original store is split into pieces of at most 64 KiB, cut at `LF` boundaries where possible and never inside a codepoint. Add-buffer pieces obey the same bound, so oversized pastes span several pieces. Because pieces have bounded size, the 32-bit per-piece length stays sufficient and a line lookup scans at most one bounded piece after the tree descent.
 
@@ -106,7 +106,7 @@ Each node in the AVL tree represents a contiguous byte slice in either the origi
 
 Because AVL rotations maintain strict height bounds of at most `1.44 log₂(n)`, locating the piece containing an arbitrary byte offset or jumping directly to line `L` takes `O(log n)` integer comparisons down the tree plus a scan of at most one bounded piece.
 
-A mapped file that another process truncates raises `SIGBUS` on access. That case is unrecoverable: the crash handler restores the terminal and reports the path before terminating (see Terminal Rendering & Input Protocols).
+The backing-store layer still supports read-only mappings, though opening a file does not use them. A mapped file that another process truncates raises `SIGBUS` on access. That case is unrecoverable: the crash handler restores the terminal and reports the path before terminating (see Terminal Rendering & Input Protocols).
 
 > [!IMPORTANT]
 > Edits snap to codepoint boundaries: an insertion or deletion never splits a valid multi-byte UTF-8 sequence. This keeps edit positions meaningful, but it does **not** make piece boundaries decoding boundaries. A deletion can join a stray lead byte in one piece to continuation bytes in another, and grapheme clusters routinely span pieces. The UTF-8 decoder, grapheme iterator, and regex engine therefore read through a piece-spanning cursor and never assume that a piece starts a codepoint or a cluster.

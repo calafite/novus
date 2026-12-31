@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   long Lua and CMake comment openers while toggling ordinary bracket-prefixed comments.
 - Ignore fixed-form Fortran continuation records when deciding whether selected comments should be
   removed.
+- Selecting a whole large file, or jumping to its end, no longer lays out every line on the way. On a
+  file with 10 million lines this froze the editor for more than 50 seconds.
+
+### Changed
+
+- Opening large files is faster: line-ending detection searches for line breaks instead of testing
+  every byte. A 724 MiB log opens in about 0.46 s instead of 0.70 s.
 
 ## [0.3.1] - 2026-12-30
 
