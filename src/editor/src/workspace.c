@@ -817,133 +817,91 @@ static ByteSlice first_line(const Buffer* buffer, u8* scratch) {
 }
 
 /**
- * find a loaded grammar that belongs to the detected built-in language.
+ * check whether explicit extension rules let a grammar handle a path.
  *
  * @param workspace active workspace with a grammar registry.
- * @param language detected built-in language row.
+ * @param grammar live non-null grammar identifier.
  * @param path detected file path.
- * @param line first line, currently unused by grammar lookup.
- * @return the matching loaded grammar or GRAMMAR_NULL.
+ * @return true when the grammar has no explicit extensions or one matches.
+ */
+[[nodiscard]] static bool extension_allowed(
+    const Workspace* workspace,
+    GrammarId grammar,
+    ByteSlice path
+) {
+    if (!grammar_has_explicit_rules(workspace->grammars, grammar, GRAMMAR_RULE_EXT)) {
+        return true;
+    }
+    return grammar_ext_rule_matches(workspace->grammars, grammar, path);
+}
+
+/**
+ * prefer the loaded tsx grammar for typescript files with a tsx extension.
+ *
+ * @param workspace active workspace with a grammar registry.
+ * @param language language name selected for the file.
+ * @param path detected file path.
+ * @return tsx grammar, or GRAMMAR_NULL when it does not apply.
+ */
+[[nodiscard]] static GrammarId tsx_grammar(
+    const Workspace* workspace,
+    ByteSlice language,
+    ByteSlice path
+) {
+    if (!slice_eq(language, SLICE_LIT("typescript"))) {
+        return GRAMMAR_NULL;
+    }
+    if (!slice_ends_with(path, SLICE_LIT(".tsx"))) {
+        return GRAMMAR_NULL;
+    }
+    GrammarId tsx = grammar_find(workspace->grammars, SLICE_LIT("tsx"));
+    if (grammar_id_is_null(tsx) || !extension_allowed(workspace, tsx, path)) {
+        return GRAMMAR_NULL;
+    }
+    if (!grammar_lang_is_loaded(workspace->grammars, tsx)) {
+        return GRAMMAR_NULL;
+    }
+    return tsx;
+}
+
+/**
+ * select a loaded grammar for a built-in language when no explicit rule matched.
+ * explicit extension and shebang lists limit the files a grammar attaches to.
+ *
+ * @param workspace active workspace with a grammar registry.
+ * @param language built-in language detected from the path or first line.
+ * @param path detected file path.
+ * @return loaded grammar, or GRAMMAR_NULL to use the built-in lexer.
  */
 [[nodiscard]] static GrammarId detect_builtin_grammar(
     const Workspace* workspace,
     const BuiltinLanguage* language,
-    ByteSlice path,
-    ByteSlice line
+    ByteSlice path
 ) {
-    const char* language_name = language->name;
+    const char* name = language->name;
     if (language->grammar != nullptr) {
-        language_name = language->grammar;
+        name = language->grammar;
     }
-    GrammarId language_id = grammar_find(workspace->grammars, slice_from_cstr(language_name));
-    bool language_declared = !grammar_id_is_null(language_id);
-    bool has_extension_rule =
-        language_declared && grammar_ext_rule_matches(workspace->grammars, language_id, path);
-    bool has_explicit_extensions = false;
-    if (language_declared) {
-        has_explicit_extensions = grammar_has_ext_rule(workspace->grammars, language_id);
-    }
-    const BuiltinLanguage* path_language = language_defaults_detect(path, slice_empty());
-    const BuiltinLanguage* line_language = language_defaults_detect(path, line);
-    bool selected_by_shebang = line_language == language && path_language != language;
-    if (has_explicit_extensions) {
-        if (!has_extension_rule) {
-            return GRAMMAR_NULL;
-        }
-    }
-    bool explicit_shebang_missing =
-        grammar_id_is_null(grammar_detect_explicit(workspace->grammars, path, line));
-    bool configured_shebang = language_declared && selected_by_shebang;
-    if (configured_shebang && explicit_shebang_missing) {
+    GrammarId grammar = grammar_find(workspace->grammars, slice_from_cstr(name));
+    if (!grammar_id_is_null(grammar) && !extension_allowed(workspace, grammar, path)) {
         return GRAMMAR_NULL;
     }
-    bool is_typescript = slice_eq(slice_from_cstr(language->name), SLICE_LIT("typescript"));
-    bool is_tsx_path = slice_ends_with(path, SLICE_LIT(".tsx"));
-    if (is_typescript && is_tsx_path) {
-        GrammarId tsx = grammar_find(workspace->grammars, SLICE_LIT("tsx"));
-        bool limited = !grammar_id_is_null(tsx) && grammar_has_ext_rule(workspace->grammars, tsx);
-        if (limited && !grammar_ext_rule_matches(workspace->grammars, tsx, path)) {
-            tsx = GRAMMAR_NULL;
-        }
-        if (!grammar_id_is_null(tsx) && grammar_lang_is_loaded(workspace->grammars, tsx)) {
-            return tsx;
-        }
-    }
-    const char* grammar_name = language->name;
-    if (language->grammar != nullptr) {
-        grammar_name = language->grammar;
-    }
-    GrammarId grammar = grammar_find(workspace->grammars, slice_from_cstr(grammar_name));
-    bool grammar_has_extension =
-        !grammar_id_is_null(grammar) && grammar_has_ext_rule(workspace->grammars, grammar);
-    bool grammar_extension_matches = false;
-    if (!grammar_id_is_null(grammar)) {
-        grammar_extension_matches = grammar_ext_rule_matches(workspace->grammars, grammar, path);
-    }
-    bool grammar_extension_rejected = grammar_has_extension;
-    if (grammar_extension_matches) {
-        grammar_extension_rejected = false;
-    }
-    if (!grammar_id_is_null(grammar) && grammar_extension_rejected) {
-        return GRAMMAR_NULL;
-    }
-    if (!grammar_id_is_null(grammar) && grammar_lang_is_loaded(workspace->grammars, grammar)) {
-        return grammar;
-    }
-    return GRAMMAR_NULL;
-}
-
-/**
- * select a loaded grammar when the built-in language matched only by shebang.
- *
- * @param workspace active workspace with a grammar registry.
- * @param language built-in language selected by the first line.
- * @param path detected file path.
- * @param line first line of the file.
- * @return loaded grammar for the shebang language, or GRAMMAR_NULL.
- */
-[[nodiscard]] static GrammarId detect_shebang_grammar(
-    const Workspace* workspace,
-    const BuiltinLanguage* language,
-    ByteSlice path,
-    ByteSlice line
-) {
-    const BuiltinLanguage* path_language = language_defaults_detect(path, slice_empty());
-    const BuiltinLanguage* line_language = language_defaults_detect(path, line);
-    if (path_language == language || line_language != language) {
-        return GRAMMAR_NULL;
-    }
-    GrammarId explicit = grammar_detect_explicit(workspace->grammars, path, line);
-    if (!grammar_id_is_null(explicit)) {
-        if (grammar_lang_is_loaded(workspace->grammars, explicit)) {
-            return explicit;
-        }
-        return GRAMMAR_NULL;
-    }
-    const char* grammar_name = language->name;
-    if (language->grammar != nullptr) {
-        grammar_name = language->grammar;
-    }
-    GrammarId grammar = grammar_find(workspace->grammars, slice_from_cstr(grammar_name));
-    bool limited =
-        !grammar_id_is_null(grammar) && grammar_has_ext_rule(workspace->grammars, grammar);
-    bool extension_matches = false;
-    if (!grammar_id_is_null(grammar)) {
-        extension_matches = grammar_ext_rule_matches(workspace->grammars, grammar, path);
-    }
-    if (limited && !extension_matches) {
-        return GRAMMAR_NULL;
+    GrammarId tsx = tsx_grammar(workspace, slice_from_cstr(language->name), path);
+    if (!grammar_id_is_null(tsx)) {
+        return tsx;
     }
     if (grammar_id_is_null(grammar)) {
         return GRAMMAR_NULL;
     }
-    if (grammar_has_explicit_rules(workspace->grammars, grammar, GRAMMAR_RULE_SHEBANG)) {
+    bool by_shebang = language_defaults_detect(path, slice_empty()) != language;
+    bool limited = grammar_has_explicit_rules(workspace->grammars, grammar, GRAMMAR_RULE_SHEBANG);
+    if (by_shebang && limited) {
         return GRAMMAR_NULL;
     }
-    if (!grammar_id_is_null(grammar) && grammar_lang_is_loaded(workspace->grammars, grammar)) {
-        return grammar;
+    if (!grammar_lang_is_loaded(workspace->grammars, grammar)) {
+        return GRAMMAR_NULL;
     }
-    return GRAMMAR_NULL;
+    return grammar;
 }
 
 [[nodiscard]] static ByteSlice builtin_language_name(const BuiltinLanguage* language);
@@ -1039,20 +997,7 @@ static ExecStatus detect_syntax(Workspace* workspace, BufferSlot* slot, ByteSlic
     if (!grammar_id_is_null(explicit)) {
         ws_set_buffer_language(slot, grammar_lang_name(workspace->grammars, explicit));
         ByteSlice explicit_name = grammar_lang_name(workspace->grammars, explicit);
-        bool is_typescript = slice_eq(explicit_name, SLICE_LIT("typescript"));
-        bool is_tsx_path = slice_ends_with(path, SLICE_LIT(".tsx"));
-        if (is_typescript && is_tsx_path) {
-            GrammarId tsx = grammar_find(workspace->grammars, SLICE_LIT("tsx"));
-            bool limited =
-                !grammar_id_is_null(tsx) && grammar_has_ext_rule(workspace->grammars, tsx);
-            bool matches = !grammar_id_is_null(tsx);
-            if (matches && limited) {
-                matches = grammar_ext_rule_matches(workspace->grammars, tsx, path);
-            }
-            if (matches && grammar_lang_is_loaded(workspace->grammars, tsx)) {
-                grammar = tsx;
-            }
-        }
+        grammar = tsx_grammar(workspace, explicit_name, path);
         if (grammar_id_is_null(grammar) && grammar_lang_is_loaded(workspace->grammars, explicit)) {
             grammar = explicit;
         }
@@ -1071,10 +1016,7 @@ static ExecStatus detect_syntax(Workspace* workspace, BufferSlot* slot, ByteSlic
     } else if (language != nullptr) {
         ws_set_buffer_language(slot, builtin_language_name(language));
         kind = language->lexer;
-        grammar = detect_builtin_grammar(workspace, language, path, line);
-        if (grammar_id_is_null(grammar)) {
-            grammar = detect_shebang_grammar(workspace, language, path, line);
-        }
+        grammar = detect_builtin_grammar(workspace, language, path);
     } else if (!grammar_id_is_null(declared)) {
         ws_set_buffer_language(slot, grammar_lang_name(workspace->grammars, declared));
         if (grammar_lang_is_loaded(workspace->grammars, declared)) {

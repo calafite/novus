@@ -546,23 +546,6 @@ void grammar_clear_rules(GrammarRegistry* registry) {
     return false;
 }
 
-/** report whether a language has any explicit extension rules. */
-[[nodiscard]] bool grammar_has_ext_rule(const GrammarRegistry* registry, GrammarId language_id) {
-    assert(registry != nullptr);
-    assert(!grammar_id_is_null(language_id));
-    const GrammarRule* rules = rules_const(registry);
-    u32 count = rule_count(registry);
-    for (u32 index = 0; index < count; index += 1U) {
-        if (!grammar_id_eq(rules[index].lang, language_id)) {
-            continue;
-        }
-        if (rules[index].kind == GRAMMAR_RULE_EXT && !rules[index].catalog_default) {
-            return true;
-        }
-    }
-    return false;
-}
-
 /**
  * search registered detection rules for an exact text match.
  *
