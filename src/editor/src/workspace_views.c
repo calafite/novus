@@ -304,6 +304,25 @@ bool ws_try_quit(Workspace* workspace, bool confirmed) {
 }
 
 /**
+ * close the target split or request workspace exit when it is the only view.
+ *
+ * @param workspace active workspace.
+ * @param view target split.
+ * @param bang true to ignore unsaved changes.
+ * @return success or STATUS_ERR_BUSY when unsaved changes block exit.
+ */
+[[nodiscard]] ExecStatus ws_quit_view(Workspace* workspace, ViewId view, bool bang) {
+    if (ws_view_count(workspace) > 1U) {
+        return ws_close_view(workspace, view);
+    }
+    if (!ws_try_quit(workspace, bang)) {
+        ws_set_error(workspace, "unsaved changes: use :q! to quit");
+        return STATUS_ERR_BUSY;
+    }
+    return STATUS_OK;
+}
+
+/**
  * remap one sibling view's selection set, layout cache, anchor, and goal columns.
  *
  * @param workspace non-null workspace handle.

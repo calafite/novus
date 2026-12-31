@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "ex_internal.h"
 
@@ -259,24 +259,6 @@ static ExecStatus write_focused(const ExCmdCtx* context, bool then_quit, bool* o
 /** save all dirty named buffers through the normal workspace operation. */
 static ExecStatus write_all(Workspace* workspace, Arena* scratch, bool bang, bool* warning) {
     return ex_write_all_hook(workspace, scratch, bang, warning, nullptr);
-}
-
-/**
- * close the focused split or request workspace exit when only one view remains.
- *
- * @param workspace active editor workspace.
- * @param bang true to ignore unsaved changes when quitting.
- * @return success on success, or STATUS_ERR_BUSY when unsaved changes block exit.
- */
-static ExecStatus quit_one(Workspace* workspace, bool bang) {
-    if (ws_view_count(workspace) > 1U) {
-        return ws_close_view(workspace, session_focus(workspace->session));
-    }
-    if (!ws_try_quit(workspace, bang)) {
-        ws_set_error(workspace, "unsaved changes: use :q! to quit");
-        return STATUS_ERR_BUSY;
-    }
-    return STATUS_OK;
 }
 
 /**
@@ -810,14 +792,13 @@ static ExecStatus cmd_write_all(void* user_data, const ExCmdCtx* context) {
 
 /**
  * handle :q and :quit for the focused view or workspace.
- *
- * @param user_data unused callback context for built-in commands.
- * @param context active command context.
- * @return status from quit_one.
+ * @param user_data unused callback data; @param context active command context.
+ * @return status from closing the focused view or workspace.
  */
 static ExecStatus cmd_quit(void* user_data, const ExCmdCtx* context) {
     static_cast(void, user_data);
-    return quit_one(context->workspace, context->command->bang);
+    ViewId view = session_focus(context->workspace->session);
+    return ws_quit_view(context->workspace, view, context->command->bang);
 }
 
 /**
@@ -837,26 +818,41 @@ static ExecStatus cmd_quit_all(void* user_data, const ExCmdCtx* context) {
 }
 
 /**
- * handle :wq and :x by writing the focused buffer then quitting unless deferred.
+ * write the original buffer, then close its view unless saving was deferred.
  *
- * @param user_data unused callback context for built-in commands.
+ * @param user_data unused callback data.
  * @param context active command context.
- * @return status from write or quit.
+ * @return status from writing or closing the original view.
  */
 static ExecStatus cmd_write_quit(void* user_data, const ExCmdCtx* context) {
     static_cast(void, user_data);
+    Workspace* workspace = context->workspace;
+    ViewId original_view = session_focus(workspace->session);
+    BufferId original_buffer = ws_view_const(workspace, original_view)->buffer;
+    u64 identity = ws_buffer_const(workspace, original_buffer)->identity;
     bool deferred = false;
     ExecStatus status = write_focused(context, true, &deferred);
     if (status != STATUS_OK || deferred) {
         return status;
     }
-    if (buffer_durability_unknown(
-            ws_buffer_const(context->workspace, ws_focused_view_const(context->workspace)->buffer)
-                ->buf
-        )) {
+    if (!session_buffer_live(workspace->session, original_buffer.raw)) {
         return STATUS_OK;
     }
-    return quit_one(context->workspace, context->command->bang);
+    const BufferSlot* saved_slot = ws_buffer_const(workspace, original_buffer);
+    if (saved_slot->identity != identity) {
+        return STATUS_OK;
+    }
+    if (buffer_durability_unknown(saved_slot->buf)) {
+        return STATUS_OK;
+    }
+    if (!session_view_live(workspace->session, original_view.raw)) {
+        return STATUS_OK;
+    }
+    const View* target_view = ws_view_const(workspace, original_view);
+    if (!buffer_id_eq(target_view->buffer, original_buffer)) {
+        return STATUS_OK;
+    }
+    return ws_quit_view(workspace, original_view, context->command->bang);
 }
 
 /**
