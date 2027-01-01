@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-04
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "core/slab.h"
 
@@ -252,6 +252,28 @@ void slab_reset(SlabPool* pool) {
     pool->slot_live[index] = 1;
     pool->live_count += 1;
     *out_index = index;
+    return STATUS_OK;
+}
+
+/**
+ * make room so that the next count slot allocations cannot fail.
+ *
+ * costs nothing when the pool already has the room. leaves the pool usable on failure.
+ *
+ * @param pool target pool handle
+ * @param count number of allocations to guarantee
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for a null pool,
+ * STATUS_ERR_OVERFLOW if the pool reaches UINT32_MAX or SIZE_MAX, or STATUS_ERR_OOM when growth
+ * fails
+ */
+[[nodiscard]] ExecStatus slab_reserve(SlabPool* pool, u32 count) {
+    if (pool == nullptr) {
+        return STATUS_ERR_INVALID;
+    }
+    u64 needed = static_cast(u64, pool->live_count) + static_cast(u64, count) + 1U;
+    while (static_cast(u64, pool->capacity) < needed) {
+        TRY(slab_grow(pool));
+    }
     return STATUS_OK;
 }
 

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-04
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -60,6 +60,19 @@ void slab_reset(SlabPool* pool);
  * fails
  */
 [[nodiscard]] ExecStatus slab_alloc(SlabPool* pool, u32* out_index);
+
+/**
+ * make room so that the next count slot allocations cannot fail.
+ *
+ * costs nothing when the pool already has the room. leaves the pool usable on failure.
+ *
+ * @param pool target pool handle
+ * @param count number of allocations to guarantee
+ * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for a null pool,
+ * STATUS_ERR_OVERFLOW if the pool reaches UINT32_MAX or SIZE_MAX, or STATUS_ERR_OOM when growth
+ * fails
+ */
+[[nodiscard]] ExecStatus slab_reserve(SlabPool* pool, u32 count);
 
 /**
  * return a live slot to the pool freelist.
