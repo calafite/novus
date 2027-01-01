@@ -136,6 +136,7 @@ Additional CI jobs run alongside the build matrix:
 
 - `clang-format (changed files)` checks formatting and source metadata headers on added or modified files under `src/` and `tests/`.
 - `conventions and encapsulation` runs the gate unit tests, `tools/check_conventions.py --all --check-dag`, and `tools/check_encapsulation.py` (72 probes).
+- `packages` builds the release tarballs with the same workflow that a tagged release uses, runs the tests against that build and checks the archive contents and the oldest glibc it needs.
 - `clang-tidy (changed files)` configures its compilation database with `clang-21` (`--buildtype=debug`) and runs `clang-tidy-21` on changed `src/*.c` files.
 
 The build, `clang-tidy`, and conventions jobs run in prebuilt [toolchain images](../CONTRIBUTING.md#ci-toolchain-images), which carry `ruby` and `bison` so the optional `mruby` subproject can configure and compile. The minimal job matters because disabled features compile stub sources and swap some tests: with `-Dlsp=disabled`, `lsp_off` replaces the LSP tests; with `-Dtreesitter=disabled`, `grammar_off` replaces the grammar tests (including `grammar_select`); with `-Dlanguages_toml=disabled`, `languages_toml_off` is built; with `-Dmruby=disabled`, `script_off` replaces `script`. All stubs and their tests must keep building ([ADR-0008](adr/0008-third-party-dependency-admission.md), [ADR-0014](adr/0014-workspace-bus-registries-overlays-and-mruby.md)). Wraps are cached in CI under `subprojects/packagecache`.
