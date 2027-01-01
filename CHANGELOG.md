@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   buffer as the insert ends.
 - A hook that runs `:s` when another `:s` changes the buffer no longer leaks memory or stops its own
   substitution halfway.
+- Text pasted while the file tree has the keyboard no longer goes into the buffer. It did when a plugin opened
+  the tree in Insert mode.
 
 ### Changed
 

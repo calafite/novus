@@ -2009,6 +2009,21 @@ static void test_hook_substitute(void) {
 }
 
 /**
+ * verify text pasted while the file tree has the keyboard stays out of the buffer.
+ */
+static void test_tree_paste(void) {
+    Fx fx;
+    limited_fx(&fx);
+    ws_resize(fx.ws, 24U, 80U);
+    keys(&fx, "ia");
+    ruby_ok(&fx, "Novus.exec('tree')");
+    TEST_ASSERT(fx.ws->tree.focused);
+    fx_paste(&fx, "pasted");
+    FX_TEXT(&fx, "a");
+    fx_destroy(&fx);
+}
+
+/**
  * every test in this file, by reported name.
  */
 static const TestCase CASES[] = {
@@ -2081,6 +2096,7 @@ static const TestCase CASES[] = {
     { "hook_click", test_hook_click },
     { "hook_tab_click", test_hook_tab_click },
     { "hook_substitute", test_hook_substitute },
+    { "tree_paste", test_tree_paste },
 };
 
 /**

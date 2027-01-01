@@ -1102,7 +1102,8 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
 
 /**
  * route a bracketed paste data chunk to the active prompt, picker, or insert
- * cursors, ignoring paste chunks in normal and select modes.
+ * cursors, ignoring paste chunks in normal and select modes and while
+ * the file tree has the keyboard.
  *
  * @param context active edit context, must not be null.
  * @param event paste chunk input event, must not be null.
@@ -1124,6 +1125,10 @@ static constexpr u32 MAX_SCALAR = 0x10FFFFU;
     bool consumed = false;
     TRY(overlay_stack_dispatch(workspace->overlays, event, frame, &consumed));
     if (consumed) {
+        return STATUS_OK;
+    }
+    if (workspace->tree.focused) {
+        ws_set_message(workspace, "paste ignored in the file tree");
         return STATUS_OK;
     }
     switch (workspace->modal.mode) {
