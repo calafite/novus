@@ -588,7 +588,7 @@ static void mark_signs_stale(Workspace* workspace) {
     u64 lines = buffer_line_count(document);
     u64 buf_len = buffer_total_bytes(document);
     if (hunk.kind == GIT_HUNK_REMOVED) {
-        if (hunk.new_start == 0U) {
+        if (hunk.new_start == 0U || buf_len == 0U) {
             *out_start = 0U;
             *out_end = 0U;
             if (!hunk.old_no_nl) {
@@ -607,12 +607,6 @@ static void mark_signs_stale(Workspace* workspace) {
         }
         *out_start = buf_len;
         *out_end = buf_len;
-        if (buf_len == 0U) {
-            if (!hunk.old_no_nl) {
-                return byte_buffer_append(old_text, SLICE_LIT("\n"));
-            }
-            return STATUS_OK;
-        }
         ByteBuffer* prefixed = nullptr;
         TRY(byte_buffer_create(
             buffer_allocator(document), byte_buffer_length(old_text) + 2U, &prefixed
