@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
 #include "cmd_registry.h"
@@ -29,6 +29,7 @@
 
 static constexpr u64 TEST_ARENA_CAP = 128ULL * 1024ULL;
 static constexpr u64 UNLIMITED_BUDGET = UINT64_MAX;
+static constexpr u64 GREP_OOM_POINTS = 1000U;
 
 /**
  * write raw bytes to path, aborting the test on any I/O failure.
@@ -631,6 +632,39 @@ static void test_preview_utf8(void) {
     TEST_ASSERT(fault_allocator_is_clean(&fault));
 }
 
+/**
+ * verify a project search that runs out of memory ends instead of trying the same file forever.
+ */
+static void test_grep_oom(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(TEST_ARENA_CAP, &scratch) == STATUS_OK);
+    Allocator alloc = fault_allocator_iface(&fault);
+    ByteBuffer* dir = make_fixture_dir(scratch, alloc);
+    ExecStatus status = STATUS_ERR_OOM;
+    u64 point = 0U;
+    for (; status != STATUS_OK; point += 1U) {
+        TEST_ASSERT(status == STATUS_ERR_OOM);
+        TEST_ASSERT(point < GREP_OOM_POINTS);
+        Workspace* ws = nullptr;
+        WsOpenSpec open = { .rows = 24U, .cols = 100U };
+        TEST_ASSERT(ws_create(alloc, scratch, open, &ws) == STATUS_OK);
+        fault_allocator_arm(&fault, point);
+        status = grep_open(ws, scratch, SLICE_LIT("needle_[a-z]+"), byte_buffer_slice(dir));
+        fault_allocator_disarm(&fault);
+        if (status != STATUS_OK) {
+            TEST_ASSERT(!grep_is_active(ws));
+        }
+        ws_destroy(ws);
+    }
+    TEST_ASSERT(point > 1U);
+
+    cleanup_fixture_dir(scratch, dir);
+    arena_destroy(scratch);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
 /** register and run grep and preview behavior tests. */
 int main(void) {
     test_grep_filters();
@@ -639,5 +673,6 @@ int main(void) {
     test_grep_utf8();
     test_preview_utf8();
     test_grep_cancel();
+    test_grep_oom();
     return 0;
 }

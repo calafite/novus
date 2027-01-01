@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a message. It was accepted and then dropped without a word.
 - When many cursors move while memory has run out, the selections are still put in order and merged. They
   could be left unsorted, which broke the next edit.
+- A search, a shell filter or a project search that runs out of memory partway now stops. It used to stay
+  active and fail again on every following step.
 
 ### Changed
 

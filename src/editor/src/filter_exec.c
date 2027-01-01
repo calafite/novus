@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "filter.h"
 #include "filter_internal.h"
@@ -629,7 +629,8 @@ static void fail_with_text(Workspace* workspace, const char* text) {
  * @param ready array of poll entries from the event loop, must not be null when count is nonzero.
  * @param count number of entries in the ready array.
  * @param out_changed output flag set to true when visible state changed, must not be null.
- * @return success on completion, or an allocation or edit application error.
+ * @return success on completion, or an allocation or edit application error, which also cancels
+ * the batch.
  */
 [[nodiscard]] ExecStatus editor_handle_poll(
     Workspace* workspace,
@@ -647,11 +648,18 @@ static void fail_with_text(Workspace* workspace, const char* text) {
         bool stop = false;
         const ExecStatus status =
             service_ready_entry(workspace, batch, ready[index], out_changed, &stop);
+        if (status != STATUS_OK) {
+            filter_cancel(workspace);
+        }
         if (status != STATUS_OK || stop) {
             return status;
         }
     }
-    return filter_advance(workspace, out_changed);
+    const ExecStatus status = filter_advance(workspace, out_changed);
+    if (status != STATUS_OK && batch->phase != FILTER_IDLE) {
+        filter_cancel(workspace);
+    }
+    return status;
 }
 
 /**

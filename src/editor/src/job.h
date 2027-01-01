@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-10
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -40,7 +40,8 @@ typedef struct {
  * @param now_ns current monotonic timestamp in nanoseconds.
  * @param budget_ns slice time budget in nanoseconds, or maximum unsigned value
  * for no deadline.
- * @return success on slice completion or idle state, or a job execution error.
+ * @return success on slice completion or idle state, or a job execution error, which also
+ * cancels the job.
  */
 [[nodiscard]] ExecStatus editor_run_jobs(Workspace* workspace, u64 now_ns, u64 budget_ns);
 

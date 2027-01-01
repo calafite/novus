@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-10
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #include "job.h"
 
@@ -95,7 +95,8 @@
  * @param now_ns current monotonic timestamp in nanoseconds.
  * @param budget_ns slice time budget in nanoseconds, or maximum unsigned value
  * for no deadline.
- * @return success on slice completion or idle state, or a job execution error.
+ * @return success on slice completion or idle state, or a job execution error, which also
+ * cancels the job.
  */
 [[nodiscard]] ExecStatus editor_run_jobs(Workspace* workspace, u64 now_ns, u64 budget_ns) {
     assert(workspace != nullptr);
@@ -104,15 +105,21 @@
         TRY(grep_step(workspace, now_ns, budget_ns));
     }
     const RegexBudget budget = slice_budget(workspace, now_ns, budget_ns);
+    ExecStatus status = STATUS_OK;
     switch (workspace->job.kind) {
     case JOB_NONE:
         return STATUS_OK;
     case JOB_SEARCH:
-        return search_job_run(workspace, budget);
+        status = search_job_run(workspace, budget);
+        break;
     case JOB_STRUCTURAL:
-        return structural_job_run(workspace, budget);
+        status = structural_job_run(workspace, budget);
+        break;
     }
-    return STATUS_OK;
+    if (status != STATUS_OK) {
+        job_cancel(workspace);
+    }
+    return status;
 }
 
 /**
