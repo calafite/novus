@@ -88,6 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   memory is back.
 - Reloading a file while memory runs out no longer leaves cursors past the end of the new text.
 - Word completion no longer fails or offers broken words after memory ran out during an earlier edit.
+- Renaming a saved `*plugins*` or other report buffer's file in the file tree no longer ends the session.
+  The first save of such a buffer now records the file it wrote.
 
 ### Changed
 

@@ -497,16 +497,17 @@ static ExecStatus load_new_file(
             return STATUS_OK;
         }
     }
-    if (override_path.len == 0) {
+    slot = ws_slot_mut(workspace, id);
+    bool first_save = byte_buffer_length(slot->real_path) == 0U;
+    if (override_path.len == 0 && !first_save) {
         lsp_on_saved(workspace->lsp, id.raw);
         return STATUS_OK;
     }
     lsp_detach_buffer(workspace->lsp, id.raw);
-    slot = ws_slot_mut(workspace, id);
     if (!slot->syntax_overridden) {
-        TRY(ws_detect_syntax(workspace, slot, override_path));
+        TRY(ws_detect_syntax(workspace, slot, event_path));
     }
-    TRY(ws_resolve_path(workspace->allocator, scratch, override_path, &slot->real_path));
+    TRY(ws_resolve_path(workspace->allocator, scratch, event_path, &slot->real_path));
     return lsp_sync_buffer(workspace->lsp, id.raw);
 }
 
