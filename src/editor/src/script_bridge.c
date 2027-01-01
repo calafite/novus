@@ -21,6 +21,7 @@
 #include "script_snippets.h"
 #include "script/script.h"
 #include "script/script_port.h"
+#include "selection/motion.h"
 #include "selection/scan.h"
 #include "selection/selection.h"
 #include "session.h"
@@ -583,6 +584,9 @@ static ExecStatus bridge_view_set_sels(
     if (status == STATUS_OK) {
         status = sel_set_normalize(fresh);
     }
+    if (status == STATUS_OK) {
+        status = goal_cols_reset(&view->goals, sel_set_count(fresh));
+    }
     if (status != STATUS_OK) {
         sel_set_destroy(fresh);
         return status;
@@ -627,6 +631,7 @@ static ExecStatus bridge_set_cursor(void* context, u32 view_id, u64 offset) {
     const u64 start = scan_snap(&scan, offset);
     TRY(scan.status);
     TRY(sel_set_assign_single(view->sel, sel_point(start)));
+    TRY(goal_cols_reset(&view->goals, 1U));
     emit_cursor_moved(workspace, id, view->buffer);
     return STATUS_OK;
 }
