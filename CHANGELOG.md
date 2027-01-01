@@ -64,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting, changing, pasting, replacing, indenting, opening a line, filtering, `:s`, reverting a hunk or
   entering Insert mode leaves the text as it was when memory runs out. The edit stayed unfinished, and the
   next command of a plugin that caught the error could abort the editor.
+- `:dirty_changed` hooks also run when surrounding text, or changing or deleting a pair, makes a saved
+  buffer unsaved.
 
 ### Changed
 

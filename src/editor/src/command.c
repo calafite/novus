@@ -585,14 +585,14 @@ static void ast_hist_push(AstHist* hist, Selection prev, ByteRange after) {
  * views when the buffer changed.
  *
  * @param edit active edit context, must not be null.
- * @param before undo tree head before the surround operation.
- * @param after undo tree head after the surround operation.
+ * @param was_dirty unsaved state before the surround operation.
+ * @param after undo node the operation committed, or null when it changed nothing.
  * @param status status returned by the underlying surround edit.
  * @return success on completion or user-facing error notice, or a fatal error.
  */
 [[nodiscard]] static ExecStatus finish_surround(
     EditCtx* edit,
-    UndoId before,
+    bool was_dirty,
     UndoId after,
     ExecStatus status
 ) {
@@ -616,11 +616,13 @@ static void ast_hist_push(AstHist* hist, Selection prev, ByteRange after) {
         break;
     }
 
-    if (undo_id_eq(before, after)) {
+    if (undo_id_is_null(after)) {
         return ed_reset_goals(edit);
     }
     const UndoNode* node = undo_tree_get_const(buffer_undo_tree(edit->buf), after);
-    return ed_changes_settle(edit, undo_node_changes(node));
+    const ExecStatus settled = ed_changes_settle(edit, undo_node_changes(node));
+    ed_report_dirty(edit, was_dirty);
+    return settled;
 }
 
 /**
@@ -634,10 +636,10 @@ static void ast_hist_push(AstHist* hist, Selection prev, ByteRange after) {
     assert(edit != nullptr);
     assert(!edit->slot->group_open);
 
-    const UndoId before = undo_tree_current(buffer_undo_tree(edit->buf));
-    UndoId after = before;
+    const bool was_dirty = ws_buffer_dirty(edit->ws, edit->view->buffer);
+    UndoId after = UNDO_NULL;
     const ExecStatus status = surround_add(edit->buf, edit->view->sel, key, &after);
-    return finish_surround(edit, before, after, status);
+    return finish_surround(edit, was_dirty, after, status);
 }
 
 /**
@@ -652,10 +654,10 @@ static void ast_hist_push(AstHist* hist, Selection prev, ByteRange after) {
     assert(edit != nullptr);
     assert(!edit->slot->group_open);
 
-    const UndoId before = undo_tree_current(buffer_undo_tree(edit->buf));
-    UndoId after = before;
+    const bool was_dirty = ws_buffer_dirty(edit->ws, edit->view->buffer);
+    UndoId after = UNDO_NULL;
     const ExecStatus status = surround_delete(edit->buf, edit->view->sel, key, &after);
-    return finish_surround(edit, before, after, status);
+    return finish_surround(edit, was_dirty, after, status);
 }
 
 /**
@@ -671,11 +673,11 @@ static void ast_hist_push(AstHist* hist, Selection prev, ByteRange after) {
     assert(edit != nullptr);
     assert(!edit->slot->group_open);
 
-    const UndoId before = undo_tree_current(buffer_undo_tree(edit->buf));
-    UndoId after = before;
+    const bool was_dirty = ws_buffer_dirty(edit->ws, edit->view->buffer);
+    UndoId after = UNDO_NULL;
     const ExecStatus status =
         surround_replace(edit->buf, edit->view->sel, from_key, to_key, &after);
-    return finish_surround(edit, before, after, status);
+    return finish_surround(edit, was_dirty, after, status);
 }
 
 /**
