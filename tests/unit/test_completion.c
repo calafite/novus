@@ -4,6 +4,7 @@
  * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
+#include "buffer/undo.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/slice.h"
@@ -28,6 +29,7 @@
 #include <string.h>
 #include <unistd.h>
 
+static constexpr u64 WORDS_OOM_POINTS = 256U;
 static constexpr u64 COMP_OOM_POINTS = 200U;
 
 /**
@@ -823,6 +825,39 @@ static void expect_index_matches_rebuild(Fx* fx) {
     words_destroy(&fresh);
 }
 
+/** checks a word index whose update runs out of memory is never trusted afterwards. */
+static void test_words_oom(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Fx fx = { 0 };
+    fx_init(&fx, "alpha beta gamma delta");
+    keys(&fx, "wd");
+    const UndoStep step = {
+        .node_id = undo_tree_current(buffer_undo_tree(fx_buf(&fx))),
+        .is_inverse = true,
+    };
+
+    u64 failures = 1U;
+    for (u64 point = 0U; failures > 0U; point += 1U) {
+        TEST_ASSERT(point < WORDS_OOM_POINTS);
+        WordIndex index = { 0 };
+        words_init(&index, fault_allocator_iface(&fault));
+        TEST_ASSERT(words_rebuild(&index, fx_buf(&fx)) == STATUS_OK);
+        keys(&fx, "u");
+        fault_allocator_reset_stats(&fault);
+        fault_allocator_arm(&fault, point);
+        const ExecStatus status = words_on_steps(&index, fx_buf(&fx), &step, 1U);
+        fault_allocator_disarm(&fault);
+        failures = fault.total_failures;
+        TEST_ASSERT(index.valid == (failures == 0U));
+        TEST_ASSERT((status == STATUS_OK) == (failures == 0U));
+        words_destroy(&index);
+        keys(&fx, "U");
+    }
+    fx_destroy(&fx);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
 /**
  * verify the word index matches a full rebuild across deterministic edits.
  */
@@ -1446,6 +1481,7 @@ int main(void) {
         { "navigation_accept", test_navigation_accept },
         { "multi_cursor_accept", test_multi_cursor_undo },
         { "accept_oom", test_accept_oom },
+        { "words_oom", test_words_oom },
         { "cmdline_popup", test_cmdline_popup },
         { "cmdline_second_enter", test_cmdline_second_enter },
         { "search_prompt_no_popup", test_search_no_popup },
