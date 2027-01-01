@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -20,12 +20,15 @@
 #include "workspace_internal.h"
 #include "selection/selection.h"
 #include "editor_test_util.h"
+#include "fault_allocator.h"
 #include "test_harness.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+static constexpr u64 COMP_OOM_POINTS = 200U;
 
 /**
  * execute one ex command after clearing transient command storage.
@@ -1237,6 +1240,85 @@ static void test_multi_cursor_undo(void) {
     fx_destroy(&fx);
 }
 
+/** an accepted item to repeat while each allocation in turn fails. */
+typedef struct {
+    bool snippet;
+    const char* before;
+    const char* after;
+} AcceptCase;
+
+/**
+ * accept one completion at two cursors with memory running out after some allocations.
+ *
+ * @param test completion to accept and the text expected around it.
+ * @param point number of allocations that succeed.
+ * @return true when the completion ran out of memory.
+ */
+static bool accept_fails(const AcceptCase* test, u64 point) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Fx fx = { .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+    const WsOpenSpec spec = { .rows = FX_ROWS, .cols = FX_COLS };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), fx.frame, spec, &fx.ws) == STATUS_OK);
+    fx.ws->options.auto_completion = true;
+    const BufferApplySpec fill = { .text = slice_from_cstr("conftest\n\n\n") };
+    TEST_ASSERT(buffer_apply_edit(fx_buf(&fx), fill, nullptr) == STATUS_OK);
+    keys(&fx, ":vsplit<CR>");
+    FX_SET(&fx, 0, sel_point(9), sel_point(10));
+    SnipTestState state = { .fx = &fx, .text = SLICE_LIT("A\nB"), .cursor = 3U };
+    if (test->snippet) {
+        keys(&fx, "i@x");
+        open_snippet(&fx, &state, "x");
+    } else {
+        keys(&fx, "iconf<C-x>");
+    }
+    TEST_ASSERT(fx.ws->comp.open);
+    FX_TEXT(&fx, test->before);
+
+    fault_allocator_arm(&fault, point);
+    const ExecStatus status = comp_accept(fx.ws);
+    fault_allocator_disarm(&fault);
+    const SelectionSet* set = fx_view(&fx)->sel;
+    TEST_ASSERT(sel_set_is_normalized(set));
+    u8 text[64] = { 0 };
+    const u64 length = buffer_total_bytes(fx_buf(&fx));
+    TEST_ASSERT(length <= sizeof(text));
+    TEST_ASSERT(buffer_read(fx_buf(&fx), 0U, length, text) == STATUS_OK);
+    const ByteSlice got = slice_from_parts(text, length);
+    const char* want = test->before;
+    if (!slice_eq(got, slice_from_cstr(want))) {
+        want = test->after;
+    }
+    TEST_ASSERT(slice_eq(got, slice_from_cstr(want)));
+    TEST_ASSERT(sel_set_count(set) == 2U);
+    TEST_ASSERT(sel_set_items(set)[1].head == strlen(want) - 1U);
+    comp_close(fx.ws);
+    keys(&fx, "<Esc>u");
+    FX_TEXT(&fx, "conftest\n\n\n");
+    fx_destroy(&fx);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+    return status == STATUS_ERR_OOM;
+}
+
+/**
+ * verify a completion that runs out of memory keeps the cursors with their text.
+ */
+static void test_accept_oom(void) {
+    const AcceptCase cases[] = {
+        { false, "conftest\nconf\nconf\n", "conftest\nconftest\nconftest\n" },
+        { true, "conftest\n@x\n@x\n", "conftest\nA\nB\nA\nB\n" },
+    };
+    for (u64 index = 0U; index < sizeof(cases) / sizeof(cases[0]); index += 1U) {
+        u64 point = 0U;
+        while (accept_fails(&cases[index], point)) {
+            point += 1U;
+            TEST_ASSERT(point < COMP_OOM_POINTS);
+        }
+        TEST_ASSERT(point > 0U);
+    }
+}
+
 /**
  * verify command-line completion filtering, acceptance, and execution.
  */
@@ -1363,6 +1445,7 @@ int main(void) {
         { "escape_semantics", test_escape_semantics },
         { "navigation_accept", test_navigation_accept },
         { "multi_cursor_accept", test_multi_cursor_undo },
+        { "accept_oom", test_accept_oom },
         { "cmdline_popup", test_cmdline_popup },
         { "cmdline_second_enter", test_cmdline_second_enter },
         { "search_prompt_no_popup", test_search_no_popup },

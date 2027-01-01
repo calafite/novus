@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-29
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "comp_accept.h"
 #include "complete.h"
@@ -200,7 +200,7 @@ static ExecStatus cursors_after(
 
 /**
  * executes prepared acceptance edits inside an undo group, updates cursors,
- * and commits change notifications.
+ * and commits change notifications. on failure the cursors follow whatever text was replaced.
  *
  * @param workspace active workspace, must not be null.
  * @param edit active edit context, must not be null.
@@ -208,29 +208,21 @@ static ExecStatus cursors_after(
  * @return success on completion, or a sweep or selection error.
  */
 static ExecStatus apply_accept(Workspace* workspace, EditCtx* edit, AcceptEdit* accept) {
-    ExecStatus status = STATUS_OK;
     if (!edit->slot->group_open) {
-        status = ed_group_begin(edit);
+        TRY(ed_group_begin(edit));
     }
-    if (status == STATUS_OK) {
-        status = ed_sweep_other(
-            edit, accept->swept, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
-            reinterpret_cast(
-                const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(accept->texts))
-            ),
-            tedit_count(&accept->list)
-        );
-    }
+    const ByteSlice* texts = reinterpret_cast(
+        const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(accept->texts))
+    );
+    const SelEditSpec spec = { SEL_EDIT_REPLACE, SEL_LAND_COVER };
+    ExecStatus status =
+        ed_sweep_other(edit, accept->swept, spec, texts, tedit_count(&accept->list));
     if (status == STATUS_OK) {
         status = cursors_after(
             &accept->list, accept->swept, session_changes(workspace->session), accept->cursors
         );
     }
-    if (status == STATUS_OK) {
-        ed_swap_set(edit, &accept->cursors);
-        status = ed_changes_finish(edit, false, ASSOC_AFTER);
-    }
-    return status;
+    return ed_sweep_land(edit, &accept->cursors, status);
 }
 
 /**

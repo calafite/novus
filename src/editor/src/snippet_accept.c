@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-29
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "snippet_accept.h"
 
@@ -331,9 +331,9 @@ static void plan_destroy(SnipPlan* plan) {
         const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(plan->texts))
     );
     const SelEditSpec spec = { SEL_EDIT_REPLACE, SEL_LAND_COVER };
-    TRY(ed_sweep_other(edit, plan->swept, spec, texts, tedit_count(&plan->edits)));
-    ed_swap_set(edit, &plan->cursors);
-    return ed_changes_finish(edit, false, ASSOC_AFTER);
+    const ExecStatus status =
+        ed_sweep_other(edit, plan->swept, spec, texts, tedit_count(&plan->edits));
+    return ed_sweep_land(edit, &plan->cursors, status);
 }
 
 /**
