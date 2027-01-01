@@ -797,6 +797,57 @@ static void test_hint_narrow_terminal(void) {
 }
 
 /**
+ * poll callback running out of memory on a resize, then freeing some and quitting.
+ *
+ * @param host fake host state.
+ * @param timeout_ms requested timeout, zero while the resize is still owed.
+ * @param out_flags output readiness bitmask.
+ * @return success when the scenario callback completes.
+ */
+[[nodiscard]] static ExecStatus poll_resize_oom(FakeHost* host, i32 timeout_ms, u32* out_flags) {
+    static_cast(void, timeout_ms);
+    *out_flags = TTY_POLL_TIMEOUT;
+    if (host->poll_step == 0U) {
+        fake_reset_ansi(host);
+        host->rows = RESIZED_ROWS;
+        host->cols = RESIZED_COLS;
+        fault_allocator_arm(&host->fault, host->fail_point);
+        *out_flags = TTY_POLL_RESIZED;
+        return STATUS_OK;
+    }
+    if (host->poll_step == 1U) {
+        fault_allocator_disarm(&host->fault);
+        return STATUS_OK;
+    }
+    TEST_ASSERT(host->poll_step == 2U);
+    TEST_ASSERT(fake_has_ansi(host, SLICE_LIT("\x1b[40;")));
+    fake_feed(host, SLICE_LIT(":q!\r"));
+    *out_flags = TTY_POLL_INPUT;
+    return STATUS_OK;
+}
+
+/**
+ * verify a resize that runs out of memory keeps the editor open and is done once memory is back.
+ */
+static void test_resize_oom(void) {
+    const AppConfig config = headless_config();
+    for (u64 fail_point = 0U; fail_point < OOM_MAX_STEPS; fail_point += 1U) {
+        FakeHost host;
+        fake_init(&host, poll_resize_oom);
+        host.fail_point = fail_point;
+        const AppHostPort port = fake_port(&host);
+        TEST_ASSERT(app_run_with_host(&config, &port) == STATUS_OK);
+        TEST_ASSERT(host.poll_step == 3U);
+        TEST_ASSERT(fault_allocator_is_clean(&host.fault));
+        if (host.fault.total_failures == 0U) {
+            TEST_ASSERT(fail_point > 0U);
+            return;
+        }
+    }
+    TEST_ASSERT(false);
+}
+
+/**
  * poll callback typing text, running out of memory on later keys, then saving and quitting.
  *
  * @param host fake host state.
@@ -895,6 +946,7 @@ int main(void) {
         { "oom_startup", test_oom_startup },
         { "init_rollback", test_init_rollback },
         { "resize_winch", test_resize_winch },
+        { "resize_oom", test_resize_oom },
         { "escape_timeout", test_escape_timeout },
         { "insert_and_quit", test_insert_and_quit },
         { "key_oom", test_key_oom },

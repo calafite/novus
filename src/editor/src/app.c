@@ -74,6 +74,7 @@ typedef struct {
     ByteBuffer* ansi;
     TaskScheduler* sched;
     u64 esc_deadline_ns;
+    bool resize_due;
 } App;
 
 typedef struct {
@@ -153,8 +154,7 @@ typedef struct {
 }
 
 /**
- * dispatch a pending standalone escape key once its disambiguation deadline
- * has elapsed.
+ * dispatch a pending standalone escape key once its disambiguation deadline has elapsed.
  *
  * @param app active application state, must not be null.
  * @param needs_render dirty flag set when a standalone escape key is dispatched.
@@ -282,8 +282,7 @@ typedef struct {
 
     i32 escape_ms = 0;
     if (now_ns < app->esc_deadline_ns) {
-        const u64 remaining_ns = app->esc_deadline_ns - now_ns;
-        const u64 rounded_ms = (remaining_ns + (NS_PER_MS - 1ULL)) / NS_PER_MS;
+        const u64 rounded_ms = (app->esc_deadline_ns - now_ns + NS_PER_MS - 1ULL) / NS_PER_MS;
         escape_ms = narrow_i32(rounded_ms);
     }
     return earliest_timeout(idle_ms, escape_ms);
@@ -332,7 +331,8 @@ typedef struct {
 }
 
 /**
- * propagate the current terminal dimensions to workspace and screen composer.
+ * give the workspace and the screen composer the terminal dimensions. without
+ * memory both keep their old size and the resize stays due.
  *
  * @param app active application state, must not be null.
  * @return success on resize, or a composer allocation error.
@@ -342,8 +342,10 @@ typedef struct {
 
     const u16 rows = app->host.term.rows(app->host.context);
     const u16 cols = app->host.term.cols(app->host.context);
+    TRY(composer_resize(app->comp, rows, cols));
     ws_resize(app->ws, rows, cols);
-    return composer_resize(app->comp, rows, cols);
+    app->resize_due = false;
+    return STATUS_OK;
 }
 
 /**
@@ -358,9 +360,7 @@ typedef struct {
     assert(needs_render != nullptr);
 
     TRY(app->host.term.set_mouse(app->host.context, ws_options(app->ws)->ui.mouse));
-    if (refresh_clock(app->ws)) {
-        *needs_render = true;
-    }
+    *needs_render = refresh_clock(app->ws) || *needs_render;
     if (!*needs_render) {
         return STATUS_OK;
     }
@@ -468,9 +468,10 @@ typedef struct {
     assert(app != nullptr);
     assert(needs_render != nullptr);
 
-    if ((flags & TTY_POLL_RESIZED) != 0U) {
+    app->resize_due = app->resize_due || (flags & TTY_POLL_RESIZED) != 0U;
+    if (app->resize_due) {
         *needs_render = true;
-        TRY(apply_resize(app));
+        TRY(editor_absorb_oom(app->ws, apply_resize(app), needs_render));
     }
     if ((flags & TTY_POLL_INPUT) != 0U) {
         app->esc_deadline_ns = 0U;
@@ -1200,9 +1201,8 @@ static void parse_config_arg(const char* value, ByteSlice* out_path, bool* out_s
 }
 
 /**
- * execute the full editor CLI entry point including terminal interactivity
- * verification, runtime initialization, argument parsing, execution, and
- * human-readable error reporting.
+ * execute the full editor CLI entry point including terminal interactivity verification, runtime
+ * initialization, argument parsing, execution, and human-readable error reporting.
  *
  * @param argument_count process argument count.
  * @param argument_values process argument vector.

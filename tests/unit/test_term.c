@@ -1,13 +1,14 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "core/allocator.h"
 #include "core/byte_buffer.h"
 #include "core/scheduler.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "fault_allocator.h"
 #include "term/grid.h"
 #include "term/input.h"
 #include "term/osc52.h"
@@ -405,6 +406,37 @@ static void test_composer_grid(void) {
     check_cell_grid_overwrite();
 }
 
+/** checks a screen resize that runs out of memory leaves the screen usable at its old size. */
+static void test_resize_oom(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    ScreenComposer* composer = nullptr;
+    TEST_ASSERT(composer_create(fault_allocator_iface(&fault), 2U, 4U, &composer) == STATUS_OK);
+    ByteBuffer* ansi = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &ansi) == STATUS_OK);
+
+    ExecStatus status = STATUS_ERR_OOM;
+    for (u64 point = 0U; status != STATUS_OK; point += 1U) {
+        TEST_ASSERT(point < 4U);
+        fault_allocator_arm(&fault, point);
+        status = composer_resize(composer, 20U, 40U);
+        fault_allocator_disarm(&fault);
+        u16 rows = 2U;
+        if (status == STATUS_OK) {
+            rows = 20U;
+        }
+        for (u32 frame = 0U; frame < 2U; frame += 1U) {
+            TEST_ASSERT(composer_rows(composer) == rows);
+            TEST_ASSERT(cell_grid_rows(composer_back(composer)) == rows);
+            composer_begin_frame(composer);
+            TEST_ASSERT(composer_flush(composer, (CursorSpec){ 0 }, ansi) == STATUS_OK);
+        }
+    }
+    byte_buffer_destroy(ansi);
+    composer_destroy(composer);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
 typedef struct {
     u64 remaining;
     u64 step_size;
@@ -493,6 +525,7 @@ int main(void) {
         { "osc52_and_base64", test_osc52_and_base64 },
         { "input_parser_kitty_legacy", test_input_parser },
         { "composer_and_cell_grid", test_composer_grid },
+        { "resize_oom", test_resize_oom },
         { "task_scheduler", test_task_scheduler },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
