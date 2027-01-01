@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-10
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #include "search.h"
 
@@ -386,25 +386,39 @@ static void begin_iteration(SearchJob* job, IterSpec spec) {
 
 /**
  * appends matched selections onto the view's existing set, marks the final
- * match as primary, and normalizes the resulting selection set.
+ * match as primary, and normalizes the resulting selection set. a failure
+ * leaves the view's selections as they were.
  *
+ * @param workspace active workspace, must not be null.
  * @param view target view to update, must not be null.
  * @param hits matched selections array, must not be null when count is nonzero.
  * @param count number of matched selections.
  * @return success on completion, or an allocation or normalization error.
  */
-[[nodiscard]] static ExecStatus push_hit_selections(View* view, const Selection* hits, u64 count) {
+[[nodiscard]] static ExecStatus push_hit_selections(
+    Workspace* workspace,
+    View* view,
+    const Selection* hits,
+    u64 count
+) {
+    assert(workspace != nullptr);
     assert(view != nullptr);
     assert(count == 0 || hits != nullptr);
 
-    for (u64 index = 0; index < count; index += 1U) {
-        const ExecStatus status = sel_set_push(view->sel, hits[index]);
-        if (status != STATUS_OK) {
-            return status;
-        }
+    SelectionSet* fresh = nullptr;
+    ExecStatus status = sel_set_clone(workspace->allocator, view->sel, &fresh);
+    for (u64 index = 0; index < count && status == STATUS_OK; index += 1U) {
+        status = sel_set_push(fresh, hits[index]);
     }
-    sel_set_set_primary(view->sel, sel_set_count(view->sel) - 1U);
-    return sel_set_normalize(view->sel);
+    if (status == STATUS_OK) {
+        sel_set_set_primary(fresh, sel_set_count(fresh) - 1U);
+        status = sel_set_normalize(fresh);
+    }
+    if (status == STATUS_OK) {
+        sel_set_swap(view->sel, fresh);
+    }
+    sel_set_destroy(fresh);
+    return status;
 }
 
 /**
@@ -444,7 +458,7 @@ static void begin_iteration(SearchJob* job, IterSpec spec) {
     if (!job->extend) {
         status = sel_set_assign_single(view->sel, hits[count - 1U]);
     } else {
-        status = push_hit_selections(view, hits, count);
+        status = push_hit_selections(workspace, view, hits, count);
     }
     if (status != STATUS_OK) {
         return status;

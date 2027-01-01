@@ -746,6 +746,40 @@ static void test_copy_to_line(void) {
 }
 
 /**
+ * verify copying selections to other lines changes nothing when memory runs out.
+ */
+static void test_copy_oom(void) {
+    const ByteSlice text =
+        SLICE_LIT("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\nq\nr\ns\nt\n");
+    FaultAllocator fault = { 0 };
+    fault_allocator_init(&fault, nullptr);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(buffer_create_empty(fault_allocator_iface(&fault), &buf) == STATUS_OK);
+    TEST_ASSERT(buffer_apply_edit(buf, (BufferApplySpec){ .text = text }, nullptr) == STATUS_OK);
+    MotionCtx ctx = make_ctx(buf);
+    ExecStatus status = STATUS_ERR_OOM;
+    u64 point = 0U;
+    for (; status != STATUS_OK; point += 1U) {
+        SelectionSet* set = nullptr;
+        TEST_ASSERT(sel_set_create(fault_allocator_iface(&fault), &set) == STATUS_OK);
+        TEST_ASSERT(sel_set_push(set, fwd(0, 1)) == STATUS_OK);
+        TEST_ASSERT(sel_set_push(set, fwd(2, 3)) == STATUS_OK);
+        fault_allocator_arm(&fault, point);
+        status = sel_copy_line(&ctx, set, SEL_COPY_DOWN, 16);
+        fault_allocator_disarm(&fault);
+        if (status != STATUS_OK) {
+            TEST_ASSERT(status == STATUS_ERR_OOM);
+            expect_set(set, SELS(fwd(0, 1), fwd(2, 3)));
+            TEST_ASSERT(sel_set_primary_index(set) == 0);
+        }
+        sel_set_destroy(set);
+    }
+    TEST_ASSERT(point > 1U);
+    buffer_destroy(buf);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * register and execute all motion and geometry unit tests.
  *
  * @return zero on success
@@ -771,6 +805,7 @@ int main(void) {
         { "goto", test_goto },
         { "geometry_basic", test_geometry_basic },
         { "copy_to_line", test_copy_to_line },
+        { "copy_oom", test_copy_oom },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

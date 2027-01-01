@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-09
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #include "selection/geometry.h"
 
@@ -211,15 +211,15 @@ typedef struct {
 }
 
 /**
- * copy every selection upward or downward by line count steps.
+ * append the line copies of every selection to a set and normalize it.
  *
  * @param context non-null motion context describing buffer, tabstop, and width mode
- * @param set non-null selection set augmented and normalized in place
+ * @param set non-null selection set to extend; left partly extended on failure
  * @param direction upward or downward copy direction
  * @param count positive number of copies to create per selection
  * @return execution status; STATUS_OK on success or read/normalization error
  */
-[[nodiscard]] ExecStatus sel_copy_line(
+[[nodiscard]] static ExecStatus append_copies(
     const MotionCtx* context,
     SelectionSet* set,
     SelCopyDir direction,
@@ -273,4 +273,31 @@ typedef struct {
     }
     sel_set_set_primary(set, new_primary);
     return sel_set_normalize(set);
+}
+
+/**
+ * copy every selection upward or downward by line count steps.
+ *
+ * @param context non-null motion context describing buffer, tabstop, and width mode
+ * @param set non-null selection set augmented and normalized in place; unchanged on failure
+ * @param direction upward or downward copy direction
+ * @param count positive number of copies to create per selection
+ * @return execution status; STATUS_OK on success or read/allocation error
+ */
+[[nodiscard]] ExecStatus sel_copy_line(
+    const MotionCtx* context,
+    SelectionSet* set,
+    SelCopyDir direction,
+    u32 count
+) {
+    assert(context != nullptr);
+    assert(set != nullptr);
+    SelectionSet* copies = nullptr;
+    TRY(sel_set_clone(buffer_allocator(context->buf), set, &copies));
+    const ExecStatus status = append_copies(context, copies, direction, count);
+    if (status == STATUS_OK) {
+        sel_set_swap(set, copies);
+    }
+    sel_set_destroy(copies);
+    return status;
 }
