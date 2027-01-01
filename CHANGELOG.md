@@ -68,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   buffer unsaved.
 - A filter that a `:dirty_changed` hook starts while another filter's result is being applied is refused
   with a message. It was accepted and then dropped without a word.
+- When many cursors move while memory has run out, the selections are still put in order and merged. They
+  could be left unsorted, which broke the next edit.
 
 ### Changed
 
