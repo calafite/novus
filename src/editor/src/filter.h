@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-19
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -177,7 +177,8 @@ void filter_progress(const Workspace* workspace, u64* out_done, u64* out_total);
  * @param ready array of poll entries from the event loop, must not be null when count is nonzero.
  * @param count number of entries in the ready array.
  * @param out_changed output flag set to true when visible state changed, must not be null.
- * @return success on completion, or an allocation or edit application error.
+ * @return success on completion, or an allocation or edit application error, which also cancels
+ * the batch.
  */
 [[nodiscard]] ExecStatus editor_handle_poll(
     Workspace* workspace,

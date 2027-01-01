@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-13
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -16,6 +16,7 @@
 #include "regex/regex.h"
 #include "selection/selection.h"
 #include "editor_test_util.h"
+#include "fault_allocator.h"
 #include "selection_test_util.h"
 #include "test_harness.h"
 
@@ -423,6 +424,39 @@ static void test_tiny_budget(void) {
         fx_destroy(&fast);
         fx_destroy(&slow);
     }
+}
+
+/**
+ * verify a running select job that runs out of memory ends and keeps the selection.
+ */
+static void test_job_oom(void) {
+    char text[512];
+    make_haystack(text, HAYSTACK_NEEDLE_POS, 100);
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Fx fx = { .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+    const WsOpenSpec spec = { .rows = FX_ROWS, .cols = WIDE_COLS };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), fx.frame, spec, &fx.ws) == STATUS_OK);
+    const BufferApplySpec fill = { .text = slice_from_cstr(text) };
+    TEST_ASSERT(buffer_apply_edit(fx_buf(&fx), fill, nullptr) == STATUS_OK);
+    fx.ws->timing.job_immediate_ns = UINT64_MAX;
+    fx.ws->timing.job_step_bytes = 16;
+    keys(&fx, "%s[n]eedle<CR>");
+    TEST_ASSERT(editor_has_jobs(fx.ws));
+
+    ExecStatus status = STATUS_OK;
+    fault_allocator_arm(&fault, 0U);
+    for (u32 slices = 0; status == STATUS_OK && editor_has_jobs(fx.ws); slices += 1U) {
+        TEST_ASSERT(slices < SLICE_LIMIT);
+        status = editor_run_jobs(fx.ws, fx.now, UINT64_MAX);
+    }
+    fault_allocator_disarm(&fault);
+    TEST_ASSERT(status == STATUS_ERR_OOM);
+    TEST_ASSERT(!editor_has_jobs(fx.ws));
+    FX_SELS(&fx, fwd(0, slice_from_cstr(text).len));
+    fx_destroy(&fx);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
 }
 
 /**
@@ -842,6 +876,7 @@ int main(void) {
         { "fragmented_buffer", test_fragmented_buffer },
         { "multibyte_and_invalid_utf8", test_utf8_bytes },
         { "tiny_budget_matches_immediate_result", test_tiny_budget },
+        { "job_oom", test_job_oom },
         { "progress_status_and_ctrl_c", test_progress_cancel },
         { "job_follows_edits_from_another_view", test_job_remaps },
         { "closing_view_cancels_job", test_close_cancels_job },

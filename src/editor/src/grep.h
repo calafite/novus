@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -58,7 +58,7 @@
  * @param workspace active workspace owning the grep state, must not be null.
  * @param now_ns current monotonic timestamp in nanoseconds.
  * @param budget_ns time budget in nanoseconds for this slice.
- * @return success on completion, or an allocation error.
+ * @return success on completion, or an allocation error, which also ends the scan.
  */
 [[nodiscard]] ExecStatus grep_step(Workspace* workspace, u64 now_ns, u64 budget_ns);
 

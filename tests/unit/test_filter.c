@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-19
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -575,6 +575,42 @@ static void test_apply_oom(void) {
 }
 
 /**
+ * verify a running filter that runs out of memory ends and leaves the text alone.
+ */
+static void test_run_oom(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Fx fx = { .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+    const WsOpenSpec spec = { .rows = FX_ROWS, .cols = FILTER_TEST_COLS };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), fx.frame, spec, &fx.ws) == STATUS_OK);
+    const BufferApplySpec fill = { .text = slice_from_cstr("one two\n") };
+    TEST_ASSERT(buffer_apply_edit(fx_buf(&fx), fill, nullptr) == STATUS_OK);
+    FX_SET(&fx, 0, fwd(4, 7));
+    keys(&fx, "|tr a-z A-Z<CR>");
+    TEST_ASSERT(fx.ws->filter.phase == FILTER_RUNNING);
+
+    const u64 start = fs_monotonic_ns();
+    ExecStatus status = STATUS_OK;
+    fault_allocator_arm(&fault, 0U);
+    while (status == STATUS_OK && editor_has_filter(fx.ws)) {
+        TEST_ASSERT(fs_monotonic_ns() - start < FILTER_TEST_GUARD_NS);
+        PollEntry fds[FILTER_TEST_POLL_CAP];
+        const u32 count = editor_poll_fds(fx.ws, fds, FILTER_TEST_POLL_CAP);
+        bool expired = false;
+        TEST_ASSERT(poll_wait(fds, count, FILTER_TEST_POLL_MS, &expired) == STATUS_OK);
+        bool changed = false;
+        status = editor_handle_poll(fx.ws, fds, count, &changed);
+    }
+    fault_allocator_disarm(&fault);
+    TEST_ASSERT(status == STATUS_ERR_OOM);
+    TEST_ASSERT(!editor_has_filter(fx.ws));
+    FX_TEXT(&fx, "one two\n");
+    fx_destroy(&fx);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * start another filter when a buffer changes between saved and unsaved.
  *
  * @param context fixture owning the workspace
@@ -847,6 +883,7 @@ int main(void) {
         { "child_that_ignores_stdin_with_large_selection", test_ignore_stdin_large },
         { "snapshot_is_unaffected_by_later_edits", test_snapshot_isolated },
         { "destroy_with_running_children", test_destroy_kills_kids },
+        { "run_oom", test_run_oom },
         { "map_action_names", test_map_action_names },
         { "completion_lists_new_commands", test_completion_commands },
     };
