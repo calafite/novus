@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-30
+ * modified: 2027-01-01
  */
 #include "tree_internal.h"
 
@@ -507,10 +507,10 @@ static ExecStatus collect_affected(
     for (BufferId id = ws_next_buffer(workspace, BUFFER_NULL); !buffer_id_is_null(id);
          id = ws_next_buffer(workspace, id)) {
         const BufferSlot* slot = ws_buffer_const(workspace, id);
-        ByteSlice name = buffer_file_path(slot->buf);
-        if (name.len == 0) {
+        if (byte_buffer_length(slot->real_path) == 0U) {
             continue;
         }
+        ByteSlice name = buffer_file_path(slot->buf);
         ByteSlice lexical = slice_empty();
         status = lexical_path(workspace->allocator, scratch, name, &lexical);
         if (status != STATUS_OK) {

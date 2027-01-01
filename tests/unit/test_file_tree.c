@@ -1185,6 +1185,22 @@ static void test_rename_saved_report(void) {
     tree_fx_destroy(&tf);
 }
 
+/** verify a report buffer with no file is left alone when its directory moves. */
+static void test_rename_unsaved_report(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    BufferId id = open_report(&tf, "alpha/report");
+    select_rel(&tf, "alpha");
+    keys(fx, "r");
+    clear_prompt(fx);
+    keys(fx, "gamma<CR>");
+    TEST_ASSERT(tmp_exists(&tf.tmp, "gamma/inner.txt"));
+    const BufferSlot* slot = ws_buffer_const(fx->ws, id);
+    TEST_ASSERT(slice_ends_with(buffer_file_path(slot->buf), SLICE_LIT("/alpha/report")));
+    tree_fx_destroy(&tf);
+}
+
 /** replace a child after the directory rename has been checked. */
 static void inject_child_fifo(void* context) {
     const char* path = static_cast(const char*, context);
@@ -2382,6 +2398,7 @@ int main(void) {
         { "rename_directory_race", test_rename_directory_race },
         { "rename_updates_open_buffers", test_rename_open_buffers },
         { "rename_saved_report", test_rename_saved_report },
+        { "rename_unsaved_report", test_rename_unsaved_report },
         { "rename_refresh_failure", test_rename_refresh_failure },
         { "move_path_failure", test_move_path_failure },
         { "rename_missing_unrelated", test_rename_missing_other },
