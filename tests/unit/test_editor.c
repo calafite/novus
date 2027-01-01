@@ -16,6 +16,7 @@
 #include "selection/selection.h"
 #include "term/input.h"
 #include "words.h"
+#include "ws_bus.h"
 #include "editor_test_util.h"
 #include "fault_allocator.h"
 #include "test_harness.h"
@@ -1313,6 +1314,36 @@ static void test_editor_pending_fsm(void) {
     TEST_ASSERT(pending == PENDING_NONE);
 }
 
+/**
+ * count notifications that a buffer changed between saved and unsaved.
+ *
+ * @param context count to increase
+ * @param event delivered workspace event
+ */
+static void count_dirty(void* context, const WsEvent* event) {
+    if (event->kind == WS_EVT_DIRTY_CHANGED) {
+        *static_cast(u64*, context) += 1U;
+    }
+}
+
+/**
+ * verify surrounding text in a saved buffer reports it unsaved, once.
+ */
+static void test_surround_dirty(void) {
+    Fx fx;
+    fx_init(&fx, "abc\n");
+    u64 seen = 0;
+    u32 id = 0;
+    const WsObserver observer = { &seen, count_dirty, "count" };
+    TEST_ASSERT(ws_bus_subscribe(fx.ws->bus, observer, &id) == STATUS_OK);
+    keys(&fx, "ms(");
+    FX_TEXT(&fx, "(a)bc\n");
+    TEST_ASSERT(seen == 1U);
+    keys(&fx, "ms[");
+    TEST_ASSERT(seen == 1U);
+    fx_destroy(&fx);
+}
+
 constexpr u64 OOM_POINTS = 400U;
 
 typedef struct {
@@ -1485,6 +1516,7 @@ static const TestCase CASES[] = {
     { "register_store_and_resolution", test_register_store },
     { "editor_mode_fsm", test_editor_mode_fsm },
     { "editor_pending_fsm", test_editor_pending_fsm },
+    { "surround_dirty", test_surround_dirty },
     { "edit_oom", test_edit_oom },
 };
 
