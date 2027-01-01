@@ -25,7 +25,9 @@
 
 /**
  * commits the active buffer undo edit group and records the focused view's
- * current selection set as the post-edit state.
+ * current selection set as the post-edit state. a commit that changes whether the
+ * buffer is dirty is reported to hooks, which may close the buffer, so the context
+ * then moves to the view that has the focus.
  *
  * @param context active edit context, must not be null and must have an open edit
  * group.

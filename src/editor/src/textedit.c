@@ -205,6 +205,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (status != STATUS_OK) {
         return status;
     }
+    const bool was_dirty = ws_buffer_dirty(workspace, buffer);
     status = buffer_begin_edit(slot->buf, byte_buffer_slice(blob));
     if (status != STATUS_OK) {
         return status;
@@ -226,7 +227,6 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (status != STATUS_OK) {
         return status;
     }
-    bool was_dirty = ws_buffer_dirty(workspace, buffer);
     status = buffer_commit_edit(slot->buf, byte_buffer_slice(blob), nullptr);
     if (status == STATUS_OK && ws_buffer_dirty(workspace, buffer) != was_dirty) {
         WsEvent dirty_evt = {

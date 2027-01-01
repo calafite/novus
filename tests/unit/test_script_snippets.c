@@ -1801,6 +1801,48 @@ static void test_hook_typing(void) {
 }
 
 /**
+ * verify :dirty_changed reports each change between saved and unsaved text, and nothing else.
+ */
+static void test_hook_dirty(void) {
+    Fx fx;
+    limited_fx(&fx);
+    ruby_ok(&fx, "$runs = 0; Novus.on(:dirty_changed) { $runs += 1 }");
+    keys(&fx, "i<Esc>");
+    expect_value(&fx, "$runs", "0");
+    keys(&fx, "iab<Esc>");
+    expect_value(&fx, "$runs", "1");
+    keys(&fx, "icd<Esc>");
+    expect_value(&fx, "$runs", "1");
+    keys(&fx, "uu");
+    expect_value(&fx, "$runs", "2");
+    ruby_ok(&fx, "Novus.buffer.insert(0, 'x')");
+    expect_value(&fx, "$runs", "3");
+    fx_destroy(&fx);
+}
+
+/**
+ * verify a hook may replace the buffer when a cursor key ends a typing group.
+ */
+static void test_hook_commit(void) {
+    static const char* const KEYS[] = { "<Right>", "<Up>", "<End>", "<Esc>" };
+    for (u32 index = 0; index < sizeof(KEYS) / sizeof(KEYS[0]); index += 1U) {
+        Fx fx;
+        limited_fx(&fx);
+        ruby_ok(
+            &fx, "Novus.on(:dirty_changed) do |event|\n  $ran = true\n  Novus.exec('enew')\n"
+                 "  Novus.exec(\"bd! #{event.buffer_id}\")\nend"
+        );
+        keys(&fx, "iab");
+        keys(&fx, KEYS[index]);
+        expect_value(&fx, "$ran", "true");
+        FX_TEXT(&fx, "");
+        keys(&fx, "<Esc>");
+        TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+        fx_destroy(&fx);
+    }
+}
+
+/**
  * verify a hook that undo triggers sees the restored view and may replace it.
  */
 static void test_hook_undo(void) {
@@ -1931,6 +1973,8 @@ static const TestCase CASES[] = {
     { "guard_covers_report", test_guard_covers_report },
     { "plugin_batch_oom", test_plugin_batch_oom },
     { "hook_typing", test_hook_typing },
+    { "hook_dirty", test_hook_dirty },
+    { "hook_commit", test_hook_commit },
     { "hook_undo", test_hook_undo },
     { "hook_buffers", test_hook_buffers },
 };

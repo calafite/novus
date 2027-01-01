@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   went on with a buffer that no longer existed, which could abort the editor.
 - Cancelling a search or selection prompt after a hook or a finished filter shortened the text no longer
   scrolls past its end or puts the cursor inside a character.
+- `:dirty_changed` hooks now run when an edit first makes a buffer unsaved. They ran only on undo, redo and
+  save, and by mistake after an insert that typed nothing. Such a hook may also close the buffer.
 
 ### Changed
 

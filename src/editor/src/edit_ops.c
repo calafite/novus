@@ -205,8 +205,10 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (status != STATUS_OK) {
         return status;
     }
+    const bool was_dirty = ws_buffer_dirty(context->ws, context->view->buffer);
     status = buffer_begin_edit(context->buf, encoded);
     if (status == STATUS_OK) {
+        context->slot->group_dirty = was_dirty;
         context->slot->group_open = true;
     }
     return status;
@@ -214,7 +216,9 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 
 /**
  * commits the active buffer undo edit group and records the focused view's
- * current selection set as the post-edit state.
+ * current selection set as the post-edit state. a commit that changes whether the
+ * buffer is dirty is reported to hooks, which may close the buffer, so the context
+ * then moves to the view that has the focus.
  *
  * @param context active edit context, must not be null and must have an open edit
  * group.
@@ -229,11 +233,10 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     if (status != STATUS_OK) {
         return status;
     }
-    bool was_dirty = ws_buffer_dirty(context->ws, context->view->buffer);
     status = buffer_commit_edit(context->buf, encoded, nullptr);
     if (status == STATUS_OK) {
         context->slot->group_open = false;
-        if (ws_buffer_dirty(context->ws, context->view->buffer) != was_dirty) {
+        if (ws_buffer_dirty(context->ws, context->view->buffer) != context->slot->group_dirty) {
             WsEvent dirty_evt = {
                 .kind = WS_EVT_DIRTY_CHANGED,
                 .buffer = context->view->buffer,
@@ -241,6 +244,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
                 .path = slice_empty(),
             };
             ws_bus_emit(context->ws->bus, &dirty_evt);
+            *context = editor_focus(context->ws);
         }
     }
     return status;
