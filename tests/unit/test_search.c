@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-11
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -18,6 +18,7 @@
 #include "selection/selection.h"
 #include "term/layout.h"
 #include "editor_test_util.h"
+#include "fault_allocator.h"
 #include "selection_test_util.h"
 #include "test_harness.h"
 
@@ -26,6 +27,7 @@
 constexpr u16 WIDE_COLS = 80;
 constexpr u64 HAYSTACK_NEEDLE_POS = 300;
 constexpr u64 SLICE_LIMIT = 100000;
+constexpr u64 SEARCH_OOM_POINTS = 1000;
 
 static const char* const WORDS = "foo bar foo baz foo";
 
@@ -923,6 +925,52 @@ static void test_cancel_shrunk(void) {
 }
 
 /**
+ * repeat a search in select mode while the workspace runs out of memory.
+ *
+ * @param point number of allocations to allow before failing
+ * @return execution status of the repeated search
+ */
+static ExecStatus extend_oom(u64 point) {
+    FaultAllocator fault = { 0 };
+    fault_allocator_init(&fault, nullptr);
+    Fx fx = { .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+    const WsOpenSpec open = { .rows = FX_ROWS, .cols = FX_COLS };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), fx.frame, open, &fx.ws) == STATUS_OK);
+    const BufferApplySpec fill = { .text = slice_from_cstr("o o o o o o o o o o o o o o o o o o") };
+    TEST_ASSERT(buffer_apply_edit(fx_buf(&fx), fill, nullptr) == STATUS_OK);
+    fx.ws->timing.job_immediate_ns = UINT64_MAX;
+    keys(&fx, "/o<CR>v12");
+    const SelectionSet* before = fx_view(&fx)->sel;
+    TEST_ASSERT(sel_set_count(before) == 1U);
+    const InputEvent event = {
+        .kind = INPUT_EVENT_KEY,
+        .as.key = { .code = KEY_CODEPOINT, .codepoint = 'n' },
+    };
+    fault_allocator_arm(&fault, point);
+    const ExecStatus status = editor_handle_event(fx.ws, &event, fx.now, fx.frame);
+    fault_allocator_disarm(&fault);
+    const SelectionSet* after = fx_view(&fx)->sel;
+    TEST_ASSERT(sel_set_is_normalized(after));
+    TEST_ASSERT(sel_set_count(after) == 1U || sel_set_count(after) == 13U);
+    fx_destroy(&fx);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+    return status;
+}
+
+/**
+ * verify adding search matches to the selections is all or nothing when memory runs out.
+ */
+static void test_extend_oom(void) {
+    u64 point = 0U;
+    while (extend_oom(point) != STATUS_OK) {
+        point += 1U;
+        TEST_ASSERT(point < SEARCH_OOM_POINTS);
+    }
+    TEST_ASSERT(point > 0U);
+}
+
+/**
  * run all interactive search and job integration tests.
  *
  * @return zero on success
@@ -964,6 +1012,7 @@ int main(void) {
         { "job_survives_edits_that_delete_its_origin", test_job_deleted_origin },
         { "search_actions_are_bindable_by_name", test_actions_bindable },
         { "insert_mode_slash_is_text", test_insert_slash_text },
+        { "extend_oom", test_extend_oom },
         { "cancel_after_text_shrinks", test_cancel_shrunk },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));

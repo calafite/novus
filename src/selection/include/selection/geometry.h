@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-09
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -56,10 +56,10 @@ typedef enum : u8 {
  * without consuming count, stops at buffer edges, and marks the last copy of primary as primary.
  *
  * @param context non-null motion context describing buffer, tabstop, and width mode
- * @param set non-null selection set augmented and normalized in place
+ * @param set non-null selection set augmented and normalized in place; unchanged on failure
  * @param direction upward or downward copy direction
  * @param count positive number of copies to create per selection
- * @return execution status; STATUS_OK on success or read/normalization error
+ * @return execution status; STATUS_OK on success or read/allocation error
  */
 [[nodiscard]] ExecStatus sel_copy_line(
     const MotionCtx* context,

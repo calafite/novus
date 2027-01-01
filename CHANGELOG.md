@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unsaved work. It shows "out of memory" and stays open, so the text can still be saved.
 - Moving cursors into each other while memory runs out keeps them sorted and merged. They used to stay out
   of order, which later commands do not expect.
+- Adding cursors on other lines or from search matches changes nothing when memory runs out. It used to keep
+  some of the new cursors, out of order.
 
 ### Changed
 
