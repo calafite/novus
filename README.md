@@ -29,7 +29,7 @@ Highlights:
 * `ruby` and `bison` (for the optional embedded `mruby` scripting runtime; not needed with `-Dmruby=disabled`)
 * Linux, and a terminal with true colour. A [Nerd Font](https://www.nerdfonts.com) is optional (`set noicons` works without one).
 
-Prebuilt Linux x86_64 release binaries require glibc 2.38 or newer.
+Prebuilt Linux x86_64 release binaries require glibc 2.28 or newer (Debian 10, Ubuntu 20.04, RHEL 8 and later).
 
 The pinned dependencies and the Tree-sitter JSON test fixture are fetched by Meson on the first configure, so the build needs network access once.
 

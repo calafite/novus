@@ -100,6 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tab with many cursors on one long line no longer measures the line again for every cursor.
 - Opening large files is faster: line-ending detection searches for line breaks instead of testing
   every byte. A 724 MiB log opens in about 0.5 s instead of 0.7 s.
+- Prebuilt Linux binaries need only glibc 2.28, so they also run on Debian 10, Ubuntu 20.04 and RHEL 8.
+  They needed glibc 2.38.
 
 ## [0.3.1] - 2026-12-30
 

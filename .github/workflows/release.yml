@@ -13,18 +13,13 @@ permissions:
 
 env:
   MESON_VERSION: "1.9.2"
-  NINJA_VERSION: "1.13.0"
-  TERM: xterm-256color
 
 jobs:
-  release:
-    name: Build and publish
+  preflight:
+    name: Check tag and changelog
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
+    timeout-minutes: 5
     env:
-      CC: gcc-14
       TAG: ${{ github.ref_name }}
     steps:
       - name: Check out
@@ -32,22 +27,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Cache wrap downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: subprojects/packagecache
-          key: packagecache-${{ hashFiles('subprojects/*.wrap') }}
-
-      - name: Install GCC 14
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-14 ruby bison
-
-      - name: Install Meson and Ninja
+      - name: Install Meson
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check \
-            "meson==${MESON_VERSION}" "ninja==${NINJA_VERSION}"
+            "meson==${MESON_VERSION}"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
       - name: Check tag matches project version
@@ -57,84 +41,44 @@ jobs:
             echo "tag ${TAG} does not match meson.build version ${version}" >&2
             exit 1
           fi
-          echo "VERSION=${version}" >> "$GITHUB_ENV"
 
-      - name: Configure
-        run: meson setup build --buildtype=release --prefix=/usr -Dstrip=true
-
-      - name: Build
-        run: meson compile -C build
-
-      - name: Test
-        run: meson test -C build --print-errorlogs --num-processes "$(nproc)"
-
-      - name: Package
+      - name: Check changelog
         run: |
-          name="novus-${VERSION}-linux-x86_64"
-          mkdir -p dist
-          meson install -C build --destdir "${PWD}/dist/${name}"
-          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
-          (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
-          echo "ARCHIVE=dist/${name}.tar.gz" >> "$GITHUB_ENV"
-
-      - name: Smoke test staged release archive
-        run: |
-          name="novus-${VERSION}-linux-x86_64"
-          scratch="${RUNNER_TEMP}/release-smoke"
-          mkdir -p "${scratch}"
-          tar -xzf "dist/${name}.tar.gz" -C "${scratch}"
-          binary="${scratch}/${name}/usr/bin/novus"
-          test "$("${binary}" --version)" = "novus ${VERSION}"
-          test -x "${binary}"
-          runtime_floor="$(sed -nE 's/.*require glibc ([0-9]+\.[0-9]+) or newer.*/\1/p' README.md)"
-          imported_floor="$(readelf --version-info "${binary}" | sed -nE 's/.*Name: GLIBC_([0-9]+(\.[0-9]+)+).*/\1/p' | sort -Vu | tail -n 1)"
-          test -n "${runtime_floor}"
-          test -n "${imported_floor}"
-          python3 -c 'import sys; floor=tuple(map(int,sys.argv[1].split("."))); imported=tuple(map(int,sys.argv[2].split("."))); sys.exit(imported > floor)' "${runtime_floor}" "${imported_floor}"
-          test -f "${scratch}/${name}/usr/share/man/man1/novus.1"
-          for doc in README.md CHANGELOG.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md DEVELOPMENT.md \
-            docs/getting-started.md docs/troubleshooting.md docs/building.md; do
-            test -f "${scratch}/${name}/usr/share/doc/novus/${doc}"
-          done
-          docdir="${scratch}/${name}/usr/share/doc/novus"
-          notices="${docdir}/THIRD_PARTY_NOTICES"
-          test -s "${notices}"
-          cmp -s THIRD_PARTY_NOTICES "${notices}"
-          for wrap in subprojects/*.wrap; do
-            entry="$(awk -v wrap="${wrap}" '
-              index($0, wrap ":") == 1 {
-                count += 1
-                value = substr($0, length(wrap) + 2)
-                if (value !~ /^ licenses\/[^[:space:]]+([,] licenses\/[^[:space:]]+)*$/) {
-                  invalid = 1
-                }
-              }
-              END {
-                if (count == 0 || invalid) {
-                  exit 1
-                }
-              }
-            ' "${notices}")" || {
-              echo "missing or invalid license manifest entry for ${wrap}" >&2
-              exit 1
-            }
-          done
-          while IFS= read -r entry; do
-            case "${entry}" in
-              *": licenses/"*)
-                IFS=, read -ra licenses <<< "${entry#*: }"
-                for license in "${licenses[@]}"; do
-                  license="${license# }"
-                  test -s "${docdir}/${license}"
-                  test "$(wc -c < "${docdir}/${license}")" -gt 100
-                done
-                ;;
-            esac
-          done < "${notices}"
+          VERSION="${TAG#v}"
           awk '$0 == "## [Unreleased]" {active=1; next} /^## / && active{exit} active && NF{found=1} END{exit found ? 1 : 0}' CHANGELOG.md
           awk -v heading="## [${VERSION}]" \
             '$0 == heading || index($0, heading " - ") == 1 { found = 1 } END { exit !found }' \
             CHANGELOG.md
+
+  packages:
+    name: packages
+    needs: preflight
+    uses: ./.github/workflows/linux-packages.yml
+
+  publish:
+    name: Publish
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify checksums
+        run: cd dist && sha256sum --check --strict ./*.sha256
 
       - name: Create GitHub release
         env:
@@ -145,19 +89,8 @@ jobs:
             prerelease=(--prerelease)
           fi
           gh release create "${TAG}" \
-            "${ARCHIVE}" "${ARCHIVE}.sha256" \
-            --title "Novus ${VERSION}" \
+            dist/*.tar.gz dist/*.sha256 \
+            --title "Novus ${TAG#v}" \
             --generate-notes \
             --verify-tag \
             "${prerelease[@]}"
-
-      - name: Upload logs
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-logs
-          path: |
-            build/meson-logs/testlog.txt
-            build/meson-logs/meson-log.txt
-          if-no-files-found: ignore
-          retention-days: 14

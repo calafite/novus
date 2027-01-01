@@ -1,0 +1,145 @@
+# author: Walter Linhares
+# created: 2027-01-01
+# modified: 2027-01-01
+
+name: Linux packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  MESON_VERSION: "1.9.2"
+  NINJA_VERSION: "1.13.0"
+  TERM: xterm-256color
+
+jobs:
+  package:
+    name: linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_x86_64@sha256:25f75f7332e4b98ba5076ee23a4214d7e4234a558dd926fc547dac0b6f7400be
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache wrap downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: subprojects/packagecache
+          key: packagecache-${{ hashFiles('subprojects/*.wrap') }}
+
+      - name: Install Meson and Ninja
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check \
+            "meson==${MESON_VERSION}" "ninja==${NINJA_VERSION}"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Name the package
+        run: |
+          version="$(meson introspect --projectinfo meson.build | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+          echo "NAME=novus-${version}-linux-${ARCH}" >> "$GITHUB_ENV"
+
+      # the workspace keeps its path inside the container, so that the tests
+      # built there can run here.
+      - name: Build against an old glibc
+        run: |
+          docker run --rm --volume "${PWD}:${PWD}" --workdir "${PWD}" \
+            --env MESON_VERSION --env NINJA_VERSION "${IMAGE}" \
+            bash .github/ci/build-release.sh "dist/${NAME}" "$(id -u):$(id -g)"
+
+      - name: Test
+        run: meson test -C build --no-rebuild --no-suite gates --print-errorlogs --num-processes "$(nproc)"
+
+      - name: Package
+        run: |
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+
+      - name: Smoke test staged release archive
+        run: |
+          scratch="${RUNNER_TEMP}/release-smoke"
+          mkdir -p "${scratch}"
+          tar -xzf "dist/${NAME}.tar.gz" -C "${scratch}"
+          binary="${scratch}/${NAME}/usr/bin/novus"
+          test "$("${binary}" --version)" = "novus ${VERSION}"
+          runtime_floor="$(sed -nE 's/.*require glibc ([0-9]+\.[0-9]+) or newer.*/\1/p' README.md)"
+          imported_floor="$(readelf --version-info "${binary}" | sed -nE 's/.*Name: GLIBC_([0-9]+(\.[0-9]+)+).*/\1/p' | sort -Vu | tail -n 1)"
+          echo "README promises glibc ${runtime_floor}; the binary needs ${imported_floor}"
+          test -n "${runtime_floor}"
+          test -n "${imported_floor}"
+          python3 -c 'import sys; floor=tuple(map(int,sys.argv[1].split("."))); imported=tuple(map(int,sys.argv[2].split("."))); sys.exit(imported > floor)' "${runtime_floor}" "${imported_floor}"
+          test -f "${scratch}/${NAME}/usr/share/man/man1/novus.1"
+          for doc in README.md CHANGELOG.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md DEVELOPMENT.md \
+            docs/getting-started.md docs/troubleshooting.md docs/building.md; do
+            test -f "${scratch}/${NAME}/usr/share/doc/novus/${doc}"
+          done
+          docdir="${scratch}/${NAME}/usr/share/doc/novus"
+          notices="${docdir}/THIRD_PARTY_NOTICES"
+          test -s "${notices}"
+          cmp -s THIRD_PARTY_NOTICES "${notices}"
+          for wrap in subprojects/*.wrap; do
+            entry="$(awk -v wrap="${wrap}" '
+              index($0, wrap ":") == 1 {
+                count += 1
+                value = substr($0, length(wrap) + 2)
+                if (value !~ /^ licenses\/[^[:space:]]+([,] licenses\/[^[:space:]]+)*$/) {
+                  invalid = 1
+                }
+              }
+              END {
+                if (count == 0 || invalid) {
+                  exit 1
+                }
+              }
+            ' "${notices}")" || {
+              echo "missing or invalid license manifest entry for ${wrap}" >&2
+              exit 1
+            }
+          done
+          while IFS= read -r entry; do
+            case "${entry}" in
+              *": licenses/"*)
+                IFS=, read -ra licenses <<< "${entry#*: }"
+                for license in "${licenses[@]}"; do
+                  license="${license# }"
+                  test -s "${docdir}/${license}"
+                  test "$(wc -c < "${docdir}/${license}")" -gt 100
+                done
+                ;;
+            esac
+          done < "${notices}"
+
+      - name: Upload package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-logs-${{ matrix.arch }}
+          path: |
+            build/meson-logs/testlog.txt
+            build/meson-logs/meson-log.txt
+          if-no-files-found: ignore
+          retention-days: 14
