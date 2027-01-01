@@ -503,6 +503,8 @@ void buffer_mark_saved(Buffer* buffer);
 /**
  * apply a single begin, replace, and commit edit transaction.
  *
+ * leaves the text as it was and no transaction open on failure.
+ *
  * @param buffer non-null buffer handle with no currently open transaction
  * @param spec replacement range, inserted text, and pre/post selection snapshots
  * @param out_undo_id optional output receiving the resulting undo node identifier
