@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-30
+ * modified: 2027-01-01
  */
 #include "app_port.h"
 #include "core/slice.h"
@@ -41,6 +41,10 @@ struct FakeHost {
     bool close_called;
     bool mouse_enabled;
     bool fail_after_open;
+    bool fail_key;
+    bool oom_shown;
+    u64 fail_point;
+    const char* save_path;
     bool ansi_overflow;
     ExecStatus open_status;
     ExecStatus negotiate_status;
@@ -205,6 +209,9 @@ static void fake_sigbus(void* context, ByteSlice path) {
 /**
  * record mouse tracking toggle without emitting device I/O.
  *
+ * the loop calls this once its input is handled and before it renders, so a scenario that fails
+ * keys alone stops failing allocations here.
+ *
  * @param context pointer to FakeHost.
  * @param enabled requested mouse reporting mode.
  * @return success when the mouse tracking request is recorded.
@@ -212,6 +219,9 @@ static void fake_sigbus(void* context, ByteSlice path) {
 [[nodiscard]] static ExecStatus fake_mouse(void* context, bool enabled) {
     FakeHost* host = static_cast(FakeHost*, context);
     host->mouse_enabled = enabled;
+    if (host->fail_key) {
+        fault_allocator_disarm(&host->fault);
+    }
     return STATUS_OK;
 }
 
@@ -359,7 +369,8 @@ static void fake_init(FakeHost* host, FakePollFn on_poll) {
 }
 
 /**
- * poll callback that immediately sends force-quit for startup sweep tests.
+ * poll callback that immediately sends force-quit for startup sweep tests, and sends it again
+ * with memory available when the first attempt ran out.
  *
  * @param host fake host state.
  * @param timeout_ms unused requested timeout.
@@ -368,7 +379,12 @@ static void fake_init(FakeHost* host, FakePollFn on_poll) {
  */
 [[nodiscard]] static ExecStatus poll_quit_now(FakeHost* host, i32 timeout_ms, u32* out_flags) {
     static_cast(void, timeout_ms);
-    TEST_ASSERT(host->poll_step == 0U);
+    TEST_ASSERT(host->poll_step <= 1U);
+    if (host->poll_step == 1U) {
+        TEST_ASSERT(host->fault.total_failures > 0U);
+        fault_allocator_disarm(&host->fault);
+        fake_feed(host, SLICE_LIT("\r"));
+    }
     fake_feed(host, SLICE_LIT(":q!\r"));
     *out_flags = TTY_POLL_INPUT;
     return STATUS_OK;
@@ -394,7 +410,11 @@ static void test_oom_startup(void) {
             fprintf(stdout, "  app_loop oom sweep: %" PRIu64 " fail-points\n", fail_point);
             return;
         }
-        TEST_ASSERT(status == STATUS_ERR_OOM);
+        if (host.poll_step == 0U) {
+            TEST_ASSERT(status == STATUS_ERR_OOM);
+        } else {
+            TEST_ASSERT(status == STATUS_OK);
+        }
         if (host.open_called && host.open_status == STATUS_OK) {
             TEST_ASSERT(host.close_called);
         }
@@ -777,6 +797,92 @@ static void test_hint_narrow_terminal(void) {
 }
 
 /**
+ * poll callback typing text, running out of memory on later keys, then saving and quitting.
+ *
+ * @param host fake host state.
+ * @param timeout_ms unused requested timeout.
+ * @param out_flags output readiness bitmask.
+ * @return success when the scenario callback completes.
+ */
+[[nodiscard]] static ExecStatus poll_key_oom(FakeHost* host, i32 timeout_ms, u32* out_flags) {
+    static_cast(void, timeout_ms);
+    *out_flags = TTY_POLL_INPUT;
+    if (host->poll_step == 0U) {
+        fake_feed(host, SLICE_LIT("ihello"));
+        return STATUS_OK;
+    }
+    if (host->poll_step == 1U) {
+        fake_feed(host, SLICE_LIT("\x1b"));
+        return STATUS_OK;
+    }
+    if (host->poll_step == 2U) {
+        host->now_ns += ESC_WAIT_NS;
+        *out_flags = TTY_POLL_TIMEOUT;
+        return STATUS_OK;
+    }
+    if (host->poll_step == 3U) {
+        fake_reset_ansi(host);
+        fake_feed(host, SLICE_LIT("%yp"));
+        host->fail_key = true;
+        fault_allocator_arm(&host->fault, host->fail_point);
+        return STATUS_OK;
+    }
+    TEST_ASSERT(host->poll_step == 4U);
+    host->oom_shown = fake_has_ansi(host, SLICE_LIT("out of memory"));
+    fake_feed(host, SLICE_LIT(":w "));
+    fake_feed(host, slice_from_cstr(host->save_path));
+    fake_feed(host, SLICE_LIT("\r:q!\r"));
+    return STATUS_OK;
+}
+
+/**
+ * verify a saved scenario file starts with the text typed before memory ran out.
+ *
+ * @param path zero-terminated path of the saved file.
+ */
+static void check_saved_text(const char* path) {
+    i32 file = open(path, O_RDONLY);
+    TEST_ASSERT(file >= 0);
+    char text[16] = { 0 };
+    TEST_ASSERT(read(file, text, sizeof(text) - 1U) >= 5);
+    TEST_ASSERT(memcmp(text, "hello", 5U) == 0);
+    TEST_ASSERT(close(file) == 0);
+}
+
+/**
+ * verify keys that run out of memory leave the editor open with its text still savable.
+ */
+static void test_key_oom(void) {
+    const AppConfig config = headless_config();
+    char directory[] = "/tmp/novus-key-oom-XXXXXX";
+    TEST_ASSERT(mkdtemp(directory) != nullptr);
+    char path[256];
+    i32 path_len = snprintf(path, sizeof(path), "%s/saved.txt", directory);
+    TEST_ASSERT(path_len > 0 && static_cast(usize, path_len) < sizeof(path));
+    bool reported = false;
+    for (u64 fail_point = 0U; fail_point < OOM_MAX_STEPS; fail_point += 1U) {
+        FakeHost host;
+        fake_init(&host, poll_key_oom);
+        host.fail_point = fail_point;
+        host.save_path = path;
+        const AppHostPort port = fake_port(&host);
+        TEST_ASSERT(app_run_with_host(&config, &port) == STATUS_OK);
+        TEST_ASSERT(host.poll_step == 5U);
+        TEST_ASSERT(fault_allocator_is_clean(&host.fault));
+        check_saved_text(path);
+        reported = reported || host.oom_shown;
+        TEST_ASSERT(unlink(path) == 0);
+        if (host.fault.total_failures == 0U) {
+            TEST_ASSERT(!host.oom_shown);
+            TEST_ASSERT(reported);
+            TEST_ASSERT(rmdir(directory) == 0);
+            return;
+        }
+    }
+    TEST_ASSERT(false);
+}
+
+/**
  * execute all deterministic headless app loop test cases.
  *
  * @return zero on success.
@@ -791,6 +897,7 @@ int main(void) {
         { "resize_winch", test_resize_winch },
         { "escape_timeout", test_escape_timeout },
         { "insert_and_quit", test_insert_and_quit },
+        { "key_oom", test_key_oom },
         { "dirty_quit_warning", test_dirty_quit_warning },
         { "first_run_hint", test_first_run_hint },
         { "hint_rc_message", test_hint_rc_message },

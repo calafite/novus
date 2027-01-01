@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-30
+ * modified: 2027-01-01
  */
 #include "editor.h"
 #include "editor_internal.h"
@@ -1059,6 +1059,32 @@ void editor_act_cancel(EditCtx* context) {
         return STATUS_OK;
     }
     return ed_group_commit(&context);
+}
+
+/**
+ * turn running out of memory into an error message so the editor stays open with its text.
+ *
+ * the work that failed is dropped; every other error still reaches the caller.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param status status returned by the work that just ran.
+ * @param out_changed flag set to true when the message was posted, must not be null.
+ * @return success when memory ran out, otherwise the status unchanged.
+ */
+[[nodiscard]] ExecStatus editor_absorb_oom(
+    Workspace* workspace,
+    ExecStatus status,
+    bool* out_changed
+) {
+    assert(workspace != nullptr);
+    assert(out_changed != nullptr);
+
+    if (status != STATUS_ERR_OOM) {
+        return status;
+    }
+    ws_set_error(workspace, "out of memory");
+    *out_changed = true;
+    return STATUS_OK;
 }
 
 /**
