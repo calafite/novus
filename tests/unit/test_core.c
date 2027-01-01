@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-04
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "contract_test_util.h"
 #include "core/allocator.h"
@@ -396,6 +396,37 @@ static void check_slab_reuse(SlabPool* pool, u32 count) {
     TEST_ASSERT(slab_alloc(pool, &first_after_reset) == STATUS_OK);
     TEST_ASSERT(first_after_reset == 1);
     TEST_ASSERT(slab_live_count(pool) == 1);
+}
+
+/**
+ * verify that reserved slots, freed ones included, are handed out without growing the pool again.
+ */
+static void test_slab_reserve(void) {
+    TEST_ASSERT(slab_reserve(nullptr, 1) == STATUS_ERR_INVALID);
+    SlabPool* pool = nullptr;
+    SlabSpec spec = { .elem_size = 8, .elem_align = 8 };
+    TEST_ASSERT(slab_create(test_allocator(), spec, &pool) == STATUS_OK);
+    for (u32 round = 0; round < 3U; round += 1U) {
+        TEST_ASSERT(slab_reserve(pool, 50) == STATUS_OK);
+        u32 capacity = slab_capacity(pool);
+        u32 first = 0;
+        for (u32 index = 0; index < 50U; index += 1U) {
+            u32 slot = 0;
+            TEST_ASSERT(slab_alloc(pool, &slot) == STATUS_OK);
+            if (index == 0) {
+                first = slot;
+            }
+        }
+        TEST_ASSERT(slab_capacity(pool) == capacity);
+        slab_free(pool, first);
+    }
+    u32 capacity = slab_capacity(pool);
+    u32 room = capacity - 1U - slab_live_count(pool);
+    TEST_ASSERT(slab_reserve(pool, room) == STATUS_OK);
+    TEST_ASSERT(slab_capacity(pool) == capacity);
+    TEST_ASSERT(slab_reserve(pool, room + 1U) == STATUS_OK);
+    TEST_ASSERT(slab_capacity(pool) > capacity);
+    slab_destroy(pool);
 }
 
 /**
@@ -1379,6 +1410,7 @@ int main(void) {
         { "arena_growable_and_marks", test_arena_growable },
         { "arena_fixed_buffer_and_cstr", test_arena_fixed_cstr },
         { "slab_pool", test_slab_pool },
+        { "slab_reserve", test_slab_reserve },
         { "byte_buffer", test_byte_buffer },
         { "mapped_buf", test_mapped_buf },
         { "task_scheduler_core", test_task_scheduler_core },
