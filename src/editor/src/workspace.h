@@ -1056,6 +1056,7 @@ void ws_refresh_language(Workspace* workspace);
 
 /**
  * fan out a forward change set to LSP, word index, jumps, jobs, filters, and sibling views.
+ * every step runs even after an error, so no sibling view keeps a position outside the text.
  *
  * syntax cache and grammar parse updates are delivered via attached buffer observers on commit.
  *
@@ -1074,6 +1075,7 @@ void ws_refresh_language(Workspace* workspace);
 
 /**
  * fan out undo or redo steps to LSP, word index, jumps, jobs, filters, and sibling views.
+ * every step runs even after an error, so no sibling view keeps a position outside the text.
  *
  * syntax cache and grammar parse updates are delivered via attached buffer observers.
  *

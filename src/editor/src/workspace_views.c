@@ -419,6 +419,18 @@ bool ws_try_quit(Workspace* workspace, bool confirmed) {
 }
 
 /**
+ * keeps the first error of several steps that all have to run.
+ *
+ * @param first status of the steps so far, updated when it is still a success.
+ * @param next status of the latest step.
+ */
+static void keep_error(ExecStatus* first, ExecStatus next) {
+    if (*first == STATUS_OK) {
+        *first = next;
+    }
+}
+
+/**
  * remap one sibling view's selection set, layout cache, anchor, and goal columns.
  *
  * @param workspace non-null workspace handle.
@@ -436,6 +448,7 @@ static ExecStatus remap_one(Workspace* workspace, View* view, const ChangeSet* c
 
 /**
  * fan out a forward change set to LSP, word index, jumps, jobs, filters, and sibling views.
+ * every step runs even after an error, so no sibling view keeps a position outside the text.
  *
  * syntax cache and grammar parse updates are delivered via attached buffer observers on commit.
  *
@@ -453,25 +466,26 @@ static ExecStatus remap_one(Workspace* workspace, View* view, const ChangeSet* c
 ) {
     assert(workspace != nullptr);
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
-    TRY(lsp_on_changes(workspace->lsp, buffer.raw, changes));
-    TRY(words_on_changes(&slot->words, slot->buf, changes));
+    ExecStatus status = STATUS_OK;
+    keep_error(&status, lsp_on_changes(workspace->lsp, buffer.raw, changes));
+    keep_error(&status, words_on_changes(&slot->words, slot->buf, changes));
     jumps_map(session_jumps(workspace->session), buffer.raw, changes);
     lsp_ui_close_hover(workspace->lspui);
     if (workspace->comp.open && workspace->comp.buffer == buffer.raw) {
         workspace->comp.line_start =
             change_map_pos(changes, workspace->comp.line_start, ASSOC_BEFORE);
     }
-    TRY(job_remap_changes(workspace, buffer, changes));
-    TRY(filter_remap_changes(workspace, buffer, changes));
+    keep_error(&status, job_remap_changes(workspace, buffer, changes));
+    keep_error(&status, filter_remap_changes(workspace, buffer, changes));
     for (ViewId id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(id);
          id = ws_next_view(workspace, id)) {
         View* view = ws_view(workspace, id);
         if (view_id_eq(id, skip) || !buffer_id_eq(view->buffer, buffer)) {
             continue;
         }
-        TRY(remap_one(workspace, view, changes));
+        keep_error(&status, remap_one(workspace, view, changes));
     }
-    return STATUS_OK;
+    return status;
 }
 
 /**
@@ -507,6 +521,7 @@ static ExecStatus remap_one_steps(
 
 /**
  * fan out undo or redo steps to LSP, word index, jumps, jobs, filters, and sibling views.
+ * every step runs even after an error, so no sibling view keeps a position outside the text.
  *
  * syntax cache and grammar parse updates are delivered via attached buffer observers.
  *
@@ -526,23 +541,24 @@ static ExecStatus remap_one_steps(
 ) {
     assert(workspace != nullptr);
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
-    TRY(lsp_on_steps(workspace->lsp, buffer.raw, steps, count));
-    TRY(words_on_steps(&slot->words, slot->buf, steps, count));
+    ExecStatus status = STATUS_OK;
+    keep_error(&status, lsp_on_steps(workspace->lsp, buffer.raw, steps, count));
+    keep_error(&status, words_on_steps(&slot->words, slot->buf, steps, count));
     jumps_map_steps(
         session_jumps(workspace->session), buffer.raw, buffer_undo_tree(slot->buf), steps, count
     );
     comp_close_popups(workspace);
-    TRY(job_remap_steps(workspace, buffer, steps, count));
-    TRY(filter_remap_steps(workspace, buffer, steps, count));
+    keep_error(&status, job_remap_steps(workspace, buffer, steps, count));
+    keep_error(&status, filter_remap_steps(workspace, buffer, steps, count));
     for (ViewId id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(id);
          id = ws_next_view(workspace, id)) {
         View* view = ws_view(workspace, id);
         if (view_id_eq(id, skip) || !buffer_id_eq(view->buffer, buffer)) {
             continue;
         }
-        TRY(remap_one_steps(workspace, view, steps, count));
+        keep_error(&status, remap_one_steps(workspace, view, steps, count));
     }
-    return STATUS_OK;
+    return status;
 }
 
 /**
