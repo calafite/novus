@@ -228,7 +228,7 @@ Press `[`, then one of these keys.
 | `Ctrl-x`, `Ctrl-Space` | `lsp_complete` | Open the completion popup |
 | `Ctrl-k` | `lsp_signature` | Show the signature help |
 
-Any other printable key inserts itself. Pasting from the terminal (bracketed paste) inserts the text literally, without auto-pairs. Pasting outside Insert mode is ignored with the message `paste ignored outside insert mode`.
+Any other printable key inserts itself. Pasting from the terminal (bracketed paste) inserts the text literally, without auto-pairs. Pasting outside Insert mode is ignored with the message `paste ignored outside insert mode`. So is pasting while the file tree has the keyboard, with `paste ignored in the file tree`.
 
 ## Completion popup
 
