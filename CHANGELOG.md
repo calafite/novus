@@ -86,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Typing or deleting at several cursors keeps every cursor in its place when memory runs out partway.
 - Resizing the terminal when memory runs out no longer closes the editor, and the new size is applied once
   memory is back.
+- Reloading a file while memory runs out no longer leaves cursors past the end of the new text.
 
 ### Changed
 

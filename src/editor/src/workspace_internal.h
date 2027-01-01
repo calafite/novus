@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -366,11 +366,12 @@ void ws_sync_tabline(Workspace* workspace);
 
 /**
  * bind a buffer to a view and reset selection and scroll anchor, without reporting a focus change.
+ * the view keeps its storage, which always holds at least one cursor, so this needs no memory.
  *
  * @param workspace non-null workspace handle.
  * @param view target view identifier.
  * @param buffer live buffer identifier to bind.
- * @return success status STATUS_OK, or an allocation error.
+ * @return success status STATUS_OK, or an error reading the text, which leaves the cursor at zero.
  */
 [[nodiscard]] ExecStatus ws_rebind_view(Workspace* workspace, ViewId view, BufferId buffer);
 
