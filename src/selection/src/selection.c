@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "selection/selection.h"
 
@@ -133,6 +133,23 @@ void sel_set_destroy(SelectionSet* set) {
     copy->primary = source->primary;
     *out_dest = copy;
     return STATUS_OK;
+}
+
+/**
+ * exchange the selections and primary index of two sets.
+ *
+ * @param first non-null selection set
+ * @param second non-null selection set distinct from first
+ */
+void sel_set_swap(SelectionSet* first, SelectionSet* second) {
+    assert(first != nullptr);
+    assert(second != nullptr);
+    ByteBuffer* items = first->items;
+    const u64 primary = first->primary;
+    first->items = second->items;
+    first->primary = second->primary;
+    second->items = items;
+    second->primary = primary;
 }
 
 /**

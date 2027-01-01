@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-27
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -204,6 +204,14 @@ void sel_set_destroy(SelectionSet* set);
     const SelectionSet* source,
     SelectionSet** out_dest
 );
+
+/**
+ * exchange the selections and primary index of two sets.
+ *
+ * @param first non-null selection set
+ * @param second non-null selection set distinct from first
+ */
+void sel_set_swap(SelectionSet* first, SelectionSet* second);
 
 /**
  * return the number of selections currently stored in a set.

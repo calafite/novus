@@ -200,6 +200,8 @@ static void land_all(
 /**
  * wrap a selection edit sweep in a single buffer undo group.
  *
+ * on error the text and the set are left unchanged and no edit group stays open.
+ *
  * @param buffer non-null buffer without an open edit group
  * @param set non-null normalized selection set updated in place
  * @param spec edit operation and resulting selection landing policy
@@ -216,18 +218,24 @@ static void land_all(
 ) {
     assert(buffer != nullptr);
     assert(set != nullptr);
+    SelectionSet* landed = nullptr;
+    TRY(sel_set_clone(buffer_allocator(buffer), set, &landed));
     ByteBuffer* scratch = nullptr;
-    TRY(byte_buffer_create(buffer_allocator(buffer), 0U, &scratch));
+    BufferEdit group = { 0 };
     ExecStatus status = STATUS_OK;
 
+    TRY_CLEANUP(byte_buffer_create(buffer_allocator(buffer), 0U, &scratch));
     TRY_CLEANUP(sel_set_encode(set, scratch));
-    TRY_CLEANUP(buffer_begin_edit(buffer, byte_buffer_slice(scratch)));
-    TRY_CLEANUP(sel_edit_sweep(buffer, set, spec, texts, nullptr));
+    TRY_CLEANUP(buffer_edit_begin(buffer, byte_buffer_slice(scratch), &group));
+    TRY_CLEANUP(sel_edit_sweep(buffer, landed, spec, texts, nullptr));
     byte_buffer_clear(scratch);
-    TRY_CLEANUP(sel_set_encode(set, scratch));
-    TRY_CLEANUP(buffer_commit_edit(buffer, byte_buffer_slice(scratch), out_undo_id));
+    TRY_CLEANUP(sel_set_encode(landed, scratch));
+    TRY_CLEANUP(buffer_edit_commit(&group, byte_buffer_slice(scratch), out_undo_id));
+    sel_set_swap(set, landed);
 
 cleanup:
+    buffer_edit_abort(&group);
+    sel_set_destroy(landed);
     byte_buffer_destroy(scratch);
     return status;
 }

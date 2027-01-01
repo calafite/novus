@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-11
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "buffer/undo.h"
@@ -9,6 +9,8 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "fault_allocator.h"
+#include "selection/edit.h"
 #include "selection/selection.h"
 #include "selection/surround.h"
 #include "selection_test_util.h"
@@ -294,6 +296,76 @@ static void test_undo_branch(void) {
     buffer_destroy(buf);
 }
 
+constexpr u64 OOM_MAX_STEPS = 200U;
+
+/**
+ * run one grouped selection edit that may run out of memory.
+ *
+ * @param index edit to run: add, delete, and replace a pair, or delete the selected text
+ * @param buffer buffer holding "(ab) (cd)"
+ * @param set selections inside both pairs
+ * @return execution status of the edit
+ */
+static ExecStatus run_edit(u64 index, Buffer* buffer, SelectionSet* set) {
+    const SelEditSpec spec = { SEL_EDIT_REPLACE, SEL_LAND_COVER };
+    switch (index) {
+    case 0U:
+        return surround_add(buffer, set, '[', nullptr);
+    case 1U:
+        return surround_delete(buffer, set, '(', nullptr);
+    case 2U:
+        return surround_replace(buffer, set, '(', '[', nullptr);
+    default:
+        return sel_edit_apply(buffer, set, spec, (SelEditTexts){ nullptr, 0U }, nullptr);
+    }
+}
+
+/**
+ * run one grouped edit with memory failing at a chosen point and check a failure changes nothing.
+ *
+ * @param index edit passed to run_edit
+ * @param point number of allocations to allow before failing
+ * @return execution status of the edit
+ */
+static ExecStatus expect_atomic(u64 index, u64 point) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Buffer* buf = nullptr;
+    TEST_ASSERT(buffer_create_empty(fault_allocator_iface(&fault), &buf) == STATUS_OK);
+    const BufferApplySpec fill = { .text = slice_from_cstr("(ab) (cd)") };
+    TEST_ASSERT(buffer_apply_edit(buf, fill, nullptr) == STATUS_OK);
+    SelectionSet* set = nullptr;
+    set_fill(&set, SELS(fwd(1, 3), fwd(6, 8)), 1);
+    fault_allocator_arm(&fault, point);
+    const ExecStatus status = run_edit(index, buf, set);
+    fault_allocator_disarm(&fault);
+    TEST_ASSERT(status == STATUS_OK || status == STATUS_ERR_OOM);
+    TEST_ASSERT(buffer_open_gen(buf) == 0U);
+    if (status != STATUS_OK) {
+        expect_text(buf, "(ab) (cd)");
+        expect_set(set, SELS(fwd(1, 3), fwd(6, 8)));
+        TEST_ASSERT(sel_set_primary_index(set) == 1U);
+    }
+    sel_set_destroy(set);
+    buffer_destroy(buf);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+    return status;
+}
+
+/**
+ * verify grouped edits that run out of memory leave the text, selections, and undo group alone.
+ */
+static void test_edit_oom(void) {
+    for (u64 index = 0U; index < 4U; index += 1U) {
+        u64 point = 0U;
+        while (expect_atomic(index, point) != STATUS_OK) {
+            point += 1U;
+            TEST_ASSERT(point < OOM_MAX_STEPS);
+        }
+        TEST_ASSERT(point > 0U);
+    }
+}
+
 /**
  * register and execute all surround unit tests.
  *
@@ -301,9 +373,10 @@ static void test_undo_branch(void) {
  */
 int main(void) {
     const TestCase cases[] = {
-        { "add", test_add },         { "add_primary_and_invalid", test_add_invalid },
-        { "delete", test_delete },   { "delete_not_found", test_delete_not_found },
-        { "replace", test_replace }, { "undo_branch", test_undo_branch },
+        { "add", test_add },           { "add_primary_and_invalid", test_add_invalid },
+        { "delete", test_delete },     { "delete_not_found", test_delete_not_found },
+        { "replace", test_replace },   { "undo_branch", test_undo_branch },
+        { "edit_oom", test_edit_oom },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
