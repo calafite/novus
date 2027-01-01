@@ -354,7 +354,8 @@ static void begin_iteration(SearchJob* job, IterSpec spec) {
 
 /**
  * restores the scroll anchor and clamped origin selections saved when the
- * interactive prompt opened.
+ * interactive prompt opened. when the text changed under the prompt, the anchor
+ * moves to a line start and the selections to character boundaries.
  *
  * @param workspace active workspace, must not be null.
  * @param view target view to update, must not be null.
@@ -364,8 +365,23 @@ static void begin_iteration(SearchJob* job, IterSpec spec) {
     assert(workspace != nullptr);
     assert(view != nullptr);
 
-    view->anchor = workspace->prompt.orig_anchor;
-    return install_clone(workspace, view, workspace->prompt.orig_sel);
+    const Buffer* buffer = ws_buffer_const(workspace, view->buffer)->buf;
+    ScrollAnchor anchor = workspace->prompt.orig_anchor;
+    const u64 wanted = min_u64(anchor.top_line_byte, buffer_total_bytes(buffer));
+    u64 line = 0;
+    TRY(buffer_line_at(buffer, wanted, &line, &anchor.top_line_byte));
+    if (anchor.top_line_byte != workspace->prompt.orig_anchor.top_line_byte) {
+        anchor.top_visual_row = 0U;
+    }
+    view->anchor = anchor;
+    TRY(install_clone(workspace, view, workspace->prompt.orig_sel));
+    Selection* items = sel_set_items_mut(view->sel);
+    const u64 count = sel_set_count(view->sel);
+    for (u64 index = 0; index < count; index += 1U) {
+        items[index].anchor = search_snap_cp(buffer, items[index].anchor);
+        items[index].head = search_snap_cp(buffer, items[index].head);
+    }
+    return sel_set_normalize(view->sel);
 }
 
 /**
