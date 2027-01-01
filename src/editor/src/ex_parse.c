@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "ex.h"
 #include "ex_internal.h"
@@ -12,6 +12,8 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor.h"
+#include "insert.h"
 #include "keymap.h"
 #include "search.h"
 #include "structural.h"
@@ -555,14 +557,18 @@ ExecStatus ex_scan_arg(
     return STATUS_OK;
 }
 /**
- * open a command or search prompt and enter command mode.
+ * open a command or search prompt and enter command mode, ending an insert first.
  *
  * @param workspace active editor workspace.
  * @param kind prompt variant to activate.
- * @return success on success.
+ * @return success on success, or an error from ending the insert.
  */
 [[nodiscard]] ExecStatus ex_prompt_open(Workspace* workspace, PromptKind kind) {
     assert(workspace != nullptr);
+    if (workspace->modal.mode == MODE_INSERT) {
+        EditCtx context = editor_focus(workspace);
+        TRY(ins_escape(&context));
+    }
     ws_reset_command(workspace);
     byte_buffer_clear(workspace->prompt.text);
     workspace->prompt.cursor = 0;
@@ -571,7 +577,7 @@ ExecStatus ex_scan_arg(
     workspace->prompt.edit_gen = 0;
     workspace->prompt.kind = kind;
     EditorMode return_mode = workspace->modal.mode;
-    if (kind == PROMPT_COMMAND || workspace->modal.mode == MODE_INSERT) {
+    if (kind == PROMPT_COMMAND) {
         return_mode = MODE_NORMAL;
     }
     workspace->prompt.return_mode = return_mode;

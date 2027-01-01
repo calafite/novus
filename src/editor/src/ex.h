@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-04
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -64,11 +64,11 @@
 );
 
 /**
- * open a command or search prompt and enter command mode.
+ * open a command or search prompt and enter command mode, ending an insert first.
  *
  * @param workspace active editor workspace.
  * @param kind prompt variant to activate.
- * @return success on success.
+ * @return success on success, or an error from ending the insert.
  */
 [[nodiscard]] ExecStatus ex_prompt_open(Workspace* workspace, PromptKind kind);
 
