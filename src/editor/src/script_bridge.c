@@ -21,6 +21,7 @@
 #include "script_snippets.h"
 #include "script/script.h"
 #include "script/script_port.h"
+#include "selection/scan.h"
 #include "selection/selection.h"
 #include "session.h"
 #include "textedit.h"
@@ -561,19 +562,26 @@ static ExecStatus bridge_view_set_sels(
     ViewId id = VIEW_NULL;
     TRY(resolve_view_id(workspace, view_id, &id));
     View* view = ws_view(workspace, id);
-    u64 total = buffer_total_bytes(ws_buffer_const(workspace, view->buffer)->buf);
+    Scan scan = { 0 };
+    scan_init(&scan, ws_buffer_const(workspace, view->buffer)->buf);
     SelectionSet* fresh = nullptr;
     TRY(sel_set_create(workspace->allocator, &fresh));
     ExecStatus status = STATUS_OK;
     for (u32 index = 0U; index < count; index += 1U) {
-        Selection sel = { .anchor = sels[index].anchor, .head = sels[index].head };
+        const Selection sel = {
+            .anchor = scan_snap(&scan, sels[index].anchor),
+            .head = scan_snap(&scan, sels[index].head),
+        };
         status = sel_set_push(fresh, sel);
         if (status != STATUS_OK) {
             break;
         }
     }
     if (status == STATUS_OK) {
-        status = sel_set_clamp(fresh, total);
+        status = scan.status;
+    }
+    if (status == STATUS_OK) {
+        status = sel_set_normalize(fresh);
     }
     if (status != STATUS_OK) {
         sel_set_destroy(fresh);
@@ -614,11 +622,11 @@ static ExecStatus bridge_set_cursor(void* context, u32 view_id, u64 offset) {
     ViewId id = VIEW_NULL;
     TRY(resolve_view_id(workspace, view_id, &id));
     View* view = ws_view(workspace, id);
-    u64 total = buffer_total_bytes(ws_buffer_const(workspace, view->buffer)->buf);
-    if (offset > total) {
-        offset = total;
-    }
-    TRY(sel_set_assign_single(view->sel, sel_point(offset)));
+    Scan scan = { 0 };
+    scan_init(&scan, ws_buffer_const(workspace, view->buffer)->buf);
+    const u64 start = scan_snap(&scan, offset);
+    TRY(scan.status);
+    TRY(sel_set_assign_single(view->sel, sel_point(start)));
     emit_cursor_moved(workspace, id, view->buffer);
     return STATUS_OK;
 }

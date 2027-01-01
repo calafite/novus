@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   buffer abort the editor.
 - With `undo_limit` set, an edit that was already made is no longer reported as failed when the clean-up after
   it runs out of memory. Highlighting and language servers were not told about that edit.
+- A plugin that sets `cursor=` or `set_selections` to an offset inside a character now gets the start of
+  that character. Typing there used to split it into invalid bytes.
 
 ### Changed
 
