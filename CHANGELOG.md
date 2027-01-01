@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that character. Typing there used to split it into invalid bytes.
 - Moving up or down after a plugin moved the cursor starts from the new column instead of the old one.
 - The report `:lsp-info` opens no longer counts as an unsaved buffer.
+- A rename or other language server edit across files is stopped with a message, instead of aborting the
+  editor, when a plugin hook closes one of the files midway.
 
 ### Changed
 

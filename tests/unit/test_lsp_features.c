@@ -33,6 +33,7 @@
 #include "ui/theme.h"
 #include "ui/ui_options.h"
 #include "workspace_internal.h"
+#include "ws_bus.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -1128,6 +1129,58 @@ static void test_rename(void) {
 }
 
 /**
+ * close the buffer a test names as soon as another one reports a change.
+ *
+ * @param context test fixture state
+ * @param event event being delivered
+ */
+static void close_other(void* context, const WsEvent* event) {
+    T* env = static_cast(T*, context);
+    if (event->kind != WS_EVT_DIRTY_CHANGED) {
+        return;
+    }
+    char path[400];
+    test_fmt(path, sizeof(path), "%s/b.fk", env->dir);
+    const BufferId other = ws_find_path(env->fx.ws, slice_from_cstr(path));
+    if (!buffer_id_is_null(other)) {
+        TEST_ASSERT(ws_close_buffer(env->fx.ws, other, true) == STATUS_OK);
+    }
+}
+
+/**
+ * verify a rename stops when a hook closes a file the rename has still to change.
+ */
+static void test_rename_closed(void) {
+    T env = { 0 };
+    start(&env, "utf-16", "", "foo\n");
+    char first[400];
+    test_fmt(first, sizeof(first), "%s", env.file);
+    t_open(&env, "b.fk", "foo\n");
+    wait_open(&env);
+    char body[1500];
+    test_fmt(
+        body, sizeof(body),
+        "{\"changes\":{\"file://%s\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},"
+        "\"end\":{\"line\":0,\"character\":3}},\"newText\":\"qux\"}],\"file://%s\":[{"
+        "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,"
+        "\"character\":3}},\"newText\":\"qux\"}]}}",
+        first, env.file
+    );
+    resp(&env, "textDocument_rename", body);
+    ex_open(&env, first);
+    u32 observer = 0;
+    TEST_ASSERT(
+        ws_bus_subscribe(env.fx.ws->bus, (WsObserver){ &env, close_other, "close" }, &observer)
+        == STATUS_OK
+    );
+    keys(&env.fx, " r<CR>");
+    WAIT_UNTIL(&env, message_has(&env, "aborted"));
+    FX_TEXT(&env.fx, "qux\n");
+    ws_bus_unsubscribe(env.fx.ws->bus, observer);
+    t_destroy(&env);
+}
+
+/**
  * verify code action execution, executeCommand forwarding, and workspace/applyEdit.
  */
 static void test_code_action_edit(void) {
@@ -1952,6 +2005,7 @@ static const TestCase CASES[] = {
     { "snippet_server_joins", test_trigger_server_joins },
     { "format", test_format },
     { "rename", test_rename },
+    { "rename_closed", test_rename_closed },
     { "code_action_and_apply_edit", test_code_action_edit },
     { "errors_and_cancel", test_errors_and_cancel },
     { "inlay_hints_from_server", test_inlay_hints_server },

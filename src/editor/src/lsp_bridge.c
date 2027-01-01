@@ -438,6 +438,7 @@ static void bridge_request_redraw(void* context) {
 
 /**
  * prepare and apply an array of LspTextEdits to buffer_id as one undo group.
+ * a buffer that a hook closed since the edits were checked is reported as invalid.
  */
 static ExecStatus bridge_apply_edits(
     void* context,
@@ -446,6 +447,9 @@ static ExecStatus bridge_apply_edits(
     u32 count
 ) {
     Workspace* workspace = reinterpret_cast(Workspace*, context);
+    if (!session_buffer_live(workspace->session, buffer_id)) {
+        return STATUS_ERR_INVALID;
+    }
     TextEditList list = { 0 };
     tedit_init(&list, workspace->allocator);
     ExecStatus status = STATUS_OK;
