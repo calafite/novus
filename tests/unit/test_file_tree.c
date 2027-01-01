@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-30
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
 #include "buffer_test_internal.h"
@@ -1149,6 +1149,39 @@ static void test_rename_open_buffers(void) {
     TEST_ASSERT(tmp_exists(&tf.tmp, "gamma/inner.txt"));
     TEST_ASSERT(focused_path_is(&tf, "gamma/inner.txt"));
     TEST_ASSERT(buffer_id_eq(ws_focused_view_const(fx->ws)->buffer, inner));
+    tree_fx_destroy(&tf);
+}
+
+/** open a report buffer titled with a path inside the test directory. */
+static BufferId open_report(TreeFx* tf, const char* name) {
+    Workspace* workspace = tf->fx.ws;
+    BufferId id = BUFFER_NULL;
+    TEST_ASSERT(ws_new_scratch(workspace, &id) == STATUS_OK);
+    char title[500];
+    test_fmt(title, sizeof(title), "%s/%s", tf->tmp.dir, name);
+    TEST_ASSERT(
+        buffer_set_path(ws_buffer(workspace, id)->buf, slice_from_cstr(title)) == STATUS_OK
+    );
+    return id;
+}
+
+/** verify a report buffer saved under its title follows a rename of its file. */
+static void test_rename_saved_report(void) {
+    TreeFx tf;
+    tree_fx_init(&tf);
+    Fx* fx = &tf.fx;
+    BufferId id = open_report(&tf, "report");
+    TEST_ASSERT(ws_save_buffer(fx->ws, id, fx->frame, slice_empty(), false) == STATUS_OK);
+    TEST_ASSERT(tmp_exists(&tf.tmp, "report"));
+    keys(fx, "R");
+    select_rel(&tf, "report");
+    keys(fx, "r");
+    clear_prompt(fx);
+    keys(fx, "notes<CR>");
+    TEST_ASSERT(tmp_exists(&tf.tmp, "notes") && !tmp_exists(&tf.tmp, "report"));
+    const BufferSlot* slot = ws_buffer_const(fx->ws, id);
+    TEST_ASSERT(slice_ends_with(buffer_file_path(slot->buf), SLICE_LIT("/notes")));
+    TEST_ASSERT(slice_ends_with(byte_buffer_slice(slot->real_path), SLICE_LIT("/notes")));
     tree_fx_destroy(&tf);
 }
 
@@ -2348,6 +2381,7 @@ int main(void) {
         { "rename_publication_race", test_rename_publication_race },
         { "rename_directory_race", test_rename_directory_race },
         { "rename_updates_open_buffers", test_rename_open_buffers },
+        { "rename_saved_report", test_rename_saved_report },
         { "rename_refresh_failure", test_rename_refresh_failure },
         { "move_path_failure", test_move_path_failure },
         { "rename_missing_unrelated", test_rename_missing_other },
