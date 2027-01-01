@@ -37,35 +37,27 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 }
 
 /**
- * encodes the focused view's selection set into the workspace scratch buffer
- * and returns a slice over the encoded bytes.
+ * encodes a selection set into the workspace scratch buffer.
  *
  * @param context active edit context, must not be null.
- * @param out_blob destination slice referencing the encoded bytes, must not be null.
+ * @param set selection set to encode, must not be null.
+ * @param out_blob destination slice borrowing the scratch buffer, must not be null.
  * @return success on encode, or an out-of-memory error.
  */
-[[nodiscard]] static ExecStatus encode_view_selection(EditCtx* context, ByteSlice* out_blob) {
+[[nodiscard]] static ExecStatus encode_set(
+    EditCtx* context,
+    const SelectionSet* set,
+    ByteSlice* out_blob
+) {
     assert(context != nullptr);
+    assert(set != nullptr);
     assert(out_blob != nullptr);
 
-    ByteBuffer* encoded = nullptr;
-    ExecStatus status = byte_buffer_create(context->ws->allocator, 0U, &encoded);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    status = sel_set_encode(context->view->sel, encoded);
-    if (status == STATUS_OK) {
-        status = ensure_buf(&context->ws->scratch_buf, context->ws->allocator);
-    }
-    if (status == STATUS_OK) {
-        byte_buffer_clear(context->ws->scratch_buf);
-        status = byte_buffer_append(context->ws->scratch_buf, byte_buffer_slice(encoded));
-    }
-    if (status == STATUS_OK) {
-        *out_blob = byte_buffer_slice(context->ws->scratch_buf);
-    }
-    byte_buffer_destroy(encoded);
-    return status;
+    TRY(ensure_buf(&context->ws->scratch_buf, context->ws->allocator));
+    byte_buffer_clear(context->ws->scratch_buf);
+    TRY(sel_set_encode(set, context->ws->scratch_buf));
+    *out_blob = byte_buffer_slice(context->ws->scratch_buf);
+    return STATUS_OK;
 }
 
 /**
@@ -201,7 +193,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     assert(!context->slot->group_open);
 
     ByteSlice encoded = { 0 };
-    ExecStatus status = encode_view_selection(context, &encoded);
+    ExecStatus status = encode_set(context, context->view->sel, &encoded);
     if (status != STATUS_OK) {
         return status;
     }
@@ -212,6 +204,29 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         context->slot->group_open = true;
     }
     return status;
+}
+
+/**
+ * reports a buffer whose unsaved state differs from before an edit. hooks may close the buffer, so
+ * the context then moves to the view that has the focus.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param was_dirty unsaved state before the edit.
+ */
+void ed_report_dirty(EditCtx* context, bool was_dirty) {
+    assert(context != nullptr);
+
+    if (ws_buffer_dirty(context->ws, context->view->buffer) == was_dirty) {
+        return;
+    }
+    WsEvent dirty_evt = {
+        .kind = WS_EVT_DIRTY_CHANGED,
+        .buffer = context->view->buffer,
+        .view = context->view_id,
+        .path = slice_empty(),
+    };
+    ws_bus_emit(context->ws->bus, &dirty_evt);
+    *context = editor_focus(context->ws);
 }
 
 /**
@@ -229,23 +244,14 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     assert(context->slot->group_open);
 
     ByteSlice encoded = { 0 };
-    ExecStatus status = encode_view_selection(context, &encoded);
+    ExecStatus status = encode_set(context, context->view->sel, &encoded);
     if (status != STATUS_OK) {
         return status;
     }
     status = buffer_commit_edit(context->buf, encoded, nullptr);
     if (status == STATUS_OK) {
         context->slot->group_open = false;
-        if (ws_buffer_dirty(context->ws, context->view->buffer) != context->slot->group_dirty) {
-            WsEvent dirty_evt = {
-                .kind = WS_EVT_DIRTY_CHANGED,
-                .buffer = context->view->buffer,
-                .view = context->view_id,
-                .path = slice_empty(),
-            };
-            ws_bus_emit(context->ws->bus, &dirty_evt);
-            *context = editor_focus(context->ws);
-        }
+        ed_report_dirty(context, context->slot->group_dirty);
     }
     return status;
 }
@@ -281,6 +287,26 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 }
 
 /**
+ * updates the layout cache, scroll anchor, goal columns, and sibling views after changes whose
+ * effect on the focused view's selections is already in place.
+ *
+ * @param context active edit context, must not be null.
+ * @param changes forward changes applied to the buffer, must not be null.
+ * @return success on completion, or the first goal column or view remap error.
+ */
+[[nodiscard]] ExecStatus ed_changes_settle(EditCtx* context, const ChangeSet* changes) {
+    assert(context != nullptr);
+    assert(changes != nullptr);
+
+    layout_cache_on_changes(context->view->cache, context->buf, changes);
+    context->view->anchor.top_line_byte =
+        change_map_pos(changes, context->view->anchor.top_line_byte, ASSOC_BEFORE);
+    const ExecStatus goals = ed_reset_goals(context);
+    TRY(ws_remap_views(context->ws, context->view->buffer, context->view_id, changes));
+    return goals;
+}
+
+/**
  * finalizes the workspace change set produced by an earlier sweep on an
  * auxiliary selection set.
  *
@@ -295,21 +321,10 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     assert(context != nullptr);
 
     const ChangeSet* changes = session_changes(context->ws->session);
-    ExecStatus status = STATUS_OK;
     if (map_sel) {
-        status = sel_set_map(context->view->sel, changes, SEL_MAP_FORWARD, point_assoc);
-        if (status != STATUS_OK) {
-            return status;
-        }
+        TRY(sel_set_map(context->view->sel, changes, SEL_MAP_FORWARD, point_assoc));
     }
-    layout_cache_on_changes(context->view->cache, context->buf, changes);
-    context->view->anchor.top_line_byte =
-        change_map_pos(changes, context->view->anchor.top_line_byte, ASSOC_BEFORE);
-    status = ed_reset_goals(context);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    return ws_remap_views(context->ws, context->view->buffer, context->view_id, changes);
+    return ed_changes_settle(context, changes);
 }
 
 /**
@@ -335,6 +350,163 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         return status;
     }
     return ed_changes_finish(context, false, ASSOC_AFTER);
+}
+
+/**
+ * sweeps a batch inside an open buffer transaction and computes the selections it lands on.
+ *
+ * @param context active edit context, must not be null.
+ * @param batch edits to apply, must not be null.
+ * @param landed copy of the selections the view takes afterwards, updated in place.
+ * @return success on completion, or a sweep, mapping, or adjustment error.
+ */
+[[nodiscard]] static ExecStatus sweep_landed(
+    EditCtx* context,
+    const EdBatch* batch,
+    SelectionSet* landed
+) {
+    ChangeSet* changes = session_changes(context->ws->session);
+    SelectionSet* swept = landed;
+    if (batch->keeps_view) {
+        swept = batch->set;
+    }
+    const SelEditTexts texts = { batch->texts, batch->text_count };
+    TRY(sel_edit_sweep(context->buf, swept, batch->spec, texts, changes));
+    if (batch->keeps_view) {
+        TRY(sel_set_map(landed, changes, SEL_MAP_FORWARD, batch->assoc));
+    }
+    if (batch->adjust != nullptr) {
+        return batch->adjust(context->buf, landed);
+    }
+    return STATUS_OK;
+}
+
+/**
+ * opens a buffer transaction and sweeps a batch into it without touching the view. nothing stays
+ * open or allocated on failure.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param batch edits to apply, must not be null.
+ * @param out_group destination transaction, must not be null.
+ * @param out_landed destination for the caller-owned landed selections, must not be null.
+ * @return success when the transaction is open, or an allocation or sweep error.
+ */
+[[nodiscard]] static ExecStatus sweep_batch(
+    EditCtx* context,
+    const EdBatch* batch,
+    BufferEdit* out_group,
+    SelectionSet** out_landed
+) {
+    assert(!context->slot->group_open);
+    assert(!batch->keeps_view || batch->set != nullptr);
+
+    const SelectionSet* source = context->view->sel;
+    if (!batch->keeps_view && batch->set != nullptr) {
+        source = batch->set;
+    }
+    SelectionSet* landed = nullptr;
+    TRY(sel_set_clone(context->ws->allocator, source, &landed));
+    ByteSlice encoded = { 0 };
+    ExecStatus status = encode_set(context, context->view->sel, &encoded);
+    if (status == STATUS_OK) {
+        status = buffer_edit_begin(context->buf, encoded, out_group);
+    }
+    if (status == STATUS_OK) {
+        status = sweep_landed(context, batch, landed);
+    }
+    if (status != STATUS_OK) {
+        buffer_edit_abort(out_group);
+        sel_set_destroy(landed);
+        return status;
+    }
+    *out_landed = landed;
+    return STATUS_OK;
+}
+
+/**
+ * installs the landed selections of a batch and updates everything that follows the text.
+ *
+ * @param context active edit context, must not be null.
+ * @param landed selections for the view, released or exchanged by this call.
+ * @return success on completion, or a view remap error.
+ */
+[[nodiscard]] static ExecStatus install_landed(EditCtx* context, SelectionSet* landed) {
+    ed_swap_set(context, &landed);
+    sel_set_destroy(landed);
+    return ed_changes_settle(context, session_changes(context->ws->session));
+}
+
+/**
+ * runs one editing command as a complete undo group like ed_batch_apply, but leaves reporting a
+ * changed dirty state to the caller.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param batch edits to apply, must not be null; its set is consumed by the sweep when it
+ * keeps the view.
+ * @return success on commit, or an allocation, sweep, commit, or view remap error.
+ */
+[[nodiscard]] ExecStatus ed_batch_commit(EditCtx* context, const EdBatch* batch) {
+    assert(context != nullptr);
+    assert(batch != nullptr);
+
+    BufferEdit group = { 0 };
+    SelectionSet* landed = nullptr;
+    TRY(sweep_batch(context, batch, &group, &landed));
+    ByteSlice encoded = { 0 };
+    ExecStatus status = encode_set(context, landed, &encoded);
+    if (status == STATUS_OK) {
+        status = buffer_edit_commit(&group, encoded, nullptr);
+    }
+    if (status != STATUS_OK) {
+        buffer_edit_abort(&group);
+        sel_set_destroy(landed);
+        return status;
+    }
+    return install_landed(context, landed);
+}
+
+/**
+ * runs one editing command as a complete undo group: sweeps the batch, commits it, and only then
+ * moves the views. a batch that cannot be committed leaves the text, the selections, and the undo
+ * history as they were. a commit that changes whether the buffer is dirty is reported to hooks,
+ * which may close the buffer, so the context then moves to the view that has the focus.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param batch edits to apply, must not be null; its set is consumed by the sweep when it
+ * keeps the view.
+ * @return success on commit, or an allocation, sweep, commit, or view remap error.
+ */
+[[nodiscard]] ExecStatus ed_batch_apply(EditCtx* context, const EdBatch* batch) {
+    assert(context != nullptr);
+    assert(batch != nullptr);
+
+    const bool was_dirty = ws_buffer_dirty(context->ws, context->view->buffer);
+    const ExecStatus status = ed_batch_commit(context, batch);
+    ed_report_dirty(context, was_dirty);
+    return status;
+}
+
+/**
+ * sweeps a batch into a new edit group and enters insert mode with the group left open. a batch
+ * that cannot be applied leaves the text and the selections as they were, with no group open.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param batch edits to apply, must not be null; its set is consumed by the sweep when it
+ * keeps the view.
+ * @return success on completion, or an allocation, sweep, or view remap error.
+ */
+[[nodiscard]] ExecStatus ed_batch_open(EditCtx* context, const EdBatch* batch) {
+    assert(context != nullptr);
+    assert(batch != nullptr);
+
+    const bool was_dirty = ws_buffer_dirty(context->ws, context->view->buffer);
+    BufferEdit group = { 0 };
+    SelectionSet* landed = nullptr;
+    TRY(sweep_batch(context, batch, &group, &landed));
+    context->slot->group_dirty = was_dirty;
+    context->slot->group_open = true;
+    context->ws->modal.mode = MODE_INSERT;
+    return install_landed(context, landed);
 }
 
 /**
@@ -382,15 +554,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         }
     }
     ws_set_message(context->ws, done_msg);
-    if (ws_buffer_dirty(context->ws, context->view->buffer) != was_dirty) {
-        WsEvent dirty_evt = {
-            .kind = WS_EVT_DIRTY_CHANGED,
-            .buffer = context->view->buffer,
-            .view = context->view_id,
-            .path = slice_empty(),
-        };
-        ws_bus_emit(context->ws->bus, &dirty_evt);
-    }
+    ed_report_dirty(context, was_dirty);
     return STATUS_OK;
 }
 

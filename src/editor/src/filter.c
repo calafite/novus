@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-19
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "filter.h"
 #include "filter_internal.h"
@@ -364,22 +364,18 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
         .slot = slot,
         .buf = slot->buf,
     };
-    const SelEditSpec spec = { edit_kind_for(workspace->filter.kind), SEL_LAND_COVER };
     sel_set_set_primary(plan->edits, plan->primary);
-
-    TRY(ed_group_begin(&edit));
-    TRY(ed_sweep_other(
-        &edit, plan->edits, spec,
-        reinterpret_cast(
+    const EdBatch batch = {
+        .set = plan->edits,
+        .spec = { edit_kind_for(workspace->filter.kind), SEL_LAND_COVER },
+        .texts = reinterpret_cast(
             const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(plan->slices))
         ),
-        plan->kept
-    ));
-    if (is_issuer) {
-        ed_swap_set(&edit, &plan->edits);
-    }
-    TRY(ed_changes_finish(&edit, !is_issuer, ASSOC_AFTER));
-    return ed_group_commit(&edit);
+        .text_count = plan->kept,
+        .keeps_view = !is_issuer,
+        .assoc = ASSOC_AFTER,
+    };
+    return ed_batch_apply(&edit, &batch);
 }
 
 /**

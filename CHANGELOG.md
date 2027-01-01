@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the selections as they were. It left the edit half done and its undo group open.
 - When updating one split after an edit runs out of memory, the other splits that show the buffer are still
   updated. Their cursors could stay past the end of the text.
+- Deleting, changing, pasting, replacing, indenting, opening a line, filtering, `:s`, reverting a hunk or
+  entering Insert mode leaves the text as it was when memory runs out. The edit stayed unfinished, and the
+  next command of a plugin that caught the error could abort the editor.
 
 ### Changed
 

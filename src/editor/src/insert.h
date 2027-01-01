@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -36,14 +36,6 @@ typedef enum : u8 {
  * @return success on completion, or an edit group, scan, or allocation error.
  */
 [[nodiscard]] ExecStatus ins_enter(EditCtx* context, InsertEntry entry, Arena* frame);
-
-/**
- * switches back to insert mode while an undo edit group is already open,
- * typically after a change command removed selected text.
- *
- * @param context active edit context, must not be null with an open edit group.
- */
-void ins_resume(EditCtx* context);
 
 /**
  * inserts raw text at every active insert cursor, opening an edit group on

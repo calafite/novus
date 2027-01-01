@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "githunk.h"
 
@@ -663,18 +663,15 @@ static void mark_signs_stale(Workspace* workspace) {
     TRY(sel_set_create(workspace->allocator, &span_sel));
     ExecStatus status = sel_set_assign_single(span_sel, sel_from_range(start, end, true));
     if (status == STATUS_OK) {
-        status = ed_group_begin(&context);
-    }
-    if (status == STATUS_OK) {
-        SelEditSpec edit_spec = { .kind = SEL_EDIT_REPLACE, .landing = SEL_LAND_BEFORE };
-        status = ed_sweep_other(&context, span_sel, edit_spec, &text, 1U);
-        if (status == STATUS_OK) {
-            status = ed_changes_finish(&context, true, ASSOC_BEFORE);
-        }
-        ExecStatus commit_status = ed_group_commit(&context);
-        if (status == STATUS_OK) {
-            status = commit_status;
-        }
+        const EdBatch batch = {
+            .set = span_sel,
+            .spec = { SEL_EDIT_REPLACE, SEL_LAND_BEFORE },
+            .texts = &text,
+            .text_count = 1U,
+            .keeps_view = true,
+            .assoc = ASSOC_BEFORE,
+        };
+        status = ed_batch_apply(&context, &batch);
     }
     sel_set_destroy(span_sel);
     return status;

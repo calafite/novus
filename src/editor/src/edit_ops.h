@@ -13,6 +13,80 @@
 #include "selection/selection.h"
 
 /**
+ * adjusts the landed selections of a batch against the edited text.
+ */
+typedef ExecStatus (*EdAdjustFn)(const Buffer* buffer, SelectionSet* set);
+
+/**
+ * edits of one command. the sweep runs over set, or over a copy of the view's selections when set
+ * is null. the view then takes the swept selections, or with keeps_view its own selections mapped
+ * through the changes with the given association. adjust may be null.
+ */
+typedef struct {
+    SelectionSet* set;
+    SelEditSpec spec;
+    const ByteSlice* texts;
+    u64 text_count;
+    bool keeps_view;
+    PosAssoc assoc;
+    EdAdjustFn adjust;
+} EdBatch;
+
+/**
+ * runs one editing command as a complete undo group like ed_batch_apply, but leaves reporting a
+ * changed dirty state to the caller.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param batch edits to apply, must not be null; its set is consumed by the sweep when it
+ * keeps the view.
+ * @return success on commit, or an allocation, sweep, commit, or view remap error.
+ */
+[[nodiscard]] ExecStatus ed_batch_commit(EditCtx* context, const EdBatch* batch);
+
+/**
+ * runs one editing command as a complete undo group: sweeps the batch, commits it, and only then
+ * moves the views. a batch that cannot be committed leaves the text, the selections, and the undo
+ * history as they were. a commit that changes whether the buffer is dirty is reported to hooks,
+ * which may close the buffer, so the context then moves to the view that has the focus.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param batch edits to apply, must not be null; its set is consumed by the sweep when it
+ * keeps the view.
+ * @return success on commit, or an allocation, sweep, commit, or view remap error.
+ */
+[[nodiscard]] ExecStatus ed_batch_apply(EditCtx* context, const EdBatch* batch);
+
+/**
+ * sweeps a batch into a new edit group and enters insert mode with the group left open. a batch
+ * that cannot be applied leaves the text and the selections as they were, with no group open.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param batch edits to apply, must not be null; its set is consumed by the sweep when it
+ * keeps the view.
+ * @return success on completion, or an allocation, sweep, or view remap error.
+ */
+[[nodiscard]] ExecStatus ed_batch_open(EditCtx* context, const EdBatch* batch);
+
+/**
+ * reports a buffer whose unsaved state differs from before an edit. hooks may close the buffer, so
+ * the context then moves to the view that has the focus.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param was_dirty unsaved state before the edit.
+ */
+void ed_report_dirty(EditCtx* context, bool was_dirty);
+
+/**
+ * updates the layout cache, scroll anchor, goal columns, and sibling views after changes whose
+ * effect on the focused view's selections is already in place.
+ *
+ * @param context active edit context, must not be null.
+ * @param changes forward changes applied to the buffer, must not be null.
+ * @return success on completion, or the first goal column or view remap error.
+ */
+[[nodiscard]] ExecStatus ed_changes_settle(EditCtx* context, const ChangeSet* changes);
+
+/**
  * opens a buffer undo edit group recording the focused view's current
  * selection set as the pre-edit state. every opened group must be closed by a
  * matching commit, and an empty edit group leaves no undo node.

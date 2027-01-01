@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-19
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -13,6 +13,7 @@
 #include "core/types.h"
 #include "editor.h"
 #include "editor_test_util.h"
+#include "fault_allocator.h"
 #include "filter.h"
 #include "keymap.h"
 #include "selection/selection.h"
@@ -27,6 +28,7 @@
 constexpr u64 FILTER_TEST_GUARD_NS = 10ULL * 1000000000ULL;
 constexpr i32 FILTER_TEST_POLL_MS = 20;
 constexpr u16 FILTER_TEST_COLS = 120;
+constexpr u64 FILTER_OOM_POINTS = 200U;
 constexpr u32 FILTER_TEST_POLL_CAP = 3U * FILTER_JOBS_MAX;
 
 /**
@@ -522,6 +524,55 @@ static void test_insert_defers_apply(void) {
 }
 
 /**
+ * apply a finished filter with memory failing at a chosen point and check nothing stays open.
+ *
+ * @param point number of allocations to allow before failing
+ * @return execution status of the apply step
+ */
+static ExecStatus apply_oom(u64 point) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Fx fx = { .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+    const WsOpenSpec spec = { .rows = FX_ROWS, .cols = FILTER_TEST_COLS };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), fx.frame, spec, &fx.ws) == STATUS_OK);
+    fx_pin_classic_look(fx.ws);
+    const BufferApplySpec fill = { .text = slice_from_cstr("one two\n") };
+    TEST_ASSERT(buffer_apply_edit(fx_buf(&fx), fill, nullptr) == STATUS_OK);
+    FX_SET(&fx, 0, fwd(4, 7));
+    keys(&fx, "|tr a-z A-Z<CR>");
+    keys(&fx, "i");
+    pump_until_phase(&fx, FILTER_READY);
+    keys(&fx, "<Esc>");
+
+    bool changed = false;
+    fault_allocator_arm(&fault, point);
+    const ExecStatus status = editor_handle_poll(fx.ws, nullptr, 0, &changed);
+    fault_allocator_disarm(&fault);
+    TEST_ASSERT(buffer_open_gen(fx_buf(&fx)) == 0U);
+    TEST_ASSERT(!fx_slot(&fx)->group_open);
+    if (status == STATUS_OK) {
+        FX_TEXT(&fx, "one TWO\n");
+    }
+    keys(&fx, "du");
+    fx_destroy(&fx);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+    return status;
+}
+
+/**
+ * verify filter output that runs out of memory while it is applied leaves no edit group open.
+ */
+static void test_apply_oom(void) {
+    u64 point = 0U;
+    while (apply_oom(point) != STATUS_OK) {
+        point += 1U;
+        TEST_ASSERT(point < FILTER_OOM_POINTS);
+    }
+    TEST_ASSERT(point > 0U);
+}
+
+/**
  * verify closing the filtered buffer cancels the active batch and kills its child.
  */
 static void test_close_buf_cancels(void) {
@@ -721,6 +772,7 @@ int main(void) {
         { "deleted_target_is_dropped_and_reported", test_deleted_target_drop },
         { "all_targets_deleted", test_all_targets_deleted },
         { "insert_group_defers_application", test_insert_defers_apply },
+        { "apply_oom", test_apply_oom },
         { "closing_buffer_cancels_batch", test_close_buf_cancels },
         { "buffer_without_view_discards_result", test_hidden_buf_discards },
         { "issuing_view_closed_still_applies", test_closed_view_applies },
