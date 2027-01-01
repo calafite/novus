@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inserting the new one, and leave the undo history out of step with the buffer.
 - Clicking a file in the tree while typing now ends the insert before opening it, as clicking a tab
   does. The editor stayed in insert mode with the old file's undo group still open.
+- Refreshing `:plugins` while another split shows it no longer leaves that split's cursor past the end of
+  a shorter report. Word completion also follows the new text of `:plugins`, `:inspect` and `:messages`.
 
 ### Changed
 

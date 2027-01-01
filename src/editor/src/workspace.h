@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-24
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -750,6 +750,19 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* workspace);
  * @return success status STATUS_OK, or an error status on failure.
  */
 [[nodiscard]] ExecStatus ws_show_opened(Workspace* workspace, ViewId view, BufferId buffer);
+
+/**
+ * replace the whole text of a report buffer, mark it saved, and show it in the focused view.
+ *
+ * other views of the report start over at its first byte, since their old selections may lie past
+ * the end of the new text.
+ *
+ * @param workspace non-null workspace handle.
+ * @param id live report buffer identifier.
+ * @param text new contents of the report.
+ * @return success status STATUS_OK, or an edit or allocation error.
+ */
+[[nodiscard]] ExecStatus ws_show_report(Workspace* workspace, BufferId id, ByteSlice text);
 
 /**
  * update a buffer's stored path and language detection after a file rename or move.

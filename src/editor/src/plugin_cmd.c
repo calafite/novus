@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "plugin_mgr.h"
 #include "script_bridge.h"
@@ -16,7 +16,6 @@
 #include "core/types.h"
 #include "ex_internal.h"
 #include "script/script.h"
-#include "session.h"
 #include "workspace_internal.h"
 
 #include <assert.h>
@@ -192,20 +191,11 @@ static BufferId find_plugins_buf(const Workspace* workspace) {
             return path_st;
         }
     }
-    BufferSlot* slot = ws_buffer(workspace, id);
-    BufferApplySpec spec = {
-        .delete_length = buffer_total_bytes(slot->buf),
-        .text = content,
-    };
-    ExecStatus status = buffer_apply_edit(slot->buf, spec, nullptr);
-    if (status != STATUS_OK) {
-        if (created) {
-            static_cast(void, ws_close_buffer(workspace, id, true));
-        }
-        return status;
+    ExecStatus status = ws_show_report(workspace, id, content);
+    if (status != STATUS_OK && created) {
+        static_cast(void, ws_close_buffer(workspace, id, true));
     }
-    buffer_mark_saved(slot->buf);
-    return ws_show_opened(workspace, session_focus(workspace->session), id);
+    return status;
 }
 
 /**

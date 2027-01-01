@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "cmd_registry.h"
@@ -1331,6 +1331,53 @@ static void test_snippet_user_wins(void) {
 }
 
 /**
+ * verify refreshing :plugins resets the other views that show the report and
+ * drops the words collected from its old text.
+ */
+static void test_plugins_refresh(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Arena* frame = nullptr;
+    TEST_ASSERT(arena_create(ARENA_CAP, &frame) == STATUS_OK);
+    Workspace* ws = nullptr;
+    WsOpenSpec open = { .rows = 24U, .cols = 80U };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), frame, open, &ws) == STATUS_OK);
+    TEST_ASSERT(
+        ex_exec_line(ws, frame, SLICE_LIT("eval Novus.plugin('aaaa', '1.0') { }")) == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugins")) == STATUS_OK);
+    ViewId other = session_focus(ws->session);
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("split")) == STATUS_OK);
+    TEST_ASSERT(!view_id_eq(other, session_focus(ws->session)));
+
+    BufferSlot* slot = ws_focused_buffer(ws);
+    u64 before = buffer_total_bytes(slot->buf);
+    TEST_ASSERT(words_ensure(&slot->words, slot->buf) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-unload aaaa")) == STATUS_OK);
+    TEST_ASSERT(
+        ex_exec_line(ws, frame, SLICE_LIT("eval Novus.plugin('bb-b', '1.0') { }")) == STATUS_OK
+    );
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugins")) == STATUS_OK);
+    TEST_ASSERT(ws_focused_buffer(ws) == slot);
+    TEST_ASSERT(buffer_total_bytes(slot->buf) == before);
+    u64 stale = words_count(&slot->words);
+    TEST_ASSERT(words_ensure(&slot->words, slot->buf) == STATUS_OK);
+    TEST_ASSERT(words_count(&slot->words) != stale);
+
+    TEST_ASSERT(sel_set_assign_single(ws_view(ws, other)->sel, sel_point(before)) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugin-unload bb-b")) == STATUS_OK);
+    TEST_ASSERT(ex_exec_line(ws, frame, SLICE_LIT("plugins")) == STATUS_OK);
+    TEST_ASSERT(buffer_total_bytes(slot->buf) < before);
+    TEST_ASSERT(
+        sel_set_primary(ws_view_const(ws, other)->sel).head <= buffer_total_bytes(slot->buf)
+    );
+
+    ws_destroy(ws);
+    arena_destroy(frame);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * run all Ruby plugin lifecycle unit tests.
  *
  * @return zero on success.
@@ -1354,6 +1401,7 @@ int main(void) {
         { "snippet_reload_unload", test_snippet_reload_unload },
         { "snippet_rollback", test_snippet_rollback },
         { "snippet_user_wins", test_snippet_user_wins },
+        { "plugins_refresh", test_plugins_refresh },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

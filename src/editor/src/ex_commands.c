@@ -539,29 +539,10 @@ static ExecStatus cmd_messages(void* user_data, const ExCmdCtx* context) {
         }
     }
     if (status == STATUS_OK) {
-        BufferSlot* slot = ws_buffer(workspace, id);
-        u64 old_len = buffer_total_bytes(slot->buf);
-        BufferApplySpec spec = {
-            .delete_length = old_len,
-            .text = byte_buffer_slice(text),
-        };
-        status = buffer_apply_edit(slot->buf, spec, nullptr);
-        if (status == STATUS_OK) {
-            buffer_mark_saved(slot->buf);
-        }
+        status = ws_show_report(workspace, id, byte_buffer_slice(text));
     }
     byte_buffer_destroy(text);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_next_view(workspace, view_id)) {
-        bool same_buf = buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id);
-        if (!view_id_eq(view_id, session_focus(workspace->session)) && same_buf) {
-            TRY(ws_bind_buffer(workspace, view_id, id));
-        }
-    }
-    return ws_show_opened(workspace, session_focus(workspace->session), id);
+    return status;
 }
 
 /**
