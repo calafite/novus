@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "mouse.h"
 
@@ -169,20 +169,15 @@ void mouse_state_destroy(MouseState* mouse) {
 }
 
 /**
- * commits and exits insert mode when a pointer interaction switches focus away
- * from the currently focused view.
+ * commits and exits insert mode, which a view must leave before it shows another buffer.
  *
  * @param workspace active workspace, must not be null.
- * @param target view identifier receiving focus.
- * @return success if no transition was needed or escape completed, else an error.
+ * @return success if not inserting or escape completed, else an error.
  */
-[[nodiscard]] static ExecStatus leave_other_insert(Workspace* workspace, ViewId target) {
+[[nodiscard]] static ExecStatus leave_insert(Workspace* workspace) {
     assert(workspace != nullptr);
 
     if (workspace->modal.mode != MODE_INSERT) {
-        return STATUS_OK;
-    }
-    if (view_id_eq(target, session_focus(workspace->session))) {
         return STATUS_OK;
     }
     EditCtx context = editor_focus(workspace);
@@ -201,9 +196,12 @@ void mouse_state_destroy(MouseState* mouse) {
     assert(workspace != nullptr);
 
     workspace->tree.focused = false;
-    TRY(leave_other_insert(workspace, target));
+    const bool moves = !view_id_eq(target, session_focus(workspace->session));
+    if (moves) {
+        TRY(leave_insert(workspace));
+    }
     comp_close_popups(workspace);
-    if (!view_id_eq(target, session_focus(workspace->session))) {
+    if (moves) {
         ws_focus_view(workspace, target);
     } else {
         ws_reset_command(workspace);
@@ -970,10 +968,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
 [[nodiscard]] static ExecStatus close_tab(Workspace* workspace, BufferId buffer_id) {
     assert(workspace != nullptr);
 
-    if (workspace->modal.mode == MODE_INSERT) {
-        EditCtx context = editor_focus(workspace);
-        TRY(ins_escape(&context));
-    }
+    TRY(leave_insert(workspace));
     const bool armed = workspace->mouse.armed_close == buffer_id.raw;
     workspace->mouse.armed_close = 0;
     const ExecStatus status = ws_close_buffer(workspace, buffer_id, armed);
@@ -1006,11 +1001,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
 
     workspace->mouse.armed_close = 0;
     workspace->tree.focused = false;
-    TRY(leave_other_insert(workspace, session_focus(workspace->session)));
-    if (workspace->modal.mode == MODE_INSERT) {
-        EditCtx context = editor_focus(workspace);
-        TRY(ins_escape(&context));
-    }
+    TRY(leave_insert(workspace));
     comp_close_popups(workspace);
     return ws_bind_buffer(workspace, session_focus(workspace->session), buffer_id);
 }
@@ -1213,7 +1204,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
         .show_chrome = tree_height >= TREE_MIN_ROWS,
     };
     if (tree_view_row_at(&tree_model, column, row, &tree_index)) {
-        TRY(leave_other_insert(workspace, session_focus(workspace->session)));
+        TRY(leave_insert(workspace));
         return tree_click(workspace, frame, tree_index);
     }
 

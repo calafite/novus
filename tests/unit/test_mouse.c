@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-05
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "core/arena.h"
@@ -871,6 +871,35 @@ static void test_tree_click(void) {
 }
 
 /**
+ * verify opening a file from the tree ends the insert in the buffer it replaces.
+ */
+static void test_tree_insert(void) {
+    TmpDir directory = { 0 };
+    tmp_make(&directory);
+    tmp_write(&directory, "top.txt", "top\n");
+    Fx fx = { 0 };
+    mouse_fixture(&fx, "", 20, 100);
+    modern_look(&fx, false);
+    TEST_ASSERT(tree_set_root(fx.ws, fx.frame, slice_from_cstr(directory.dir)) == STATUS_OK);
+    fx_render(&fx);
+    u16 row = 0;
+    while (row < 20U && !row_has(&fx, row, "top.txt")) {
+        row += 1U;
+    }
+    TEST_ASSERT(row < 20U);
+    BufferId edited = fx_view(&fx)->buffer;
+    fx.ws->tree.focused = false;
+    keys(&fx, "ix");
+    TEST_ASSERT(fx.ws->modal.mode == MODE_INSERT);
+    click_at(&fx, 0, 4, row);
+    TEST_ASSERT(file_path_ends_with(&fx, "top.txt"));
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL);
+    TEST_ASSERT(!ws_buffer_const(fx.ws, edited)->group_open);
+    fx_destroy(&fx);
+    tmp_remove(&directory);
+}
+
+/**
  * find the rectangle for a hit region matching its kind and index.
  */
 static bool find_hit(const Fx* fx, HitKind kind, u32 index, ViewRect* out) {
@@ -1526,6 +1555,7 @@ int main(void) {
         { "picker_click", test_picker_click },
         { "tabline_click", test_tabline_click },
         { "tree_click", test_tree_click },
+        { "tree_insert", test_tree_insert },
         { "completion_popup_click", test_completion_click },
         { "snippet_click", test_snip_click },
         { "prompt_popup_click", test_prompt_click },
