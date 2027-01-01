@@ -7,12 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
 ### Added
 
+- Terminal-independent `--help` and `--version` output, a first-run help hint,
+  and installed third-party notices.
+- File detection, indentation and comment toggling for 37 more languages and file types, among them
+  Java, C#, Kotlin, Swift, Ruby, PHP, Haskell, HTML and CSS. See
+  [docs/languages.md](docs/languages.md).
+- Built-in generic highlighting for Zig, Odin, CMake, Gleam, Julia, Pascal, Agda, Ada, Fortran and
+  Scheme, with matching file detection, comment and indentation defaults.
+- Snippets, accepted by typing `@name` in Insert mode: `Novus.snippet`, `Novus.snippet_file`, and
+  `Novus.snippet_dir`, plus a `snippets/` folder in the config directory whose files are loaded as
+  snippet text at startup. See [docs/plugins.md](docs/plugins.md#snippets).
+- Ruby primitives `Novus.time`, `Novus.read` (read-only, 1 MiB cap), `Novus.list_dir`,
+  `Novus.language_for`, `Novus.config_dir`, and `Novus::Buffer#language`.
+- Example plugin `docs/examples/plugins/headers.rb`.
+- Time limits for Ruby code: snippet blocks and event hooks are stopped after 2 seconds of processor
+  time, everything else after 10. See [docs/plugins.md](docs/plugins.md#time-limits).
+- Option `clipboard`: plain `y` also copies to the system clipboard.
 - Prebuilt Linux ARM64 (`aarch64`) release binaries.
+
+### Changed
+
+- Typing with many cursors is far faster: all edits of a keystroke now reach the buffer as one batch. With
+  100,000 cursors a key takes about 0.03 to 0.07 s, where it took 1 to 5 s.
+- Tab with many cursors on one long line no longer measures the line again for every cursor.
+- Opening large files is faster: line-ending detection searches for line breaks instead of testing
+  every byte. A 724 MiB log opens in about 0.5 s instead of 0.7 s.
+- Prebuilt Linux binaries need only glibc 2.28, so they also run on Debian 10, Ubuntu 20.04 and RHEL 8.
+  They needed glibc 2.38.
 
 ### Fixed
 
+- Make the `:languages` report clean after opening it.
+- Keep editable file contents in owned memory so external truncation cannot crash the editor.
+- Reject special files on save without waiting for a FIFO reader.
+- Go, JavaScript and TypeScript buffers use `//` for comment toggling without language configuration.
+- Reading a FIFO reports an error instead of blocking the editor.
+- A Ruby error inside a nested `:eval` no longer unwinds past the editor code that ran it.
+- Publish new saves without replacing names created concurrently; file-tree moves use the same
+  protection where atomic no-replace rename is supported.
+- Keep a synced recovery copy while rewriting hard-linked or extended-attribute files in place.
+- Report failed directory syncs after replacement as durability warnings.
+- Refuse tree changes that would invalidate open paths through symlinks or `..`.
+- Build bundled mruby when the C compiler runs through a launcher such as ccache.
+- Report workspace path-resolution allocation failures instead of risking duplicate buffers.
 - Keep `:wq` scoped to the original split and buffer when save callbacks change focus, and preserve
   long Lua and CMake comment openers while toggling ordinary bracket-prefixed comments.
 - Ignore fixed-form Fortran continuation records when deciding whether selected comments should be
@@ -96,53 +137,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The first save of such a buffer now records the file it wrote.
 - Renaming or deleting a folder in the file tree now ignores report buffers that were never saved. Renaming
   the folder Novus runs in with `*plugins*` open could end the session.
-
-### Changed
-
-- Typing with many cursors is far faster: all edits of a keystroke now reach the buffer as one batch. With
-  100,000 cursors a key takes about 0.03 to 0.07 s, where it took 1 to 5 s.
-- Tab with many cursors on one long line no longer measures the line again for every cursor.
-- Opening large files is faster: line-ending detection searches for line breaks instead of testing
-  every byte. A 724 MiB log opens in about 0.5 s instead of 0.7 s.
-- Prebuilt Linux binaries need only glibc 2.28, so they also run on Debian 10, Ubuntu 20.04 and RHEL 8.
-  They needed glibc 2.38.
-
-## [0.3.1] - 2026-12-30
-
-### Added
-
-- Terminal-independent `--help` and `--version` output, a first-run help hint,
-  and installed third-party notices.
-- File detection, indentation and comment toggling for 37 more languages and file types, among them
-  Java, C#, Kotlin, Swift, Ruby, PHP, Haskell, HTML and CSS. See
-  [docs/languages.md](docs/languages.md).
-- Built-in generic highlighting for Zig, Odin, CMake, Gleam, Julia, Pascal, Agda, Ada, Fortran and
-  Scheme, with matching file detection, comment and indentation defaults.
-- Snippets, accepted by typing `@name` in Insert mode: `Novus.snippet`, `Novus.snippet_file`, and
-  `Novus.snippet_dir`, plus a `snippets/` folder in the config directory whose files are loaded as
-  snippet text at startup. See [docs/plugins.md](docs/plugins.md#snippets).
-- Ruby primitives `Novus.time`, `Novus.read` (read-only, 1 MiB cap), `Novus.list_dir`,
-  `Novus.language_for`, `Novus.config_dir`, and `Novus::Buffer#language`.
-- Example plugin `docs/examples/plugins/headers.rb`.
-- Time limits for Ruby code: snippet blocks and event hooks are stopped after 2 seconds of processor
-  time, everything else after 10. See [docs/plugins.md](docs/plugins.md#time-limits).
-- Option `clipboard`: plain `y` also copies to the system clipboard.
-
-### Fixed
-
-- Make the `:languages` report clean after opening it.
-- Keep editable file contents in owned memory so external truncation cannot crash the editor.
-- Reject special files on save without waiting for a FIFO reader.
-- Go, JavaScript and TypeScript buffers use `//` for comment toggling without language configuration.
-- Reading a FIFO reports an error instead of blocking the editor.
-- A Ruby error inside a nested `:eval` no longer unwinds past the editor code that ran it.
-- Publish new saves without replacing names created concurrently; file-tree moves use the same
-  protection where atomic no-replace rename is supported.
-- Keep a synced recovery copy while rewriting hard-linked or extended-attribute files in place.
-- Report failed directory syncs after replacement as durability warnings.
-- Refuse tree changes that would invalidate open paths through symlinks or `..`.
-- Build bundled mruby when the C compiler runs through a launcher such as ccache.
-- Report workspace path-resolution allocation failures instead of risking duplicate buffers.
 
 ### Development
 
