@@ -472,6 +472,7 @@ static void test_config_lazy_start(void) {
     TEST_ASSERT(ex(&env, "lsp-info") == STATUS_OK);
     ByteBuffer* info_text = read_focused_buf(&env);
     ByteSlice report = byte_buffer_slice(info_text);
+    TEST_ASSERT(!ws_buffer_dirty(env.fx.ws, fx_view(&env.fx)->buffer));
     TEST_ASSERT(slice_has(report, slice_from_cstr("focused document: ")));
     TEST_ASSERT(slice_has(report, slice_from_cstr("/a.fk")));
     TEST_ASSERT(slice_has(report, slice_from_cstr("symbol hover: supported")));

@@ -414,13 +414,9 @@
         status = ws_new_scratch(workspace, &id);
     }
     if (status == STATUS_OK) {
-        BufferApplySpec spec = { .text = byte_buffer_slice(text) };
-        status = buffer_apply_edit(ws_buffer(workspace, id)->buf, spec, nullptr);
+        status = ws_show_report(workspace, id, byte_buffer_slice(text));
     }
     byte_buffer_destroy(text);
-    if (status == STATUS_OK) {
-        status = ws_bind_buffer(workspace, session_focus(workspace->session), id);
-    }
     return status;
 }
 
