@@ -528,6 +528,37 @@ static void test_drag_select(void) {
 }
 
 /**
+ * verify dragging left in insert mode leaves the cursor under the pointer.
+ */
+static void test_insert_drag(void) {
+    Fx fx = { 0 };
+    mouse_fixture(&fx, "hello", TALL, 40);
+    keys(&fx, "i");
+    fx.now += CLICK_GAP_NS;
+    press_at(&fx, 0, 4, 0);
+    drag_to(&fx, 1, 0);
+    FX_SELS(&fx, bwd(1, 4));
+    drag_to(&fx, 5, 0);
+    FX_SELS(&fx, fwd(4, 5));
+    fx_destroy(&fx);
+}
+
+/**
+ * verify a drag follows the text when typing shortened it after the press.
+ */
+static void test_drag_shrunk(void) {
+    Fx fx = { 0 };
+    mouse_fixture(&fx, "hello", TALL, 40);
+    keys(&fx, "i");
+    fx.now += CLICK_GAP_NS;
+    press_at(&fx, 0, 5, 0);
+    keys(&fx, "<BS><BS><BS>");
+    drag_to(&fx, 1, 0);
+    FX_SELS(&fx, bwd(1, 2));
+    fx_destroy(&fx);
+}
+
+/**
  * verify word selection and alternate-click cursor addition.
  */
 static void test_double_alt(void) {
@@ -1544,6 +1575,8 @@ int main(void) {
         { "click_places_cursor", test_click_cursor },
         { "click_gutter_wide", test_click_gutter },
         { "drag_extends", test_drag_select },
+        { "insert_drag", test_insert_drag },
+        { "drag_shrunk", test_drag_shrunk },
         { "double_click_and_alt_click", test_double_alt },
         { "click_in_insert", test_insert_click },
         { "wheel_scrolls", test_wheel_cursor },

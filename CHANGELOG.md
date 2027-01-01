@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open another buffer. It saw a cursor that could lie past the end of the text.
 - A plugin hook that runs while you type can edit, save, open a file or run a command. Each of these could
   abort the editor or fail, because the insert's undo group was still open.
+- Dragging the mouse left in Insert mode puts the cursor under the pointer. It stayed where the button was
+  pressed. A drag also no longer selects past the end of text that got shorter since the press.
 
 ### Changed
 

@@ -781,6 +781,8 @@ void mouse_state_destroy(MouseState* mouse) {
  * extends the primary selection from the drag anchor to the byte under the
  * pointer during a left-button text drag.
  *
+ * the anchor is snapped to the current text, which may have changed since the press.
+ *
  * @param workspace active workspace, must not be null.
  * @param event mouse drag event, must not be null.
  * @param frame per-frame scratch arena, must not be null.
@@ -810,17 +812,14 @@ void mouse_state_destroy(MouseState* mouse) {
 
     u64 byte = 0;
     TRY(hit_byte(&context, narrow_u16(event->as.mouse.column), row, &byte));
-    if (workspace->modal.mode == MODE_INSERT) {
-        const u64 anchor = workspace->mouse.anchor;
-        return sel_set_assign_single(
-            context.view->sel, sel_from_range(anchor, byte, byte >= anchor)
-        );
-    }
 
     Scan scan = { 0 };
     scan_init(&scan, context.buf);
-    const Selection selection =
-        scan_place(&scan, scan_snap(&scan, workspace->mouse.anchor), scan_snap(&scan, byte));
+    const u64 anchor = scan_snap(&scan, workspace->mouse.anchor);
+    Selection selection = { .anchor = anchor, .head = byte };
+    if (workspace->modal.mode != MODE_INSERT) {
+        selection = scan_place(&scan, anchor, scan_snap(&scan, byte));
+    }
     if (scan.status != STATUS_OK) {
         return scan.status;
     }
