@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-04
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -101,7 +101,7 @@ void words_invalidate(WordIndex* index);
  * @param index word index to update, must not be null.
  * @param buffer buffer already reflecting the committed changes.
  * @param changes committed change set in pre-edit coordinates.
- * @return success or a read/OOM error.
+ * @return success, or a read/OOM error, which leaves the index invalid.
  */
 [[nodiscard]] ExecStatus words_on_changes(
     WordIndex* index,
@@ -117,7 +117,7 @@ void words_invalidate(WordIndex* index);
  * @param buffer buffer already reflecting the undo or redo steps.
  * @param steps array of applied undo steps.
  * @param count number of entries in steps.
- * @return success or a read/OOM error.
+ * @return success, or a read/OOM error, which leaves the index invalid.
  */
 [[nodiscard]] ExecStatus words_on_steps(
     WordIndex* index,
