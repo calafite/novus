@@ -90,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Word completion no longer fails or offers broken words after memory ran out during an earlier edit.
 - Renaming a saved `*plugins*` or other report buffer's file in the file tree no longer ends the session.
   The first save of such a buffer now records the file it wrote.
+- Renaming or deleting a folder in the file tree now ignores report buffers that were never saved. Renaming
+  the folder Novus runs in with `*plugins*` open could end the session.
 
 ### Changed
 
