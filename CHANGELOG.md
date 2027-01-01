@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Prebuilt Linux ARM64 (`aarch64`) release binaries.
+
 ### Fixed
 
 - Keep `:wq` scoped to the original split and buffer when save callbacks change focus, and preserve

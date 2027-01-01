@@ -114,4 +114,4 @@ Installed under the prefix:
 | `share/man/man1/novus.1` | The man page (`man novus`) |
 | `share/doc/novus/` | README-linked project documents, third-party notices, license texts and the `docs/` tree |
 
-Use `--destdir` (`meson install -C build --destdir /tmp/stage`) to stage files for packaging. Tagged releases publish Linux x86_64 tarballs with checksums from `.github/workflows/release.yml`. They are built by `.github/workflows/linux-packages.yml` in a pinned `manylinux_2_28` container with GCC 14, so the binary needs only glibc 2.28, and tested on the Ubuntu runner.
+Use `--destdir` (`meson install -C build --destdir /tmp/stage`) to stage files for packaging. Tagged releases publish Linux x86_64 and ARM64 (`aarch64`) tarballs with checksums from `.github/workflows/release.yml`. They are built by `.github/workflows/linux-packages.yml` in a pinned `manylinux_2_28` container with GCC 14, so the binary needs only glibc 2.28, and tested on Ubuntu runners of the same CPU type.
