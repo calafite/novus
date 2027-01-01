@@ -15,7 +15,9 @@
 #include "registers.h"
 #include "selection/selection.h"
 #include "term/input.h"
+#include "words.h"
 #include "editor_test_util.h"
+#include "fault_allocator.h"
 #include "test_harness.h"
 
 #include <stdio.h>
@@ -1311,6 +1313,113 @@ static void test_editor_pending_fsm(void) {
     TEST_ASSERT(pending == PENDING_NONE);
 }
 
+constexpr u64 OOM_POINTS = 400U;
+
+typedef struct {
+    const char* setup;
+    KeyCode code;
+    u32 codepoint;
+} OomKey;
+
+/**
+ * build a fixture on a failing allocator with one indexed buffer shown in two splits.
+ *
+ * @param fx destination fixture, focused on the second split with two selections
+ * @param fault initialized and disarmed fault allocator owning the workspace
+ */
+static void oom_fx(Fx* fx, FaultAllocator* fault) {
+    *fx = (Fx){ .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_create(1U << 16, &fx->frame) == STATUS_OK);
+    const WsOpenSpec spec = { .rows = FX_ROWS, .cols = FX_COLS };
+    TEST_ASSERT(ws_create(fault_allocator_iface(fault), fx->frame, spec, &fx->ws) == STATUS_OK);
+    TEST_ASSERT(cell_grid_create(test_allocator(), FX_ROWS, FX_COLS, &fx->grid) == STATUS_OK);
+    fx_pin_classic_look(fx->ws);
+    const BufferApplySpec fill = { .text = slice_from_cstr("\t(ab) cd\n(ef)\n") };
+    TEST_ASSERT(buffer_apply_edit(fx_buf(fx), fill, nullptr) == STATUS_OK);
+    buffer_mark_saved(fx_buf(fx));
+    FX_SET(fx, 0, fwd(13, 14));
+    keys(fx, "<C-w>v");
+    TEST_ASSERT(ws_view_count(fx->ws) == 2U);
+    FX_SET(fx, 0, fwd(2, 3), fwd(10, 11));
+    fx->ws->timing.job_immediate_ns = UINT64_MAX;
+    TEST_ASSERT(words_ensure(&fx_slot(fx)->words, fx_buf(fx)) == STATUS_OK);
+}
+
+/**
+ * check that no edit group outlives its command and every split points inside the text.
+ *
+ * @param fx fixture whose last command may have run out of memory
+ */
+static void expect_settled(Fx* fx) {
+    if (fx->ws->modal.mode != MODE_INSERT) {
+        TEST_ASSERT(!fx_slot(fx)->group_open);
+        TEST_ASSERT(buffer_open_gen(fx_buf(fx)) == 0U);
+    }
+    const u64 total = buffer_total_bytes(fx_buf(fx));
+    for (ViewId id = ws_next_view(fx->ws, VIEW_NULL); !view_id_is_null(id);
+         id = ws_next_view(fx->ws, id)) {
+        const SelectionSet* set = ws_view_const(fx->ws, id)->sel;
+        TEST_ASSERT(sel_set_is_normalized(set));
+        TEST_ASSERT(sel_end(sel_set_items(set)[sel_set_count(set) - 1U]) <= total);
+    }
+}
+
+/**
+ * run one key with memory failing at a chosen point, then keep editing with memory restored.
+ *
+ * @param key keys to send first and the key that may fail
+ * @param point number of allocations to allow before failing
+ * @return execution status of the key under test
+ */
+static ExecStatus oom_key(const OomKey* key, u64 point) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Fx fx;
+    oom_fx(&fx, &fault);
+    keys(&fx, key->setup);
+    arena_reset(fx.frame);
+    const InputEvent event = {
+        .kind = INPUT_EVENT_KEY,
+        .as.key = { .code = key->code, .codepoint = key->codepoint },
+    };
+    fault_allocator_arm(&fault, point);
+    const ExecStatus status = editor_handle_event(fx.ws, &event, fx.now, fx.frame);
+    fault_allocator_disarm(&fault);
+    expect_settled(&fx);
+    keys(&fx, "<Esc>jkdu");
+    expect_settled(&fx);
+    fx_destroy(&fx);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+    return status;
+}
+
+/**
+ * verify an editing key that runs out of memory leaves the editor ready for the next key.
+ */
+static void test_edit_oom(void) {
+    static const OomKey KEYS[] = {
+        { "", KEY_CODEPOINT, 'd' },      { "", KEY_CODEPOINT, 'c' },
+        { "y", KEY_CODEPOINT, 'p' },     { "y", KEY_CODEPOINT, 'P' },
+        { "r", KEY_CODEPOINT, 'x' },     { "", KEY_CODEPOINT, '>' },
+        { "", KEY_CODEPOINT, '<' },      { "", KEY_CODEPOINT, 'i' },
+        { "", KEY_CODEPOINT, 'a' },      { "", KEY_CODEPOINT, 'I' },
+        { "", KEY_CODEPOINT, 'A' },      { "", KEY_CODEPOINT, 'o' },
+        { "", KEY_CODEPOINT, 'O' },      { "ms", KEY_CODEPOINT, '(' },
+        { "md", KEY_CODEPOINT, '(' },    { "mr(", KEY_CODEPOINT, '[' },
+        { "iz", KEY_CODEPOINT, 'y' },    { "iz", KEY_ESC, 0 },
+        { "d", KEY_CODEPOINT, 'u' },     { "du", KEY_CODEPOINT, 'U' },
+        { ":s/[ae]/xy/", KEY_ENTER, 0 },
+    };
+    for (u64 index = 0; index < sizeof(KEYS) / sizeof(KEYS[0]); index += 1U) {
+        u64 point = 0;
+        while (oom_key(&KEYS[index], point) != STATUS_OK) {
+            point += 1U;
+            TEST_ASSERT(point < OOM_POINTS);
+        }
+        TEST_ASSERT(point > 0U);
+    }
+}
+
 static const TestCase CASES[] = {
     { "long_recovery_message", test_long_recovery_message },
     { "hjkl_and_arrows", test_hjkl_arrows },
@@ -1376,6 +1485,7 @@ static const TestCase CASES[] = {
     { "register_store_and_resolution", test_register_store },
     { "editor_mode_fsm", test_editor_mode_fsm },
     { "editor_pending_fsm", test_editor_pending_fsm },
+    { "edit_oom", test_edit_oom },
 };
 
 /** runs every registered editor conformance case. */

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -551,14 +551,6 @@ ChangeSet* session_changes(Session* session);
  * @return read-only pointer to the change set.
  */
 const ChangeSet* session_changes_ref(const Session* session);
-
-/**
- * replace the session-owned change set, destroying the previous instance.
- *
- * @param session non-null session handle.
- * @param replacement newly allocated change set transferred to session ownership.
- */
-void session_replace_changes(Session* session, ChangeSet* replacement);
 
 /**
  * return the reusable undo step scratch buffer owned by the session.

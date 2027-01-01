@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "command.h"
 #include "workspace_internal.h"
@@ -17,7 +17,6 @@
 #include "edit_ops.h"
 #include "editor.h"
 #include "grammar/parse.h"
-#include "insert.h"
 #include "registers.h"
 #include "selection/edit.h"
 #include "selection/geometry.h"
@@ -582,8 +581,8 @@ static void ast_hist_push(AstHist* hist, Selection prev, ByteRange after) {
 }
 
 /**
- * translates surround operation status into user feedback messages and syncs
- * workspace change sets and layout state when the buffer changed.
+ * translates surround operation status into user feedback messages and updates the
+ * views when the buffer changed.
  *
  * @param edit active edit context, must not be null.
  * @param before undo tree head before the surround operation.
@@ -618,14 +617,10 @@ static void ast_hist_push(AstHist* hist, Selection prev, ByteRange after) {
     }
 
     if (undo_id_eq(before, after)) {
-        change_set_clear(session_changes(edit->ws->session));
-    } else {
-        const UndoNode* node = undo_tree_get_const(buffer_undo_tree(edit->buf), after);
-        ChangeSet* cloned = nullptr;
-        TRY(change_set_clone(edit->ws->allocator, undo_node_changes(node), &cloned));
-        session_replace_changes(edit->ws->session, cloned);
+        return ed_reset_goals(edit);
     }
-    return ed_changes_finish(edit, false, ASSOC_AFTER);
+    const UndoNode* node = undo_tree_get_const(buffer_undo_tree(edit->buf), after);
+    return ed_changes_settle(edit, undo_node_changes(node));
 }
 
 /**
@@ -828,10 +823,11 @@ cleanup:
     assert(edit != nullptr);
 
     TRY(yank_selections(edit, false));
-    TRY(ed_group_begin(edit));
-    TRY(ed_sweep(edit, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0));
-    TRY(sel_collapse_cursor(edit->buf, edit->view->sel));
-    return ed_group_commit(edit);
+    const EdBatch batch = {
+        .spec = { SEL_EDIT_REPLACE, SEL_LAND_COVER },
+        .adjust = sel_collapse_cursor,
+    };
+    return ed_batch_apply(edit, &batch);
 }
 
 /**
@@ -845,33 +841,33 @@ cleanup:
     assert(edit != nullptr);
 
     TRY(yank_selections(edit, false));
-    TRY(ed_group_begin(edit));
-    TRY(ed_sweep(edit, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0));
-    ins_resume(edit);
-    return STATUS_OK;
+    const EdBatch batch = { .spec = { SEL_EDIT_REPLACE, SEL_LAND_COVER } };
+    return ed_batch_open(edit, &batch);
 }
 
 /**
  * expands any empty point selections into single grapheme cells and normalizes
  * the selection set.
  *
- * @param edit active edit context, must not be null.
+ * @param buffer edited buffer, must not be null.
+ * @param set selection set to expand in place, must not be null.
  * @return success on completion, or a scan or normalization error.
  */
-[[nodiscard]] static ExecStatus cells_for_empty(EditCtx* edit) {
-    assert(edit != nullptr);
+[[nodiscard]] static ExecStatus cells_for_empty(const Buffer* buffer, SelectionSet* set) {
+    assert(buffer != nullptr);
+    assert(set != nullptr);
 
     Scan scan = { 0 };
-    scan_init(&scan, edit->buf);
-    Selection* items = sel_set_items_mut(edit->view->sel);
-    const u64 count = sel_set_count(edit->view->sel);
+    scan_init(&scan, buffer);
+    Selection* items = sel_set_items_mut(set);
+    const u64 count = sel_set_count(set);
     for (u64 index = 0; index < count; index += 1U) {
         if (sel_is_empty(items[index])) {
             items[index] = scan_cell(&scan, scan_snap(&scan, items[index].head));
         }
     }
     TRY(scan.status);
-    return sel_set_normalize(edit->view->sel);
+    return sel_set_normalize(set);
 }
 
 /**
@@ -1037,17 +1033,14 @@ cleanup:
     if (plan.count > 0U) {
         sel_set_set_primary(points, plan.primary);
     }
-    TRY_CLEANUP(ed_group_begin(edit));
-    TRY_CLEANUP(ed_sweep_other(
-        edit, points, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, SEL_LAND_COVER }, plan.texts,
-        plan.count
-    ));
-    ed_swap_set(edit, &points);
-    TRY_CLEANUP(ed_changes_finish(edit, false, ASSOC_AFTER));
-    sel_set_destroy(points);
-    points = nullptr;
-    TRY(cells_for_empty(edit));
-    return ed_group_commit(edit);
+    const EdBatch batch = {
+        .set = points,
+        .spec = { SEL_EDIT_INSERT_BEFORE, SEL_LAND_COVER },
+        .texts = plan.texts,
+        .text_count = plan.count,
+        .adjust = cells_for_empty,
+    };
+    status = ed_batch_apply(edit, &batch);
 
 cleanup:
     sel_set_destroy(points);
@@ -1155,9 +1148,12 @@ cleanup:
     for (u64 index = 0; index < count; index += 1U) {
         slices[index] = reg_slot_value(&texts, index);
     }
-    TRY_CLEANUP(ed_group_begin(edit));
-    TRY_CLEANUP(ed_sweep(edit, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, slices, count));
-    status = ed_group_commit(edit);
+    const EdBatch batch = {
+        .spec = { SEL_EDIT_REPLACE, SEL_LAND_COVER },
+        .texts = slices,
+        .text_count = count,
+    };
+    status = ed_batch_apply(edit, &batch);
 
 cleanup:
     reg_slot_destroy(&texts);
@@ -1385,13 +1381,19 @@ cleanup:
         texts = &single_text;
         text_count = 1U;
     }
-    TRY(ed_group_begin(edit));
-    SelEditSpec spec = { SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP };
+    EdBatch batch = {
+        .set = plan->edits,
+        .spec = { SEL_EDIT_INSERT_BEFORE, SEL_LAND_KEEP },
+        .texts = texts,
+        .text_count = text_count,
+        .keeps_view = true,
+        .assoc = ASSOC_AFTER,
+        .adjust = cells_for_empty,
+    };
     if (plan->dedent) {
-        spec = (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER };
+        batch.spec = (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER };
     }
-    TRY(ed_sweep_other(edit, plan->edits, spec, texts, text_count));
-    return ed_changes_finish(edit, true, ASSOC_AFTER);
+    return ed_batch_apply(edit, &batch);
 }
 
 /**
@@ -1418,8 +1420,7 @@ cleanup:
     if (status == STATUS_OK) {
         status = collect_line_edits(edit, dedent, steps, edits, overshoot);
     }
-    const bool has_edits = status == STATUS_OK && sel_set_count(edits) > 0;
-    if (has_edits) {
+    if (status == STATUS_OK && sel_set_count(edits) > 0) {
         const IndentPlan plan = {
             .dedent = dedent,
             .count = steps,
@@ -1431,12 +1432,7 @@ cleanup:
     }
     sel_set_destroy(edits);
     byte_buffer_destroy(overshoot);
-
-    if (!has_edits || status != STATUS_OK) {
-        return status;
-    }
-    TRY(cells_for_empty(edit));
-    return ed_group_commit(edit);
+    return status;
 }
 
 /**

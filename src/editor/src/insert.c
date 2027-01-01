@@ -108,20 +108,25 @@ typedef struct {
 }
 
 /**
- * repositions every active selection according to an inline insert entry mode
+ * repositions every selection of a set according to an inline insert entry mode
  * and normalizes the resulting selection set.
  *
  * @param context active edit context, must not be null.
+ * @param set copy of the view's selections, updated in place.
  * @param entry inline insert entry mode; line-opening modes are invalid here.
  * @return success on completion, or a scan or normalization error.
  */
-[[nodiscard]] static ExecStatus align_ranges(EditCtx* context, InsertEntry entry) {
+[[nodiscard]] static ExecStatus align_ranges(
+    const EditCtx* context,
+    SelectionSet* set,
+    InsertEntry entry
+) {
     assert(context != nullptr);
 
     Scan scan = { 0 };
     scan_init(&scan, context->buf);
-    Selection* items = sel_set_items_mut(context->view->sel);
-    const u64 count = sel_set_count(context->view->sel);
+    Selection* items = sel_set_items_mut(set);
+    const u64 count = sel_set_count(set);
     for (u64 index = 0; index < count; index += 1U) {
         const Selection selection = items[index];
         switch (entry) {
@@ -144,7 +149,33 @@ typedef struct {
         }
     }
     TRY(scan.status);
-    return sel_set_normalize(context->view->sel);
+    return sel_set_normalize(set);
+}
+
+/**
+ * enters insert mode at the cursors an inline insert entry mode asks for. the view is left alone
+ * when that fails.
+ *
+ * @param context active edit context, must not be null and must not have an open edit group.
+ * @param entry inline insert entry mode; line-opening modes are invalid here.
+ * @return success on completion, or a scan, allocation, or edit group error.
+ */
+[[nodiscard]] static ExecStatus enter_aligned(EditCtx* context, InsertEntry entry) {
+    assert(context != nullptr);
+
+    SelectionSet* aligned = nullptr;
+    TRY(sel_set_clone(context->ws->allocator, context->view->sel, &aligned));
+    ExecStatus status = align_ranges(context, aligned, entry);
+    if (status == STATUS_OK) {
+        status = ed_group_begin(context);
+    }
+    if (status == STATUS_OK) {
+        ed_swap_set(context, &aligned);
+        context->ws->modal.mode = MODE_INSERT;
+        status = ed_reset_goals(context);
+    }
+    sel_set_destroy(aligned);
+    return status;
 }
 
 /**
@@ -256,14 +287,16 @@ typedef struct {
         sel_set_set_primary(points, plan.primary);
     }
     if (status == STATUS_OK) {
-        ed_swap_set(context, &points);
-        SelLanding landing = SEL_LAND_BEFORE;
+        EdBatch batch = {
+            .set = points,
+            .spec = { SEL_EDIT_INSERT_BEFORE, SEL_LAND_BEFORE },
+            .texts = plan.texts,
+            .text_count = plan.kept,
+        };
         if (below) {
-            landing = SEL_LAND_AFTER;
+            batch.spec.landing = SEL_LAND_AFTER;
         }
-        status = ed_sweep(
-            context, (SelEditSpec){ SEL_EDIT_INSERT_BEFORE, landing }, plan.texts, plan.kept
-        );
+        status = ed_batch_open(context, &batch);
     }
     sel_set_destroy(points);
     return status;
@@ -299,14 +332,13 @@ typedef struct {
     assert(!context->slot->group_open);
 
     const bool from_select = context->ws->modal.mode == MODE_SELECT;
-    TRY(ed_group_begin(context));
     ExecStatus status = STATUS_OK;
     switch (entry) {
     case INSERT_AT_START:
     case INSERT_AT_END:
     case INSERT_LINE_START:
     case INSERT_LINE_END:
-        status = align_ranges(context, entry);
+        status = enter_aligned(context, entry);
         break;
     case INSERT_OPEN_BELOW:
         status = open_lines(context, true, frame);
@@ -315,22 +347,8 @@ typedef struct {
         status = open_lines(context, false, frame);
         break;
     }
-    TRY(status);
-    context->ws->modal.mode = MODE_INSERT;
-    context->ws->modal.insert_from_select = from_select;
-    return ed_reset_goals(context);
-}
-
-/**
- * switches back to insert mode while an undo edit group is already open.
- *
- * @param context active edit context, must not be null with an open edit group.
- */
-void ins_resume(EditCtx* context) {
-    assert(context != nullptr);
-    assert(context->slot->group_open);
-
-    context->ws->modal.mode = MODE_INSERT;
+    context->ws->modal.insert_from_select = from_select && context->ws->modal.mode == MODE_INSERT;
+    return status;
 }
 
 /**
@@ -711,7 +729,7 @@ void ins_resume(EditCtx* context) {
 /**
  * leaves insert mode, converts empty point cursors back into single-cell
  * normal selections, closes completion popups, commits the open edit group, and
- * resets goal columns.
+ * resets goal columns. insert mode stays active when the commit fails.
  *
  * @param context active edit context in insert mode, must not be null.
  * @return success on completion, or a scan, normalization, or commit error.
@@ -732,6 +750,10 @@ void ins_resume(EditCtx* context) {
     context->ws->modal.mode = MODE_NORMAL;
     context->ws->modal.insert_from_select = false;
     comp_close_popups(context->ws);
-    TRY(ins_commit(context));
+    const ExecStatus status = ins_commit(context);
+    if (status != STATUS_OK) {
+        context->ws->modal.mode = MODE_INSERT;
+        return status;
+    }
     return ed_reset_goals(context);
 }

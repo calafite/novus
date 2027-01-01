@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-11-13
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "structural.h"
 
@@ -474,42 +474,9 @@ static void publish_count(Workspace* workspace, u64 count) {
 }
 
 /**
- * opens an undo group, executes all substitution edits in it and updates buffer
- * views and change mappings. the caller commits the group.
- *
- * @param edit active edit context for the target view and buffer, must not be null.
- * @param edits normalized selection set of substitution spans, must not be null.
- * @param slices replacement byte slices aligned with edits, must not be null.
- * @param count number of substitution edits.
- * @return success when applied, or the first group, sweep, or mapping error.
- */
-[[nodiscard]] static ExecStatus sweep_edits(
-    EditCtx* edit,
-    SelectionSet* edits,
-    const ByteSlice* slices,
-    u64 count
-) {
-    assert(edit != nullptr);
-    assert(edits != nullptr);
-    assert(count == 0 || slices != nullptr);
-
-    ExecStatus status = ed_group_begin(edit);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    status = ed_sweep_other(
-        edit, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, slices, count
-    );
-    if (status != STATUS_OK) {
-        return status;
-    }
-    return ed_changes_finish(edit, true, ASSOC_AFTER);
-}
-
-/**
  * finalizes a substitution job by building edit spans and replacement slices,
  * applying them in one undo group unless an insert group is open, and releasing
- * job resources before the commit, whose hooks may start another job.
+ * job resources before reporting the edit to hooks, which may start another job.
  *
  * @param workspace active workspace, must not be null.
  * @return success on completion, or the first allocation or edit error.
@@ -521,15 +488,15 @@ static void publish_count(Workspace* workspace, u64 count) {
     const ViewId view_id = workspace->job.view;
     BufferSlot* slot = ws_buffer(workspace, workspace->job.buffer);
     View* view = ws_view(workspace, view_id);
-    ExecStatus status = STATUS_OK;
     SelectionSet* edits = nullptr;
-    status = sel_set_create(workspace->allocator, &edits);
+    ExecStatus status = sel_set_create(workspace->allocator, &edits);
     if (status != STATUS_OK) {
         structural_job_release(job);
         return status;
     }
 
     bool applied = false;
+    const bool was_dirty = ws_buffer_dirty(workspace, workspace->job.buffer);
     const u64 count = edit_hits(job);
     EditCtx edit = {
         .ws = workspace,
@@ -556,22 +523,28 @@ static void publish_count(Workspace* workspace, u64 count) {
         goto cleanup;
     }
 
-    status = sweep_edits(
-        &edit, edits,
-        reinterpret_cast(
+    const EdBatch batch = {
+        .set = edits,
+        .spec = { SEL_EDIT_REPLACE, SEL_LAND_COVER },
+        .texts = reinterpret_cast(
             const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(job->slices))
         ),
-        count
-    );
-    applied = status == STATUS_OK;
+        .text_count = count,
+        .keeps_view = true,
+        .assoc = ASSOC_AFTER,
+    };
+    status = ed_batch_commit(&edit, &batch);
+    applied = true;
 
 cleanup:
     sel_set_destroy(edits);
     structural_job_release(job);
-    if (!applied) {
+    if (applied) {
+        ed_report_dirty(&edit, was_dirty);
+    }
+    if (!applied || status != STATUS_OK) {
         return status;
     }
-    TRY(ed_group_commit(&edit));
     publish_count(workspace, count);
     return STATUS_OK;
 }

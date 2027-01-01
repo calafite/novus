@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "session.h"
 
@@ -958,18 +958,6 @@ ChangeSet* session_changes(Session* session) {
 const ChangeSet* session_changes_ref(const Session* session) {
     assert(session != nullptr);
     return session->changes;
-}
-
-/**
- * replace the session-owned change set, destroying the previous instance.
- *
- * @param session non-null session handle.
- * @param replacement newly allocated change set transferred to session ownership.
- */
-void session_replace_changes(Session* session, ChangeSet* replacement) {
-    assert(session != nullptr);
-    change_set_destroy(session->changes);
-    session->changes = replacement;
 }
 
 /**
