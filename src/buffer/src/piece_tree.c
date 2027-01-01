@@ -742,6 +742,9 @@ cleanup:
 /**
  * allocate a compact slab pool and clone all marked nodes with remapped child identifiers.
  *
+ * the pool gets as much free room as it has nodes, so the cost of the next compaction is spread
+ * over that many allocations.
+ *
  * @param tree non-null piece tree owning the source pool
  * @param old_limit capacity bound of the source slab pool
  * @param remap mark table updated with new slab indices
@@ -757,6 +760,9 @@ static ExecStatus build_compacted_pool(
     SlabPool** out_pool
 ) {
     u32 new_cap = max_u32(16U, reachable + 1U);
+    if (new_cap <= UINT32_MAX / 2U) {
+        new_cap *= 2U;
+    }
     SlabPool* new_pool = nullptr;
     SlabSpec spec = {
         .elem_size = static_cast(u32, sizeof(PieceNode)),

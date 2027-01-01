@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   editor, when a plugin hook closes one of the files midway.
 - Running out of memory during a plugin or language server edit leaves the text as it was, and the next edit
   of that buffer no longer aborts the editor.
+- With `undo_limit` set, editing a buffer with many pieces no longer rebuilds its whole piece tree at nearly
+  every keystroke.
 
 ### Changed
 
