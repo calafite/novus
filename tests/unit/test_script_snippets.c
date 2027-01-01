@@ -18,6 +18,8 @@
 #include "script_internal.h"
 #include "snippet.h"
 #include "test_harness.h"
+#include "ui/hit_map.h"
+#include "ui/ui_options.h"
 #include "workspace_internal.h"
 #include "ws_bus.h"
 
@@ -1927,6 +1929,72 @@ static void test_hook_save_name(void) {
 }
 
 /**
+ * press the left button while a hook runs a command as the insert ends.
+ *
+ * @param fx fixture in insert mode with unsaved text.
+ * @param command ex command the hook runs.
+ * @param column zero-based terminal column.
+ * @param row zero-based terminal row.
+ */
+static void click_with_hook(Fx* fx, const char* command, u32 column, u32 row) {
+    char hook[SOURCE_CAP];
+    int length =
+        snprintf(hook, sizeof(hook), "Novus.on(:dirty_changed) { Novus.exec('%s') }", command);
+    TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(hook));
+    ruby_ok(fx, hook);
+    keys(fx, "iab");
+    InputEvent press = { .kind = INPUT_EVENT_MOUSE };
+    press.as.mouse.action = MOUSE_PRESS;
+    press.as.mouse.button = MOUSE_BUTTON_LEFT;
+    press.as.mouse.column = column;
+    press.as.mouse.row = row;
+    fx_send(fx, press);
+    TEST_ASSERT(fx->ws->modal.mode == MODE_NORMAL);
+}
+
+/**
+ * verify a click survives a hook that closes the clicked split as the insert ends.
+ */
+static void test_hook_click(void) {
+    for (u32 status_row = 0; status_row < 2U; status_row += 1U) {
+        Fx fx;
+        limited_fx(&fx);
+        fx.ws->options.ui.mouse = true;
+        keys(&fx, ":vs<CR>");
+        const ViewId typing = session_focus(fx.ws->session);
+        const ViewRect target = ws_view_const(fx.ws, ws_view_cycle(fx.ws, typing, true))->rect;
+        click_with_hook(&fx, "only", target.x + 1U, target.y + (status_row * (target.h - 1U)));
+        TEST_ASSERT(view_id_eq(session_focus(fx.ws->session), typing));
+        FX_TEXT(&fx, "ab");
+        fx_destroy(&fx);
+    }
+}
+
+/**
+ * verify a click on a tab survives a hook that closes its buffer as the insert ends.
+ */
+static void test_hook_tab_click(void) {
+    Fx fx;
+    limited_fx(&fx);
+    fx.ws->options.ui.mouse = true;
+    fx.ws->options.ui.tabline = TABLINE_ALWAYS;
+    const BufferId first = fx_view(&fx)->buffer;
+    keys(&fx, ":enew<CR>");
+    fx_render(&fx);
+    HitRegion tab = { 0 };
+    for (u64 index = 0; tab.kind != HIT_TAB || tab.index != first.raw; index += 1U) {
+        TEST_ASSERT(hit_map_at(fx.ws->mouse.hits, index, &tab));
+    }
+    char command[SOURCE_CAP];
+    int length = snprintf(command, sizeof(command), "bd! %u", first.raw);
+    TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(command));
+    click_with_hook(&fx, command, tab.rect.x + 1U, tab.rect.y);
+    TEST_ASSERT(!session_buffer_live(fx.ws->session, first.raw));
+    FX_TEXT(&fx, "ab");
+    fx_destroy(&fx);
+}
+
+/**
  * every test in this file, by reported name.
  */
 static const TestCase CASES[] = {
@@ -1996,6 +2064,8 @@ static const TestCase CASES[] = {
     { "hook_undo", test_hook_undo },
     { "hook_buffers", test_hook_buffers },
     { "hook_save_name", test_hook_save_name },
+    { "hook_click", test_hook_click },
+    { "hook_tab_click", test_hook_tab_click },
 };
 
 /**
