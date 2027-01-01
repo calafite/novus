@@ -699,6 +699,7 @@ void buffer_mark_saved(Buffer* buffer) {
  * commit the open edit transaction into the undo tree and notify observers.
  *
  * releases temporary piece nodes without adding an undo node when net changes are empty.
+ * a compaction that runs out of memory is left for a later commit, since the edit is in place.
  *
  * @param buffer non-null buffer handle with an active open transaction
  * @param post_selection encoded selection bytes captured after editing
@@ -741,11 +742,7 @@ void buffer_mark_saved(Buffer* buffer) {
     byte_buffer_clear(buffer->open_pre_sel);
     if (buffer->undo_limit < UNDO_LIMIT_UNLIMITED) {
         undo_tree_prune(buffer->undo, buffer->undo_limit);
-        status = maybe_auto_compact(buffer);
-        if (status != STATUS_OK) {
-            change_set_clear(buffer->open_changes);
-            return status;
-        }
+        static_cast(void, maybe_auto_compact(buffer));
     }
     notify_changes(buffer, buffer->open_changes);
     change_set_clear(buffer->open_changes);
