@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removed.
 - Selecting a whole large file, or jumping to its end, no longer lays out every line on the way. On a
   file with 10 million lines this froze the editor for more than 50 seconds.
+- An edit that runs out of memory now leaves the text as it was. It could delete the old text without
+  inserting the new one, and leave the undo history out of step with the buffer.
 
 ### Changed
 

@@ -29,6 +29,7 @@
 
 constexpr u64 OOM_MAX_STEPS = 4096U;
 constexpr u64 PIECE_BYTES = 40000;
+constexpr u64 REPLACE_LENGTHS = 40;
 
 /**
  * run a single change set lifecycle exercising record, clone, and invert under allocator.
@@ -365,13 +366,74 @@ static void sweep_batch_shape(BatchCase shape) {
 
 /**
  * sweep OOM fail points against a tree of about two hundred pieces. eight edits are dense enough
- * to rebuild it and four copy paths. the four insert whole add pages, so that memory can run out
- * between one edit and the next, and delete nothing, because a failed replacement that deletes
- * may be left half applied.
+ * to rebuild it and four copy paths. the larger ones insert whole add pages, so that memory can
+ * run out between one edit and the next.
  */
 static void test_oom_batch(void) {
     sweep_batch_shape((BatchCase){ .cursors = 8, .delete_length = 1, .text_length = 2 });
     sweep_batch_shape((BatchCase){ .cursors = 4, .text_length = PIECE_BYTES });
+    sweep_batch_shape((BatchCase){ .cursors = 4, .delete_length = 1, .text_length = PIECE_BYTES });
+}
+
+/**
+ * replace every fourth byte of a document made of one-byte pieces until an allocation fails.
+ *
+ * @param fault unarmed fault allocator, armed once the buffer is ready
+ * @param fail_point number of replacement allocations to let through
+ * @param length document length, which sets how full the node pool is
+ * @return execution status of the first failing replacement, or STATUS_OK
+ */
+static ExecStatus run_replace_cycle(FaultAllocator* fault, u64 fail_point, u64 length) {
+    u8 letters[REPLACE_LENGTHS];
+    core_memset(letters, 'a', sizeof(letters));
+    ByteSlice original = slice_from_parts(letters, length);
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(fault_allocator_iface(fault), &buffer) == STATUS_OK);
+    for (u64 index = 0; index < length; index += 1U) {
+        BufferApplySpec piece = { .text = slice_sub(original, index, index + 1U) };
+        TEST_ASSERT(buffer_apply_edit(buffer, piece, nullptr) == STATUS_OK);
+    }
+    TEST_ASSERT(buffer_begin_edit(buffer, slice_empty()) == STATUS_OK);
+    u64 revision = buffer_edit_rev(buffer);
+    u64 applied = 0;
+    ExecStatus status = STATUS_OK;
+    fault_allocator_arm(fault, fail_point);
+    for (u64 offset = 0; offset < length && status == STATUS_OK; offset += 4U) {
+        BufferReplaceSpec spec = {
+            .offset = offset + applied,
+            .delete_length = 1,
+            .text = slice_from_cstr("xx"),
+        };
+        status = buffer_edit_replace(buffer, spec).status;
+        if (status == STATUS_OK) {
+            applied += 1U;
+        }
+    }
+    TEST_ASSERT(buffer_total_bytes(buffer) == length + applied);
+    TEST_ASSERT(change_set_count(buffer_open_changes(buffer)) == applied);
+    TEST_ASSERT(buffer_edit_rev(buffer) == revision + applied);
+    assert_batch_agreement(buffer, original);
+    buffer_destroy(buffer);
+    return status;
+}
+
+/**
+ * check that a replacement which runs out of memory changes neither the text nor the open changes.
+ */
+static void test_oom_replace(void) {
+    for (u64 length = 1; length <= REPLACE_LENGTHS; length += 1U) {
+        u64 fail_point = 0;
+        ExecStatus status = STATUS_ERR_OOM;
+        while (status != STATUS_OK) {
+            TEST_ASSERT(fail_point < OOM_MAX_STEPS);
+            FaultAllocator fault;
+            fault_allocator_init(&fault, nullptr);
+            status = run_replace_cycle(&fault, fail_point, length);
+            TEST_ASSERT(fault_allocator_is_clean(&fault));
+            TEST_ASSERT(status == STATUS_OK || status == STATUS_ERR_OOM);
+            fail_point += 1U;
+        }
+    }
 }
 
 /**
@@ -686,6 +748,7 @@ int main(void) {
         { "oom_undo_tree", test_oom_undo_tree },
         { "oom_buffer", test_oom_buffer },
         { "oom_batch", test_oom_batch },
+        { "oom_replace", test_oom_replace },
         { "oom_compose", test_oom_compose },
         { "oom_selection", test_oom_selection },
         { "oom_regex_compile", test_oom_regex_compile },

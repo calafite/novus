@@ -9,6 +9,7 @@
 #include "buffer/observer.h"
 #include "buffer/undo.h"
 #include "buffer_test_internal.h"
+#include "change_internal.h"
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
@@ -656,6 +657,8 @@ void buffer_mark_saved(Buffer* buffer) {
 /**
  * replace a byte range within the currently open edit transaction.
  *
+ * on failure the text and the open changes are as they were before the call.
+ *
  * @param buffer non-null buffer handle with an active open transaction
  * @param spec replacement offset, delete length, and inserted text
  * @return execution status and snapped actual offset and delete length
@@ -669,9 +672,13 @@ void buffer_mark_saved(Buffer* buffer) {
         .delete_length = spec.delete_length,
         .text = spec.text,
     };
+    u64 records = change_set_count(buffer->open_changes);
+    ExecStatus status = change_set_reserve(buffer->open_changes, records + 1U);
+    if (status != STATUS_OK) {
+        return (BufferReplaceResult){ .status = status };
+    }
     PieceSpan snapped = { 0 };
-    ExecStatus status =
-        piece_tree_replace(&buffer->pieces, &buffer->active_root, replace_spec, &snapped);
+    status = piece_tree_replace(&buffer->pieces, &buffer->active_root, replace_spec, &snapped);
     if (status != STATUS_OK) {
         return (BufferReplaceResult){ .status = status };
     }
