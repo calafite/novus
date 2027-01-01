@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -146,6 +146,22 @@ typedef enum : u8 {
  * @return success on completion, or a completion or undo commit error.
  */
 [[nodiscard]] ExecStatus editor_tick(Workspace* workspace, u64 now_ns);
+
+/**
+ * turn running out of memory into an error message so the editor stays open with its text.
+ *
+ * the work that failed is dropped; every other error still reaches the caller.
+ *
+ * @param workspace active workspace, must not be null.
+ * @param status status returned by the work that just ran.
+ * @param out_changed flag set to true when the message was posted, must not be null.
+ * @return success when memory ran out, otherwise the status unchanged.
+ */
+[[nodiscard]] ExecStatus editor_absorb_oom(
+    Workspace* workspace,
+    ExecStatus status,
+    bool* out_changed
+);
 
 /**
  * compute milliseconds until the next completion tick or insert-mode idle

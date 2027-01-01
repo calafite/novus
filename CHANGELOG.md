@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could be left unsorted, which broke the next edit.
 - A search, a shell filter or a project search that runs out of memory partway now stops. It used to stay
   active and fail again on every following step.
+- Running out of memory on a key, a paste, a redraw or background work no longer closes the editor and loses
+  unsaved work. It shows "out of memory" and stays open, so the text can still be saved.
 
 ### Changed
 

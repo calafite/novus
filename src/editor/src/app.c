@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-26
- * modified: 2026-12-30
+ * modified: 2027-01-01
  */
 #include "editor/app.h"
 
@@ -119,19 +119,24 @@ typedef struct {
  * incomplete escape prefix remains in the parser.
  *
  * @param app active application state, must not be null.
+ * @param needs_render dirty flag set when an event ran out of memory.
  * @return success on completion, or the first parser or editor dispatch error.
  */
-[[nodiscard]] static ExecStatus drain_events(App* app) {
+[[nodiscard]] static ExecStatus drain_events(App* app, bool* needs_render) {
     assert(app != nullptr);
+    assert(needs_render != nullptr);
 
     while (true) {
         InputEvent event = { 0 };
         bool has_event = false;
-        TRY(input_parser_next(app->parser, &event, &has_event));
+        const ExecStatus parsed = input_parser_next(app->parser, &event, &has_event);
+        TRY(editor_absorb_oom(app->ws, parsed, needs_render));
         if (!has_event) {
             break;
         }
-        TRY(editor_handle_event(app->ws, &event, host_now_ns(app), app->frame));
+        const ExecStatus handled =
+            editor_handle_event(app->ws, &event, host_now_ns(app), app->frame);
+        TRY(editor_absorb_oom(app->ws, handled, needs_render));
         if (ws_quit_requested(app->ws)) {
             return STATUS_OK;
         }
@@ -159,11 +164,8 @@ typedef struct {
     assert(app != nullptr);
     assert(needs_render != nullptr);
 
-    if (app->esc_deadline_ns == 0U) {
-        return STATUS_OK;
-    }
     const u64 now_ns = host_now_ns(app);
-    if (now_ns < app->esc_deadline_ns) {
+    if (app->esc_deadline_ns == 0U || now_ns < app->esc_deadline_ns) {
         return STATUS_OK;
     }
 
@@ -175,7 +177,8 @@ typedef struct {
         return STATUS_OK;
     }
     *needs_render = true;
-    return editor_handle_event(app->ws, &event, now_ns, app->frame);
+    const ExecStatus status = editor_handle_event(app->ws, &event, now_ns, app->frame);
+    return editor_absorb_oom(app->ws, status, needs_render);
 }
 
 /**
@@ -190,10 +193,7 @@ typedef struct {
     if (first_ms < 0) {
         return second_ms;
     }
-    if (second_ms < 0) {
-        return first_ms;
-    }
-    if (first_ms < second_ms) {
+    if (second_ms < 0 || first_ms < second_ms) {
         return first_ms;
     }
     return second_ms;
@@ -426,45 +426,33 @@ typedef struct {
     assert(entries != nullptr);
     assert(needs_render != nullptr);
 
-    if (editor_has_filter(app->ws)) {
-        bool changed = false;
-        const ExecStatus status = editor_handle_poll(app->ws, entries, filter_count, &changed);
+    Workspace* workspace = app->ws;
+    bool changed = false;
+    if (editor_has_filter(workspace)) {
+        const ExecStatus status = editor_handle_poll(workspace, entries, filter_count, &changed);
         *needs_render = *needs_render || changed;
-        if (status != STATUS_OK) {
-            return status;
-        }
+        TRY(editor_absorb_oom(workspace, status, needs_render));
     }
-    if (ginst_has_active(app->ws)) {
-        bool changed = false;
-        const ExecStatus status = ginst_handle_poll(app->ws, app->frame, &changed);
+    if (ginst_has_active(workspace)) {
+        const ExecStatus status = ginst_handle_poll(workspace, app->frame, &changed);
         *needs_render = *needs_render || changed;
-        if (status != STATUS_OK) {
-            return status;
-        }
+        TRY(editor_absorb_oom(workspace, status, needs_render));
     }
-    Lsp* lsp = ws_lsp(app->ws);
+    Lsp* lsp = ws_lsp(workspace);
     if (lsp_has_servers(lsp)) {
-        bool changed = false;
         const ExecStatus status = lsp_handle_poll(lsp, &changed);
         *needs_render = *needs_render || changed;
-        if (status != STATUS_OK) {
-            return status;
-        }
+        TRY(editor_absorb_oom(workspace, status, needs_render));
     }
-    bool signs_changed = false;
-    ExecStatus status = gsigns_service(app->ws, app->frame, host_now_ns(app), &signs_changed);
-    *needs_render = *needs_render || signs_changed;
-    if (status != STATUS_OK) {
-        return status;
-    }
+    ExecStatus status = gsigns_service(workspace, app->frame, host_now_ns(app), &changed);
+    *needs_render = *needs_render || changed;
+    TRY(editor_absorb_oom(workspace, status, needs_render));
     if (ws_format_idle(app->ws)) {
         return STATUS_OK;
     }
     status = config_format_service(config_bridge_port(app->ws), app->frame, host_now_ns(app));
-    if (ws_format_idle(app->ws)) {
-        *needs_render = true;
-    }
-    return status;
+    *needs_render = *needs_render || ws_format_idle(workspace);
+    return editor_absorb_oom(workspace, status, needs_render);
 }
 
 /**
@@ -487,8 +475,9 @@ typedef struct {
     if ((flags & TTY_POLL_INPUT) != 0U) {
         app->esc_deadline_ns = 0U;
         *needs_render = true;
-        TRY(app->host.io.read_input(app->host.context, app->parser));
-        TRY(drain_events(app));
+        const ExecStatus status = app->host.io.read_input(app->host.context, app->parser);
+        TRY(editor_absorb_oom(app->ws, status, needs_render));
+        TRY(drain_events(app, needs_render));
     }
     TRY(flush_pending_esc(app, needs_render));
     if ((flags & TTY_POLL_TIMEOUT) == 0U) {
@@ -496,7 +485,8 @@ typedef struct {
     }
     const bool was_open = ws_focused_group_open(app->ws);
     const bool was_popup = ws_comp_open(app->ws);
-    TRY(editor_tick(app->ws, host_now_ns(app)));
+    const ExecStatus ticked = editor_tick(app->ws, host_now_ns(app));
+    TRY(editor_absorb_oom(app->ws, ticked, needs_render));
     const bool closed_group = was_open && !ws_focused_group_open(app->ws);
     if (closed_group || was_popup != ws_comp_open(app->ws)) {
         *needs_render = true;
@@ -517,22 +507,27 @@ typedef struct {
 
     if (editor_has_jobs(app->ws)) {
         *needs_render = true;
-        TRY(editor_run_jobs(app->ws, host_now_ns(app), DEFAULT_STEP_BUDGET_NS));
+        const ExecStatus status =
+            editor_run_jobs(app->ws, host_now_ns(app), DEFAULT_STEP_BUDGET_NS);
+        TRY(editor_absorb_oom(app->ws, status, needs_render));
     }
     if (editor_has_syntax_work(app->ws)) {
         *needs_render = true;
-        TRY(editor_run_syntax(app->ws, host_now_ns(app), DEFAULT_STEP_BUDGET_NS));
+        const ExecStatus status =
+            editor_run_syntax(app->ws, host_now_ns(app), DEFAULT_STEP_BUDGET_NS);
+        TRY(editor_absorb_oom(app->ws, status, needs_render));
     }
-    if (scheduler_has_active(app->sched)) {
-        if (scheduler_run_tick(app->sched, DEFAULT_STEP_BUDGET_NS) > 0U) {
-            *needs_render = true;
-        }
+    const bool has_tasks = scheduler_has_active(app->sched);
+    if (has_tasks && scheduler_run_tick(app->sched, DEFAULT_STEP_BUDGET_NS) > 0U) {
+        *needs_render = true;
     }
     return STATUS_OK;
 }
 
 /**
  * run the main interactive editor loop until quit is requested or error occurs.
+ *
+ * once the first frame is shown, a frame that runs out of memory is drawn again on the next turn.
  *
  * @param app fully initialized application state, must not be null.
  * @return success on normal quit, or the first unrecoverable runtime error.
@@ -541,13 +536,18 @@ typedef struct {
     assert(app != nullptr);
 
     bool needs_render = true;
-    ExecStatus status = drain_events(app);
+    bool has_frame = false;
+    ExecStatus status = drain_events(app, &needs_render);
     while (status == STATUS_OK && !ws_quit_requested(app->ws)) {
         arena_reset(app->frame);
         status = present_frame(app, &needs_render);
+        if (has_frame) {
+            status = editor_absorb_oom(app->ws, status, &needs_render);
+        }
         if (status != STATUS_OK) {
             break;
         }
+        has_frame = true;
         PollEntry entries[APP_POLL_CAP];
         u32 filter_count = 0U;
         const u32 poll_count = collect_descriptors(app, entries, &filter_count);
