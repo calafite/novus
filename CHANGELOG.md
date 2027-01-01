@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A plugin that sets `cursor=` or `set_selections` to an offset inside a character now gets the start of
   that character. Typing there used to split it into invalid bytes.
 - Moving up or down after a plugin moved the cursor starts from the new column instead of the old one.
+- The report `:lsp-info` opens no longer counts as an unsaved buffer.
 
 ### Changed
 
