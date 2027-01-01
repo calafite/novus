@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -40,7 +40,8 @@ typedef struct {
  *
  * replace swaps each range for its text, while insert-before and insert-after leave original
  * bytes intact. text i comes from texts.items[i] when texts.count equals the selection count,
- * from texts.items[0] when texts.count is 1, and is empty when texts.count is 0.
+ * from texts.items[0] when texts.count is 1, and is empty when texts.count is 0. when the sweep
+ * stops early, every selection still follows the edits that were made.
  *
  * @param buffer non-null buffer with an open edit group
  * @param set non-null normalized selection set updated and re-normalized in place

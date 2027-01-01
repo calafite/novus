@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #include "selection/edit.h"
 
@@ -115,19 +115,22 @@ typedef struct {
 }
 
 /**
- * move the selections of applied edits to their landing positions.
+ * move the selections of applied edits to their landing positions, and the selections after them by
+ * the same number of bytes as their text.
  *
- * @param items selections updated in place
+ * @param set selections updated in place
  * @param spec edit operation and landing policy
  * @param applied edits rewritten with their actual spans
  * @param count number of applied edits
  */
 static void land_all(
-    Selection* items,
+    SelectionSet* set,
     SelEditSpec spec,
     const BufferReplaceSpec* applied,
     u64 count
 ) {
+    Selection* items = sel_set_items_mut(set);
+    const u64 total = sel_set_count(set);
     SweepDelta delta = { 0 };
     for (u64 index = 0U; index < count; index += 1U) {
         const LandInput input = {
@@ -141,12 +144,17 @@ static void land_all(
         delta.inserted_bytes += applied[index].text.len;
         delta.deleted_bytes += applied[index].delete_length;
     }
+    for (u64 index = count; index < total; index += 1U) {
+        items[index].anchor = shifted(items[index].anchor, delta);
+        items[index].head = shifted(items[index].head, delta);
+    }
 }
 
 /**
  * apply an edit specification across every selection inside an open undo group.
  *
- * the whole sweep reaches the buffer as one batch.
+ * the whole sweep reaches the buffer as one batch. when the batch stops early, every selection
+ * still follows the edits that were made.
  *
  * @param buffer non-null buffer with an open edit group
  * @param set non-null normalized selection set updated and re-normalized in place
@@ -185,16 +193,17 @@ static void land_all(
         }
         edits = reinterpret_cast(BufferReplaceSpec*, byte_buffer_mutable_data(storage));
     }
-    Selection* items = sel_set_items_mut(set);
+    const Selection* items = sel_set_items(set);
     for (u64 index = 0U; index < count; index += 1U) {
         edits[index] = planned(spec.kind, items[index], text_for_index(texts, index));
     }
     const BufferBatch batch = { .edits = edits, .count = count, .changes = out_changes };
     const BufferBatchResult result = buffer_edit_batch(buffer, batch);
-    land_all(items, spec, edits, result.applied);
+    land_all(set, spec, edits, result.applied);
     byte_buffer_destroy(storage);
+    const ExecStatus normalized = sel_set_normalize(set);
     TRY(result.status);
-    return sel_set_normalize(set);
+    return normalized;
 }
 
 /**

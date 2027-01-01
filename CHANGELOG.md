@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reverting a git hunk in a file with CRLF line endings or a byte order mark no longer adds stray carriage
   returns or a second mark to the text.
 - Accepting a completion or snippet when memory runs out no longer leaves the cursors inside the wrong text.
+- Typing or deleting at several cursors keeps every cursor in its place when memory runs out partway.
 
 ### Changed
 

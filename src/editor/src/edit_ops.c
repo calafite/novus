@@ -375,10 +375,11 @@ void ed_report_dirty(EditCtx* context, bool was_dirty) {
     assert(context != nullptr);
 
     const ExecStatus status = ed_sweep_other(context, context->view->sel, spec, texts, text_count);
+    const ExecStatus finished = ed_changes_finish(context, false, ASSOC_AFTER);
     if (status != STATUS_OK) {
         return status;
     }
-    return ed_changes_finish(context, false, ASSOC_AFTER);
+    return finished;
 }
 
 /**
