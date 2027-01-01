@@ -488,6 +488,7 @@ void buffer_mark_saved(Buffer* buffer);
  * commit the open edit transaction into the undo tree and notify observers.
  *
  * releases temporary piece nodes without adding an undo node when net changes are empty.
+ * a compaction that runs out of memory is left for a later commit, since the edit is in place.
  *
  * @param buffer non-null buffer handle with an active open transaction
  * @param post_selection encoded selection bytes captured after editing

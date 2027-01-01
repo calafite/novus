@@ -438,7 +438,7 @@ static void test_oom_replace(void) {
 }
 
 /**
- * apply edits that each run out of memory at one point.
+ * apply edits that each run out of memory at one point, with an undo limit that compacts pieces.
  *
  * @param fault initialized fault allocator the buffer uses
  * @param fail_point allocations each edit may make before one fails
@@ -447,6 +447,8 @@ static void test_oom_replace(void) {
 static u64 run_apply_cycle(FaultAllocator* fault, u64 fail_point) {
     Buffer* buffer = nullptr;
     TEST_ASSERT(buffer_create_empty(fault_allocator_iface(fault), &buffer) == STATUS_OK);
+    TEST_ASSERT(buffer_cap_undo(buffer, 2U) == STATUS_OK);
+    TEST_ASSERT(buffer_compact_pieces(buffer) == STATUS_OK);
     u64 failed = 0;
     u64 length = 0;
     for (u64 index = 0; index < APPLY_EDITS; index += 1U) {

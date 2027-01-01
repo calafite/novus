@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prompt used to leave Normal mode with an empty selection.
 - Running out of memory while a report such as `:messages` is written no longer makes the next edit of that
   buffer abort the editor.
+- With `undo_limit` set, an edit that was already made is no longer reported as failed when the clean-up after
+  it runs out of memory. Highlighting and language servers were not told about that edit.
 
 ### Changed
 
