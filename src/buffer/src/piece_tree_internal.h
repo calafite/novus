@@ -110,6 +110,15 @@ PieceNode* piece_tree_get_node(PieceTree* tree, NodeId id);
 const PieceNode* piece_tree_node_const(const PieceTree* tree, NodeId id);
 
 /**
+ * return the height of a subtree, or zero for NODE_NULL.
+ *
+ * @param tree non-null piece tree
+ * @param id subtree root identifier
+ * @return subtree height
+ */
+u8 piece_tree_node_height(const PieceTree* tree, NodeId id);
+
+/**
  * return the byte count of a subtree, or zero for NODE_NULL.
  *
  * @param tree non-null piece tree

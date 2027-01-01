@@ -457,6 +457,8 @@ void buffer_mark_saved(Buffer* buffer);
 /**
  * replace a byte range within the currently open edit transaction.
  *
+ * on failure the text and the open changes are as they were before the call.
+ *
  * @param buffer non-null buffer handle with an active open transaction
  * @param spec replacement offset, delete length, and inserted text
  * @return execution status and snapped actual offset and delete length
@@ -472,10 +474,8 @@ void buffer_mark_saved(Buffer* buffer);
  * applied edit is rewritten in place with its actual offset and delete length at the moment it
  * applied.
  *
- * on failure the first applied edits, possibly none, are in the text and in both change sets. the
- * edit that failed may also be half applied, its range deleted and its text not inserted, in which
- * case the text no longer matches the change sets. the caller must abort the group to recover,
- * which needs a transaction opened with buffer_edit_begin and ended with buffer_edit_abort.
+ * on failure the first applied edits, possibly none, are in the text and in both change sets, and
+ * the later ones are in neither.
  *
  * @param buffer non-null buffer handle with an active open transaction
  * @param batch edits to apply, and an optional change set replaced by this batch's records in

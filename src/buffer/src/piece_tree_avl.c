@@ -73,7 +73,7 @@ const PieceNode* piece_tree_node_const(const PieceTree* tree, NodeId id) {
  * @param id subtree root identifier
  * @return subtree height
  */
-static u8 node_height(const PieceTree* tree, NodeId id) {
+u8 piece_tree_node_height(const PieceTree* tree, NodeId id) {
     if (node_id_is_null(id)) {
         return 0;
     }
@@ -205,8 +205,8 @@ static u8 max_u8(u8 left, u8 right) {
  */
 void piece_tree_refresh_node(PieceTree* tree, NodeId id) {
     PieceNode* node = piece_tree_get_node(tree, id);
-    u8 left_h = node_height(tree, node->left);
-    u8 right_h = node_height(tree, node->right);
+    u8 left_h = piece_tree_node_height(tree, node->left);
+    u8 right_h = piece_tree_node_height(tree, node->right);
     u64 left_b = piece_tree_node_bytes(tree, node->left);
     u64 right_b = piece_tree_node_bytes(tree, node->right);
     u64 left_l = piece_tree_node_lines(tree, node->left);
@@ -298,7 +298,7 @@ static ExecStatus rebalance_left(PieceTree* tree, NodeId node, u32 generation, N
     TRY(piece_tree_ensure_mutable(tree, left_child, generation, &pivot));
     NodeId pivot_left = piece_tree_node_const(tree, pivot)->left;
     NodeId pivot_right = piece_tree_node_const(tree, pivot)->right;
-    if (node_height(tree, pivot_left) < node_height(tree, pivot_right)) {
+    if (piece_tree_node_height(tree, pivot_left) < piece_tree_node_height(tree, pivot_right)) {
         NodeId inner = NODE_NULL;
         TRY(piece_tree_ensure_mutable(tree, pivot_right, generation, &inner));
         NodeId inner_left = piece_tree_node_const(tree, inner)->left;
@@ -336,7 +336,7 @@ static ExecStatus rebalance_right(PieceTree* tree, NodeId node, u32 generation, 
     TRY(piece_tree_ensure_mutable(tree, right_child, generation, &pivot));
     NodeId pivot_left = piece_tree_node_const(tree, pivot)->left;
     NodeId pivot_right = piece_tree_node_const(tree, pivot)->right;
-    if (node_height(tree, pivot_right) < node_height(tree, pivot_left)) {
+    if (piece_tree_node_height(tree, pivot_right) < piece_tree_node_height(tree, pivot_left)) {
         NodeId inner = NODE_NULL;
         TRY(piece_tree_ensure_mutable(tree, pivot_left, generation, &inner));
         NodeId inner_left = piece_tree_node_const(tree, inner)->left;
@@ -373,8 +373,8 @@ static ExecStatus rebalance_node(PieceTree* tree, NodeId node, u32 generation, N
     assert(piece_tree_node_const(tree, node)->gen_stamp == generation);
     NodeId left = piece_tree_node_const(tree, node)->left;
     NodeId right = piece_tree_node_const(tree, node)->right;
-    i32 left_h = static_cast(i32, node_height(tree, left));
-    i32 right_h = static_cast(i32, node_height(tree, right));
+    i32 left_h = static_cast(i32, piece_tree_node_height(tree, left));
+    i32 right_h = static_cast(i32, piece_tree_node_height(tree, right));
     if (left_h > right_h + 1) {
         return rebalance_left(tree, node, generation, out_node);
     }
@@ -401,16 +401,16 @@ static ExecStatus avl_join_spine(
     bool descend_right,
     NodeId* out_root
 ) {
-    u8 target_h = node_height(tree, spec.right);
+    u8 target_h = piece_tree_node_height(tree, spec.right);
     NodeId scan = spec.left;
     if (!descend_right) {
-        target_h = node_height(tree, spec.left);
+        target_h = piece_tree_node_height(tree, spec.left);
         scan = spec.right;
     }
     u8 limit_h = narrow_u8(static_cast(u32, target_h) + 1U);
     NodeId path[AVL_MAX_DEPTH] = { 0 };
     u32 depth = 0;
-    while (node_height(tree, scan) > limit_h) {
+    while (piece_tree_node_height(tree, scan) > limit_h) {
         assert(depth < AVL_MAX_DEPTH);
         TRY(piece_tree_ensure_mutable(tree, scan, spec.generation, &scan));
         path[depth] = scan;
@@ -456,8 +456,8 @@ static ExecStatus avl_join_spine(
 static ExecStatus avl_join_pivot(PieceTree* tree, JoinPivotSpec spec, NodeId* out_root) {
     assert(!node_id_is_null(spec.pivot));
     assert(piece_tree_node_const(tree, spec.pivot)->gen_stamp == spec.generation);
-    u8 left_h = node_height(tree, spec.left);
-    u8 right_h = node_height(tree, spec.right);
+    u8 left_h = piece_tree_node_height(tree, spec.left);
+    u8 right_h = piece_tree_node_height(tree, spec.right);
     if (left_h > narrow_u8(static_cast(u32, right_h) + 1U)) {
         return avl_join_spine(tree, spec, true, out_root);
     }
@@ -898,8 +898,8 @@ void piece_tree_verify_invariants(const PieceTree* tree, NodeId root) {
         assert(slice.len == node->piece_len);
         assert(node->piece_lines == piece_tree_count_lf(slice));
 
-        u8 left_h = node_height(tree, node->left);
-        u8 right_h = node_height(tree, node->right);
+        u8 left_h = piece_tree_node_height(tree, node->left);
+        u8 right_h = piece_tree_node_height(tree, node->right);
         [[maybe_unused]] u8 expected_h = narrow_u8(static_cast(u32, max_u8(left_h, right_h)) + 1U);
         assert(node->height == expected_h);
         assert(left_h <= right_h + 1U && right_h <= left_h + 1U);

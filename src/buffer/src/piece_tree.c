@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "piece_tree_internal.h"
 
@@ -17,6 +17,8 @@
 #include <assert.h>
 
 static constexpr u64 LF_SEARCH_TAIL = 4096;
+static constexpr u32 EDIT_NODES_PER_LEVEL = 26;
+static constexpr u32 EDIT_NODES_CUT = 2;
 
 typedef struct {
     NodeId root;
@@ -431,6 +433,45 @@ cleanup:
 }
 
 /**
+ * build the inserted text and reserve every node the edit can allocate, before changing the tree.
+ *
+ * the open generation changes its own nodes in place, so an edit that failed halfway would leave a
+ * broken tree. with the nodes reserved nothing after this call can fail.
+ *
+ * let h be one more than the taller of the two trees. a split copies at most h path nodes, and
+ * descends at most h levels on either side to join the pieces again, copying three nodes a level,
+ * plus one node for the piece it cuts: 7h + 1. a join copies three nodes a level to take out its
+ * pivot and three a level to descend: 6h. an edit makes at most two of each.
+ *
+ * @param tree non-null piece tree
+ * @param root current root identifier
+ * @param generation active write generation
+ * @param text text bytes to insert, possibly empty
+ * @param out_mid non-null output receiving the subtree holding text
+ * @return execution status; STATUS_OK on success, or an overflow or allocation failure status that
+ * leaves the tree unchanged
+ */
+static ExecStatus prepare_edit(
+    PieceTree* tree,
+    NodeId root,
+    u32 generation,
+    ByteSlice text,
+    NodeId* out_mid
+) {
+    NodeId mid = NODE_NULL;
+    TRY(build_add_pieces_tree(tree, generation, text, &mid));
+    u32 tallest = max_u32(piece_tree_node_height(tree, root), piece_tree_node_height(tree, mid));
+    ExecStatus status =
+        slab_reserve(tree->nodes, (EDIT_NODES_PER_LEVEL * (tallest + 1U)) + EDIT_NODES_CUT);
+    if (status != STATUS_OK) {
+        piece_tree_release_open(tree, mid, generation);
+        return status;
+    }
+    *out_mid = mid;
+    return STATUS_OK;
+}
+
+/**
  * insert text at an already snapped byte offset in the active generation.
  *
  * @param tree non-null piece tree
@@ -446,7 +487,7 @@ static ExecStatus insert_at_snapped(PieceTree* tree, NodeId* root, PieceInsertSp
         return STATUS_OK;
     }
     NodeId mid = NODE_NULL;
-    TRY(build_add_pieces_tree(tree, spec.generation, spec.text, &mid));
+    TRY(prepare_edit(tree, *root, spec.generation, spec.text, &mid));
     SplitSpec split_spec = {
         .root = *root,
         .generation = spec.generation,
@@ -577,6 +618,8 @@ static ExecStatus split_delete_span(
         .generation = spec.generation,
         .span = snapped,
     };
+    NodeId empty = NODE_NULL;
+    TRY(prepare_edit(tree, *root, spec.generation, slice_empty(), &empty));
     NodeId left = NODE_NULL;
     NodeId right = NODE_NULL;
     TRY(split_delete_span(tree, del_spec, &left, &right));
@@ -620,14 +663,11 @@ static ExecStatus split_delete_span(
         .generation = spec.generation,
         .span = snapped,
     };
+    NodeId mid = NODE_NULL;
+    TRY(prepare_edit(tree, *root, spec.generation, spec.text, &mid));
     NodeId left = NODE_NULL;
     NodeId right = NODE_NULL;
     TRY(split_delete_span(tree, del_spec, &left, &right));
-    if (spec.text.len == 0) {
-        return piece_tree_avl_join(tree, left, right, spec.generation, root);
-    }
-    NodeId mid = NODE_NULL;
-    TRY(build_add_pieces_tree(tree, spec.generation, spec.text, &mid));
     NodeId left_mid = NODE_NULL;
     TRY(piece_tree_avl_join(tree, left, mid, spec.generation, &left_mid));
     return piece_tree_avl_join(tree, left_mid, right, spec.generation, root);
