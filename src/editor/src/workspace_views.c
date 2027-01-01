@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-31
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #include "workspace_internal.h"
 #include "ws_bus.h"
@@ -36,6 +36,7 @@
 #include "tree.h"
 #include "words.h"
 #include "lsp/host.h"
+#include "selection/geometry.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
 #include "term/layout.h"
@@ -114,37 +115,24 @@ void ws_emit_focus(Workspace* workspace) {
 
 /**
  * bind a buffer to a view and reset selection and scroll anchor, without reporting a focus change.
+ * the view keeps its storage, which always holds at least one cursor, so this needs no memory.
  *
  * @param workspace non-null workspace handle.
  * @param view target view identifier.
  * @param buffer live buffer identifier to bind.
- * @return success status STATUS_OK, or an allocation error.
+ * @return success status STATUS_OK, or an error reading the text, which leaves the cursor at zero.
  */
 [[nodiscard]] ExecStatus ws_rebind_view(Workspace* workspace, ViewId view, BufferId buffer) {
     assert(workspace != nullptr);
     assert(!ws_slot_mut(workspace, ws_view(workspace, view)->buffer)->group_open);
-    SelectionSet* fresh = nullptr;
-    GoalCols goals = { 0 };
-    goal_cols_init(&goals, workspace->allocator);
     job_cancel_view(workspace, view);
     filter_view_gone(workspace, view);
-    ExecStatus status =
-        session_fresh_sel(workspace->allocator, ws_slot_mut(workspace, buffer)->buf, &fresh);
-    if (status == STATUS_OK) {
-        status = goal_cols_reset(&goals, 1);
-    }
-    if (status != STATUS_OK) {
-        sel_set_destroy(fresh);
-        goal_cols_destroy(&goals);
-        return status;
-    }
     View* target = ws_view(workspace, view);
-    sel_set_destroy(target->sel);
-    goal_cols_destroy(&target->goals);
-    target->sel = fresh;
-    target->goals = goals;
-    target->buffer = buffer;
     BufferSlot* slot = ws_slot_mut(workspace, buffer);
+    TRY(sel_set_assign_single(target->sel, sel_point(0U)));
+    TRY(goal_cols_reset(&target->goals, 1U));
+    TRY(sel_collapse_cursor(slot->buf, target->sel));
+    target->buffer = buffer;
     target->cfg.tabstop = ws_buffer_layout(workspace, slot).tabstop;
     target->anchor = (ScrollAnchor){ 0 };
     target->ast_hist.len = 0U;

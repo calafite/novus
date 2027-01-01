@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #include "session.h"
 
@@ -503,7 +503,7 @@ void session_view_teardown(View* view) {
  * @param out_set non-null output receiving the created selection set.
  * @return success status STATUS_OK, or an allocation error.
  */
-[[nodiscard]] ExecStatus session_fresh_sel(
+[[nodiscard]] static ExecStatus session_fresh_sel(
     Allocator allocator,
     const Buffer* buffer,
     SelectionSet** out_set

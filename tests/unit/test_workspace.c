@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-25
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -22,6 +22,8 @@
 
 #include <stdio.h>
 #include <string.h>
+
+constexpr u64 RELOAD_OOM_POINTS = 4096U;
 
 typedef struct {
     Arena* scratch;
@@ -1121,6 +1123,52 @@ static void test_resolve_path_oom(void) {
     temp_cleanup(&fixture, nullptr, 0U);
 }
 
+/** checks a reload that runs out of memory keeps every cursor inside the text. */
+static void test_reload_oom(void) {
+    Tmp fixture = { 0 };
+    temp_init(&fixture);
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Fx fx = { .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+    const WsOpenSpec spec = { .rows = FX_ROWS, .cols = FX_COLS };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), fx.frame, spec, &fx.ws) == STATUS_OK);
+    temp_write(&fixture, "a.txt", "one two three\n");
+    BufferId id = BUFFER_NULL;
+    const ByteSlice path = temp_path(&fixture, "a.txt");
+    TEST_ASSERT(ws_open_file(fx.ws, fixture.scratch, path, &id) == STATUS_OK);
+    TEST_ASSERT(ws_bind_buffer(fx.ws, ws_next_view(fx.ws, VIEW_NULL), id) == STATUS_OK);
+    keys(&fx, ":vs<CR>");
+
+    u64 failures = 1U;
+    for (u64 point = 0U; failures > 0U; point += 1U) {
+        TEST_ASSERT(point < RELOAD_OOM_POINTS);
+        temp_write(&fixture, "a.txt", "one two three\n");
+        TEST_ASSERT(ws_reload_buffer(fx.ws, id, fixture.scratch, true) == STATUS_OK);
+        for (ViewId view = ws_next_view(fx.ws, VIEW_NULL); !view_id_is_null(view);
+             view = ws_next_view(fx.ws, view)) {
+            TEST_ASSERT(buffer_id_eq(ws_view_const(fx.ws, view)->buffer, id));
+            SelectionSet* set = ws_view(fx.ws, view)->sel;
+            TEST_ASSERT(sel_set_assign_single(set, sel_point(10U)) == STATUS_OK);
+        }
+        temp_write(&fixture, "a.txt", "x\n");
+        fault_allocator_reset_stats(&fault);
+        fault_allocator_arm(&fault, point);
+        const ExecStatus status = ws_reload_buffer(fx.ws, id, fixture.scratch, true);
+        fault_allocator_disarm(&fault);
+        failures = fault.total_failures;
+        TEST_ASSERT(status == STATUS_OK || failures > 0U);
+        const u64 total = buffer_total_bytes(ws_buffer_const(fx.ws, id)->buf);
+        for (ViewId view = ws_next_view(fx.ws, VIEW_NULL); !view_id_is_null(view);
+             view = ws_next_view(fx.ws, view)) {
+            TEST_ASSERT(sel_set_primary(ws_view_const(fx.ws, view)->sel).head <= total);
+        }
+    }
+    fx_destroy(&fx);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+    temp_cleanup(&fixture, (const char*[]){ "a.txt" }, 1U);
+}
+
 /** checks opening a go file resolves its language without a syntax override. */
 static void test_go_detection(void) {
     Tmp fixture = { 0 };
@@ -1203,6 +1251,7 @@ int main(void) {
         { "quit_check_counts_every_buffer", test_quit_dirty },
         { "snippet_registry_lifecycle", test_snippet_lifecycle },
         { "resolve_path_oom", test_resolve_path_oom },
+        { "reload_oom", test_reload_oom },
     };
     test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;
