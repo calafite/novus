@@ -2024,6 +2024,21 @@ static void test_tree_paste(void) {
 }
 
 /**
+ * verify a prompt opened in Insert mode ends the insert, leaving a selection Normal mode allows.
+ */
+static void test_prompt_ends_insert(void) {
+    Fx fx;
+    limited_fx(&fx);
+    ws_resize(fx.ws, 24U, 80U);
+    keys(&fx, "iab");
+    ruby_ok(&fx, "Novus.exec('tree')");
+    keys(&fx, ":<Esc><Esc>");
+    TEST_ASSERT(fx.ws->modal.mode == MODE_NORMAL && !fx.ws->tree.focused);
+    FX_SELS(&fx, fwd(1, 2));
+    fx_destroy(&fx);
+}
+
+/**
  * every test in this file, by reported name.
  */
 static const TestCase CASES[] = {
@@ -2097,6 +2112,7 @@ static const TestCase CASES[] = {
     { "hook_tab_click", test_hook_tab_click },
     { "hook_substitute", test_hook_substitute },
     { "tree_paste", test_tree_paste },
+    { "prompt_ends_insert", test_prompt_ends_insert },
 };
 
 /**

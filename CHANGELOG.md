@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   substitution halfway.
 - Text pasted while the file tree has the keyboard no longer goes into the buffer. It did when a plugin opened
   the tree in Insert mode.
+- Opening a prompt from the file tree while the editor is in Insert mode now ends the insert. Cancelling the
+  prompt used to leave Normal mode with an empty selection.
 
 ### Changed
 
