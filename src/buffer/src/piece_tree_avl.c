@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "piece_tree_internal.h"
 
@@ -159,6 +159,28 @@ u32 piece_tree_count_lf(ByteSlice slice) {
         offset += found + 1U;
     }
     return lines;
+}
+
+/**
+ * count the LF bytes of one fragment of a piece whose own total is already known.
+ *
+ * scans the fragment or the bytes around it, whichever is shorter.
+ *
+ * @param piece all bytes of the piece
+ * @param piece_lines LF count of the whole piece
+ * @param span fragment offset and length inside the piece
+ * @return number of LF bytes inside the fragment
+ */
+u32 piece_tree_span_lines(ByteSlice piece, u32 piece_lines, PieceSpan span) {
+    assert(span.offset <= piece.len && span.length <= piece.len - span.offset);
+    u64 end = span.offset + span.length;
+    if (span.length <= piece.len / 2U) {
+        return piece_tree_count_lf(slice_sub(piece, span.offset, end));
+    }
+    u32 before = piece_tree_count_lf(slice_take(piece, span.offset));
+    u32 after = piece_tree_count_lf(slice_sub(piece, end, piece.len));
+    assert(before + after <= piece_lines);
+    return piece_lines - before - after;
 }
 
 /**
@@ -577,14 +599,13 @@ static ExecStatus split_piece_middle(
     u8 source_kind = orig_node->source_kind;
     u64 src_offset = orig_node->src_offset;
     u32 orig_len = orig_node->piece_len;
+    u32 orig_lines = orig_node->piece_lines;
     NodeId orig_left = orig_node->left;
     NodeId orig_right = orig_node->right;
-    ByteSlice left_slice = slice_for_piece(tree, source_kind, src_offset, split_offset);
-    ByteSlice right_slice = slice_for_piece(
-        tree, source_kind, src_offset + static_cast(u64, split_offset), orig_len - split_offset
-    );
-    u32 left_lines = piece_tree_count_lf(left_slice);
-    u32 right_lines = piece_tree_count_lf(right_slice);
+    ByteSlice whole = slice_for_piece(tree, source_kind, src_offset, orig_len);
+    PieceSpan head = { .offset = 0, .length = split_offset };
+    u32 left_lines = piece_tree_span_lines(whole, orig_lines, head);
+    u32 right_lines = orig_lines - left_lines;
     NodeAllocSpec right_spec = {
         .source_kind = source_kind,
         .src_offset = src_offset + static_cast(u64, split_offset),

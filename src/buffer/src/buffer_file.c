@@ -32,6 +32,7 @@ static bool has_bom(ByteSlice text) {
 /**
  * infer whether a raw file slice predominantly uses CRLF line endings.
  *
+ * jumps from one LF to the next with the library byte search instead of testing every byte.
  * ties break in favor of the first line ending observed.
  *
  * @param text raw loaded file bytes
@@ -40,25 +41,53 @@ static bool has_bom(ByteSlice text) {
 static bool prefers_crlf(ByteSlice text) {
     u64 crlf_count = 0;
     u64 bare_count = 0;
-    i32 first_kind = -1;
-    for (u64 index = 0; index < text.len; index += 1U) {
-        if (text.ptr[index] != '\n') {
-            continue;
+    bool crlf_first = false;
+    u64 scan = 0;
+    u64 offset = 0;
+    while (slice_find_byte(slice_drop(text, scan), '\n', &offset)) {
+        u64 index = scan + offset;
+        bool is_crlf = index > 0U && text.ptr[index - 1U] == '\r';
+        if (crlf_count + bare_count == 0U) {
+            crlf_first = is_crlf;
         }
-        bool is_crlf = index > 0 && text.ptr[index - 1U] == '\r';
         if (is_crlf) {
             crlf_count += 1U;
-            if (first_kind < 0) {
-                first_kind = 1;
-            }
         } else {
             bare_count += 1U;
-            if (first_kind < 0) {
-                first_kind = 0;
-            }
+        }
+        scan = index + 1U;
+    }
+    return crlf_count > bare_count || (crlf_count == bare_count && crlf_first);
+}
+
+/**
+ * copy text to target while folding each CRLF pair to a lone LF.
+ *
+ * runs between dropped CR bytes are copied whole; a CR that no LF follows is kept.
+ *
+ * @param text bytes to fold
+ * @param target destination with room for every byte of text, nullable when text is empty
+ * @return number of bytes written
+ */
+static u64 fold_crlf(ByteSlice text, u8* target) {
+    if (text.len == 0U) {
+        return 0U;
+    }
+    u64 written = 0;
+    u64 run_start = 0;
+    u64 scan = 0;
+    u64 offset = 0;
+    while (slice_find_byte(slice_drop(text, scan), '\r', &offset)) {
+        u64 index = scan + offset;
+        scan = index + 1U;
+        if (slice_starts_with(slice_drop(text, scan), SLICE_LIT("\n"))) {
+            core_memcpy(target + written, text.ptr + run_start, index - run_start);
+            written += index - run_start;
+            run_start = scan;
         }
     }
-    return crlf_count > bare_count || (crlf_count == bare_count && first_kind == 1);
+    core_memcpy(target + written, text.ptr + run_start, text.len - run_start);
+    return written + (text.len - run_start);
 }
 
 /**
@@ -78,25 +107,23 @@ static ExecStatus normalize_loaded(Buffer* buffer) {
     if (buffer->bom) {
         skip = BOM_LEN;
     }
+    ByteSlice body = slice_drop(raw, skip);
     ByteBuffer* clean = nullptr;
-    ExecStatus status = byte_buffer_create(buffer->allocator, raw.len - skip, &clean);
+    ExecStatus status = byte_buffer_create(buffer->allocator, body.len, &clean);
     if (status != STATUS_OK) {
         return status;
     }
-    status = byte_buffer_resize(clean, raw.len - skip);
+    status = byte_buffer_resize(clean, body.len);
     if (status != STATUS_OK) {
         byte_buffer_destroy(clean);
         return status;
     }
     u8* out_bytes = byte_buffer_mutable_data(clean);
-    u64 written = 0;
-    for (u64 index = skip; index < raw.len; index += 1U) {
-        bool fold = buffer->crlf && raw.ptr[index] == '\r' && index + 1U < raw.len
-                    && raw.ptr[index + 1U] == '\n';
-        if (!fold) {
-            out_bytes[written] = raw.ptr[index];
-            written += 1U;
-        }
+    u64 written = body.len;
+    if (buffer->crlf) {
+        written = fold_crlf(body, out_bytes);
+    } else {
+        core_memcpy(out_bytes, body.ptr, body.len);
     }
     status = orig_store_from_slice(&buffer->orig, slice_from_parts(out_bytes, written));
     byte_buffer_destroy(clean);

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-23
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
@@ -2232,6 +2232,322 @@ static void test_render_wrapped_end(void) {
     fixture_destroy(&fx);
 }
 
+static constexpr u64 SPAN_LINE_BYTES = 5000U;
+static constexpr u64 SPAN_LINES = 300U;
+
+/** verify that revealing a far cursor lays out no line outside either viewport. */
+static void test_reveal_bounded(void) {
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    for (u64 line = 0; line < SPAN_LINES; line += 1U) {
+        for (u64 index = 0; index < SPAN_LINE_BYTES; index += 1U) {
+            TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("x")) == STATUS_OK);
+        }
+        TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\n")) == STATUS_OK);
+    }
+    Fixture fx = { 0 };
+    fixture_init(&fx, byte_buffer_slice(text));
+    LayoutEnv env = env_for(&fx, 80);
+    u64 stride = SPAN_LINE_BYTES + 1U;
+    ScrollAnchor anchor = { 0 };
+    u64 cursor = (SPAN_LINES - 1U) * stride;
+    TEST_ASSERT(layout_reveal_cursor(&env, 100, &anchor, cursor) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == (SPAN_LINES - 3U) * stride);
+    TEST_ASSERT(anchor.top_visual_row == 27U);
+
+    u64 count = layout_test_checkpoint_count(fx.cache);
+    TEST_ASSERT(count > 0U);
+    for (u64 index = 0; index < count; index += 1U) {
+        u64 line = layout_test_checkpoint_at(fx.cache, index).line_start / stride;
+        TEST_ASSERT(line < 2U || line >= SPAN_LINES - 3U);
+    }
+    fixture_destroy(&fx);
+    byte_buffer_destroy(text);
+}
+
+static constexpr u64 PARITY_LINES = 16U;
+
+typedef struct {
+    u64 start[PARITY_LINES];
+    u64 end[PARITY_LINES];
+    u64 first_row[PARITY_LINES + 1U];
+    u64 total;
+} RowMap;
+
+typedef struct {
+    u64 line;
+    u64 byte;
+} CursorSpot;
+
+static const char LONG_LINE[] =
+    "a long wrapped line with many words that keeps going well past several rows of the view "
+    "and then continues further still so that anchors can sit deep inside of it";
+
+/**
+ * append the parity document: empty, short, exact-width, wrapped, tabbed, and wide lines.
+ *
+ * @param text empty buffer receiving the document
+ */
+static void parity_text(ByteBuffer* text) {
+    static const char* const LINES[PARITY_LINES] = {
+        "",
+        "abc",
+        "one two three four five six seven eight nine ten eleven twelve",
+        "",
+        "123456789",
+        "1234567890",
+        "12345678901",
+        "\tx\t\ty\tz",
+        "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E",
+        "a",
+        "b",
+        "c",
+        LONG_LINE,
+        "d",
+        "",
+        "last",
+    };
+    for (u64 line = 0; line < PARITY_LINES; line += 1U) {
+        if (line > 0U) {
+            TEST_ASSERT(byte_buffer_append(text, SLICE_LIT("\n")) == STATUS_OK);
+        }
+        TEST_ASSERT(byte_buffer_append(text, slice_from_cstr(LINES[line])) == STATUS_OK);
+    }
+}
+
+/**
+ * record line bounds and the flat visual row at which each logical line begins.
+ *
+ * @param map map to fill
+ * @param env layout environment of the parity document
+ * @param text document bytes
+ */
+static void row_map_init(RowMap* map, const LayoutEnv* env, ByteSlice text) {
+    u64 line = 0U;
+    map->total = text.len;
+    map->start[0] = 0U;
+    for (u64 index = 0; index < text.len; index += 1U) {
+        if (text.ptr[index] != '\n') {
+            continue;
+        }
+        map->end[line] = index;
+        line += 1U;
+        map->start[line] = index + 1U;
+    }
+    map->end[line] = text.len;
+    TEST_ASSERT(line + 1U == PARITY_LINES);
+    map->first_row[0] = 0U;
+    for (u64 index = 0; index < PARITY_LINES; index += 1U) {
+        u64 rows = layout_visual_rows(env, map->start[index]);
+        map->first_row[index + 1U] = map->first_row[index] + rows;
+    }
+}
+
+/**
+ * return the logical line holding byte, clamping past the end to the last line.
+ *
+ * @param map line bounds and flat rows of the document
+ * @param byte offset to locate
+ * @return zero-based line index
+ */
+static u64 row_map_line(const RowMap* map, u64 byte) {
+    u64 line = 0U;
+    while (line + 1U < PARITY_LINES && map->start[line + 1U] <= byte) {
+        line += 1U;
+    }
+    return line;
+}
+
+/**
+ * place the anchor at a flat visual row of the document.
+ *
+ * @param map line bounds and flat rows of the document
+ * @param row flat visual row below the document total
+ * @param anchor anchor updated in place
+ */
+static void anchor_at_row(const RowMap* map, u64 row, ScrollAnchor* anchor) {
+    u64 line = 0U;
+    while (map->first_row[line + 1U] <= row) {
+        line += 1U;
+    }
+    anchor->top_line_byte = map->start[line];
+    anchor->top_visual_row = row - map->first_row[line];
+}
+
+/**
+ * compute the expected wrapped anchor by treating the document as one flat list of rows.
+ *
+ * @param env layout environment of the parity document
+ * @param map line bounds and flat rows of the document
+ * @param view_rows viewport height in rows
+ * @param anchor scroll anchor before the reveal
+ * @param cursor clamped cursor byte and its logical line
+ * @return expected anchor after the reveal
+ */
+static ScrollAnchor expect_wrapped(
+    const LayoutEnv* env,
+    const RowMap* map,
+    u16 view_rows,
+    ScrollAnchor anchor,
+    CursorSpot cursor
+) {
+    u64 top_line = row_map_line(map, anchor.top_line_byte);
+    u64 top_rows = map->first_row[top_line + 1U] - map->first_row[top_line];
+    u64 top = map->first_row[top_line] + min_u64(anchor.top_visual_row, top_rows - 1U);
+    VisualPos pos = layout_to_visual(env, map->start[cursor.line], cursor.byte);
+    u64 row = map->first_row[cursor.line] + pos.row;
+    ScrollAnchor expected = anchor;
+    expected.horiz_col = 0U;
+    if (row < top) {
+        anchor_at_row(map, row, &expected);
+    } else if (row - top >= view_rows) {
+        anchor_at_row(map, row - (view_rows - 1U), &expected);
+    } else {
+        anchor_at_row(map, top, &expected);
+    }
+    return expected;
+}
+
+/**
+ * compute the expected unwrapped anchor, including the horizontal scroll column.
+ *
+ * @param env layout environment of the parity document
+ * @param map line bounds and flat rows of the document
+ * @param view_rows viewport height in rows
+ * @param anchor scroll anchor before the reveal
+ * @param cursor clamped cursor byte and its logical line
+ * @return expected anchor after the reveal
+ */
+static ScrollAnchor expect_unwrapped(
+    const LayoutEnv* env,
+    const RowMap* map,
+    u16 view_rows,
+    ScrollAnchor anchor,
+    CursorSpot cursor
+) {
+    u64 top = row_map_line(map, anchor.top_line_byte);
+    VisualPos pos = layout_to_visual(env, map->start[cursor.line], cursor.byte);
+    u64 cell = max_u64(pos.width, 1U);
+    ScrollAnchor expected = anchor;
+    if (pos.col < anchor.horiz_col) {
+        expected.horiz_col = pos.col;
+    } else if (pos.col + cell > anchor.horiz_col + env->text_cols) {
+        expected.horiz_col = pos.col + cell - env->text_cols;
+    }
+    if (cursor.line < top) {
+        top = cursor.line;
+    } else if (cursor.line - top >= view_rows) {
+        top = cursor.line - (view_rows - 1U);
+    }
+    expected.top_line_byte = map->start[top];
+    expected.top_visual_row = 0U;
+    return expected;
+}
+
+/**
+ * compare one reveal against the oracle for the active wrap mode.
+ *
+ * @param env layout environment of the parity document
+ * @param map line bounds and flat rows of the document
+ * @param view_rows viewport height in rows
+ * @param anchor scroll anchor before the reveal
+ * @param cursor_byte raw cursor offset, possibly past the end
+ */
+static void check_reveal(
+    const LayoutEnv* env,
+    const RowMap* map,
+    u16 view_rows,
+    ScrollAnchor anchor,
+    u64 cursor_byte
+) {
+    u64 byte = min_u64(cursor_byte, map->total);
+    CursorSpot cursor = { .line = row_map_line(map, byte), .byte = byte };
+    ScrollAnchor expected = { 0 };
+    if (env->cfg.wrap) {
+        expected = expect_wrapped(env, map, view_rows, anchor, cursor);
+    } else {
+        expected = expect_unwrapped(env, map, view_rows, anchor, cursor);
+    }
+    TEST_ASSERT(layout_reveal_cursor(env, view_rows, &anchor, cursor_byte) == STATUS_OK);
+    TEST_ASSERT(anchor.top_line_byte == expected.top_line_byte);
+    TEST_ASSERT(anchor.top_visual_row == expected.top_visual_row);
+    TEST_ASSERT(anchor.horiz_col == expected.horiz_col);
+}
+
+/**
+ * sweep cursor positions on every line for one starting anchor and view height.
+ *
+ * @param env layout environment of the parity document
+ * @param map line bounds and flat rows of the document
+ * @param view_rows viewport height in rows
+ * @param anchor scroll anchor before the reveal
+ */
+static void check_cursor_sweep(
+    const LayoutEnv* env,
+    const RowMap* map,
+    u16 view_rows,
+    ScrollAnchor anchor
+) {
+    for (u64 line = 0; line < PARITY_LINES; line += 1U) {
+        u64 start = map->start[line];
+        u64 end = map->end[line];
+        u64 spots[] = { start, start + (end - start) / 3U, start + (end - start) / 2U, end };
+        for (u64 index = 0; index < sizeof(spots) / sizeof(spots[0]); index += 1U) {
+            u64 byte =
+                text_source_snap_floor(buffer_text_source(env->buf), byte_offset(spots[index])).raw;
+            check_reveal(env, map, view_rows, anchor, byte);
+        }
+    }
+    check_reveal(env, map, view_rows, anchor, map->total + 7U);
+}
+
+/**
+ * sweep view heights and anchors, including rows deep inside and past wrapped lines.
+ *
+ * @param env layout environment of the parity document
+ * @param map line bounds and flat rows of the document
+ */
+static void check_anchor_sweep(const LayoutEnv* env, const RowMap* map) {
+    static const u16 VIEWS[] = { 1U, 2U, 3U, 7U, 24U, 200U };
+    static const u64 ROWS[] = { 0U, 1U, 5U, 1000U };
+    for (u64 view = 0; view < sizeof(VIEWS) / sizeof(VIEWS[0]); view += 1U) {
+        for (u64 line = 0; line < PARITY_LINES; line += 1U) {
+            for (u64 row = 0; row < sizeof(ROWS) / sizeof(ROWS[0]); row += 1U) {
+                ScrollAnchor anchor = {
+                    .top_line_byte = map->start[line] + (map->end[line] - map->start[line]) % 2U,
+                    .top_visual_row = ROWS[row],
+                    .horiz_col = row * 3U,
+                };
+                check_cursor_sweep(env, map, VIEWS[view], anchor);
+            }
+        }
+    }
+}
+
+/** verify reveal results match a flat-row oracle across wrap settings and widths. */
+static void test_reveal_parity(void) {
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &text) == STATUS_OK);
+    parity_text(text);
+    Fixture fx = { 0 };
+    fixture_init(&fx, byte_buffer_slice(text));
+    static const u16 WIDTHS[] = { 10U, 33U };
+    static const bool WRAPS[] = { true, true, false };
+    static const bool WORDS[] = { false, true, false };
+    for (u64 width = 0; width < sizeof(WIDTHS) / sizeof(WIDTHS[0]); width += 1U) {
+        for (u64 mode = 0; mode < sizeof(WRAPS) / sizeof(WRAPS[0]); mode += 1U) {
+            fx.cfg.wrap = WRAPS[mode];
+            fx.cfg.wordwrap = WORDS[mode];
+            LayoutEnv env = env_for(&fx, WIDTHS[width]);
+            RowMap map = { 0 };
+            row_map_init(&map, &env, byte_buffer_slice(text));
+            check_anchor_sweep(&env, &map);
+        }
+    }
+    fixture_destroy(&fx);
+    byte_buffer_destroy(text);
+}
+
 /** run all terminal layout engine unit tests. */
 int main(void) {
     const TestCase cases[] = {
@@ -2276,6 +2592,8 @@ int main(void) {
         { "cache_random_retention_b", test_cache_rand_b },
         { "cache_random_retention_c", test_cache_rand_c },
         { "cache_key_change_and_nowrap_cache", test_cache_key_nowrap },
+        { "reveal_bounded_walk", test_reveal_bounded },
+        { "reveal_parity", test_reveal_parity },
         { "ensure_visible_lines", test_ensure_visible_lines },
         { "ensure_visible_within_wrapped_line", test_reveal_wrapped_line },
         { "wordwrap_wide_and_tabs", test_wordwrap_wide_tabs },

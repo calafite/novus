@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-14
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "buffer/observer.h"
@@ -12,6 +12,7 @@
 #include "core/arena.h"
 #include "core/byte_buffer.h"
 #include "core/fs.h"
+#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "test_harness.h"
@@ -2295,6 +2296,189 @@ static void test_buffer_edit_handle(void) {
     buffer_destroy(buffer);
 }
 
+typedef struct {
+    Arena* scratch;
+    ByteBuffer* directory;
+    ByteBuffer* path;
+    ByteBuffer* expected;
+} EndingFixture;
+
+static constexpr u64 MARK_BYTES = 3U;
+static constexpr u8 MARK[MARK_BYTES] = { 0xEF, 0xBB, 0xBF };
+static constexpr u64 MIX_BYTES = 48U;
+static constexpr u32 MIX_ROUNDS = 400U;
+static constexpr u32 MIX_MARKED_MIN = 30U;
+
+/**
+ * decide the line ending of raw bytes one byte at a time.
+ *
+ * @param text file bytes
+ * @return true when CRLF endings win the majority or win a tie by coming first
+ */
+static bool reference_crlf(ByteSlice text) {
+    i64 balance = 0;
+    bool first_crlf = false;
+    bool seen = false;
+    for (u64 index = 0; index < text.len; index += 1U) {
+        if (text.ptr[index] != '\n') {
+            continue;
+        }
+        bool paired = index > 0U && text.ptr[index - 1U] == '\r';
+        if (!seen) {
+            first_crlf = paired;
+            seen = true;
+        }
+        if (paired) {
+            balance += 1;
+        } else {
+            balance -= 1;
+        }
+    }
+    return balance > 0 || (balance == 0 && first_crlf);
+}
+
+/**
+ * open a file holding the given bytes and compare flags and text with a per-byte reference.
+ *
+ * @param fixture reusable scratch storage and file path
+ * @param raw bytes written to the file
+ */
+static void check_endings(EndingFixture* fixture, ByteSlice raw) {
+    ByteSlice path = byte_buffer_slice(fixture->path);
+    i32 descriptor = -1;
+    TEST_ASSERT(fs_open_inplace(fixture->scratch, path, 0644U, &descriptor) == STATUS_OK);
+    TEST_ASSERT(fs_write_all(descriptor, raw) == STATUS_OK);
+    TEST_ASSERT(fs_truncate(descriptor, raw.len) == STATUS_OK);
+    fs_close(descriptor);
+
+    bool bom = slice_starts_with(raw, SLICE_LIT("\xEF\xBB\xBF"));
+    bool crlf = reference_crlf(raw);
+    byte_buffer_clear(fixture->expected);
+    u64 index = 0U;
+    if (bom) {
+        index = MARK_BYTES;
+    }
+    for (; index < raw.len; index += 1U) {
+        ByteSlice rest = slice_drop(raw, index);
+        if (crlf && slice_starts_with(rest, SLICE_LIT("\r\n"))) {
+            continue;
+        }
+        TEST_ASSERT(byte_buffer_append(fixture->expected, slice_take(rest, 1U)) == STATUS_OK);
+    }
+
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(
+        buffer_open_file(test_allocator(), fixture->scratch, path, 4096U, &buffer) == STATUS_OK
+    );
+    TEST_ASSERT(buffer_has_bom(buffer) == bom);
+    TEST_ASSERT(buffer_is_crlf(buffer) == crlf);
+    assert_buffer_eq(buffer, byte_buffer_slice(fixture->expected));
+    buffer_destroy(buffer);
+    arena_reset(fixture->scratch);
+}
+
+/**
+ * place line endings and lone CRs at and around power-of-two offsets.
+ *
+ * @param fixture reusable scratch storage and file path
+ */
+static void check_ending_offsets(EndingFixture* fixture) {
+    static const u64 EDGES[] = { 16U, 64U, 4096U, 65536U };
+    ByteBuffer* raw = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &raw) == STATUS_OK);
+    for (u64 edge = 0; edge < sizeof(EDGES) / sizeof(EDGES[0]); edge += 1U) {
+        for (u64 pad = EDGES[edge] - 3U; pad <= EDGES[edge] + 1U; pad += 1U) {
+            byte_buffer_clear(raw);
+            TEST_ASSERT(byte_buffer_resize(raw, pad) == STATUS_OK);
+            core_memset(byte_buffer_mutable_data(raw), 'a', pad);
+            TEST_ASSERT(byte_buffer_append(raw, SLICE_LIT("\r\nb\r\r\nc\nd\r")) == STATUS_OK);
+            check_endings(fixture, byte_buffer_slice(raw));
+        }
+    }
+    byte_buffer_destroy(raw);
+}
+
+/**
+ * compare pseudo-random mixes of text, CR, and LF, with and without a byte order mark.
+ *
+ * the seed is fixed, so the closing count of marked CRLF files with a body is deterministic.
+ *
+ * @param fixture reusable scratch storage and file path
+ */
+static void check_ending_mixes(EndingFixture* fixture) {
+    static const u8 ALPHABET[] = { 'a', '\r', '\r', '\n' };
+    u8 raw[MIX_BYTES] = { 0 };
+    u64 seed = 7U;
+    u32 marked_crlf = 0U;
+    for (u32 round = 0; round < MIX_ROUNDS; round += 1U) {
+        u64 prefix = 0U;
+        if (round % 4U == 0U) {
+            prefix = MARK_BYTES;
+        }
+        core_memcpy(raw, MARK, prefix);
+        u64 length = prefix + round % 40U;
+        for (u64 index = prefix; index < length; index += 1U) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            raw[index] = ALPHABET[(seed >> 33U) % sizeof(ALPHABET)];
+        }
+        ByteSlice mix = slice_from_parts(raw, length);
+        bool marked = slice_starts_with(mix, slice_from_parts(MARK, MARK_BYTES));
+        bool filled = marked && length > MARK_BYTES;
+        if (filled && reference_crlf(mix)) {
+            marked_crlf += 1U;
+        }
+        check_endings(fixture, mix);
+    }
+    TEST_ASSERT(marked_crlf >= MIX_MARKED_MIN);
+}
+
+/**
+ * verify loaded line ending detection and folding against a per-byte reference.
+ */
+static void test_ending_detection(void) {
+    static const char* const CASES[] = {
+        "",
+        "x",
+        "\n",
+        "\r",
+        "\r\n",
+        "a\r",
+        "a\r\nb\n",
+        "a\nb\r\n",
+        "a\r\nb\r\nc\n",
+        "a\nb\nc\r\n",
+        "a\rb\r\nc\r",
+        "\r\r\n\r\n",
+        "\xEF\xBB",
+        "\xEF\xBB\xBF",
+        "\xEF\xBB\xBF\r\n",
+        "\357\273\277a\r\nb\r\n",
+        "\357\273\277a\nb\n",
+        "a\r\n\xEF\xBB\xBF\r\n",
+    };
+    EndingFixture fixture = { 0 };
+    TEST_ASSERT(arena_create(4096, &fixture.scratch) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &fixture.directory) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &fixture.path) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &fixture.expected) == STATUS_OK);
+    TEST_ASSERT(fs_temp_dir(fixture.scratch, fixture.directory) == STATUS_OK);
+    ByteSlice directory = byte_buffer_slice(fixture.directory);
+    TEST_ASSERT(join_path(fixture.path, directory, SLICE_LIT("endings")) == STATUS_OK);
+
+    for (u64 index = 0; index < sizeof(CASES) / sizeof(CASES[0]); index += 1U) {
+        check_endings(&fixture, slice_from_cstr(CASES[index]));
+    }
+    check_ending_offsets(&fixture);
+    check_ending_mixes(&fixture);
+
+    TEST_ASSERT(fs_unlink(fixture.scratch, byte_buffer_slice(fixture.path)) == STATUS_OK);
+    TEST_ASSERT(fs_remove_dir(fixture.scratch, byte_buffer_slice(fixture.directory)) == STATUS_OK);
+    byte_buffer_destroy(fixture.expected);
+    byte_buffer_destroy(fixture.path);
+    byte_buffer_destroy(fixture.directory);
+    arena_destroy(fixture.scratch);
+}
+
 /**
  * run all buffer unit tests.
  *
@@ -2323,6 +2507,7 @@ int main(void) {
         { "save_late_symlink", test_save_late_symlink },
         { "atomic_mode", test_atomic_mode },
         { "smart_atomic_save_suite", test_atomic_save },
+        { "line_ending_detection", test_ending_detection },
         { "text_source_slice", test_text_source_slice },
         { "text_source_buffer_parity", test_source_buffer_parity },
         { "text_source_contracts", test_text_source_contracts },

@@ -1,11 +1,12 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-14
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "../unit/test_harness.h"
 #include "buffer/buffer.h"
 #include "buffer/change.h"
+#include "change_internal.h"
 #include "buffer/text_source.h"
 #include "buffer/undo.h"
 #include "buffer_test_internal.h"
@@ -18,6 +19,10 @@
 constexpr u32 FUZZ_SEEDS = 4;
 constexpr u32 FUZZ_OPS_PER_SEED = 1500;
 constexpr u32 MARKER_COUNT = 8;
+constexpr u32 COMPOSE_ROUNDS = 20000;
+constexpr u64 COMPOSE_UNIVERSE = 48;
+constexpr u32 BATCH_ROUNDS = 600;
+constexpr u64 BATCH_MAX = 24;
 
 typedef struct {
     UndoId id;
@@ -590,6 +595,267 @@ static void test_fuzz_buffer_seeds(void) {
 }
 
 /**
+ * record a run of arbitrary edits into a change set and track the resulting text length.
+ *
+ * @param rng non-null generator state
+ * @param changes change set receiving the edits
+ * @param length text length updated in place
+ */
+static void record_random(u64* rng, ChangeSet* changes, u64* length) {
+    u64 edits = rng_range(rng, 9ULL);
+    for (u64 index = 0; index < edits; index += 1U) {
+        u64 offset = rng_range(rng, *length + 1ULL);
+        u64 deleted = rng_range(rng, min_u64(*length - offset, 5ULL) + 1ULL);
+        u64 inserted = rng_range(rng, 5ULL);
+        TEST_ASSERT(change_set_record_open(changes, offset, deleted, inserted) == STATUS_OK);
+        *length = *length - deleted + inserted;
+    }
+}
+
+/**
+ * assert that two change sets hold the same records and post-edit starts.
+ *
+ * @param left first change set
+ * @param right second change set
+ */
+static void assert_same_changes(const ChangeSet* left, const ChangeSet* right) {
+    u64 count = change_set_count(left);
+    TEST_ASSERT(count == change_set_count(right));
+    for (u64 index = 0; index < count; index += 1U) {
+        Change first = change_set_items(left)[index];
+        Change second = change_set_items(right)[index];
+        TEST_ASSERT(first.pos == second.pos);
+        TEST_ASSERT(first.deleted_len == second.deleted_len);
+        TEST_ASSERT(first.inserted_len == second.inserted_len);
+        TEST_ASSERT(change_set_new_starts(left)[index] == change_set_new_starts(right)[index]);
+    }
+}
+
+/**
+ * compare composition with recording each later record in order, over touching, overlapping,
+ * cancelling and disjoint edits.
+ */
+static void test_fuzz_compose(void) {
+    u64 rng = 0x5EED0000C0307053ULL;
+    ChangeSet* earlier = nullptr;
+    ChangeSet* later = nullptr;
+    TEST_ASSERT(change_set_create(test_allocator(), &earlier) == STATUS_OK);
+    TEST_ASSERT(change_set_create(test_allocator(), &later) == STATUS_OK);
+    for (u32 round = 0; round < COMPOSE_ROUNDS; round += 1U) {
+        u64 length = COMPOSE_UNIVERSE;
+        change_set_clear(earlier);
+        change_set_clear(later);
+        record_random(&rng, earlier, &length);
+        record_random(&rng, later, &length);
+        ChangeSet* expected = nullptr;
+        TEST_ASSERT(change_set_clone(test_allocator(), earlier, &expected) == STATUS_OK);
+        for (u64 index = 0; index < change_set_count(later); index += 1U) {
+            Change record = change_set_items(later)[index];
+            u64 offset = change_set_new_starts(later)[index];
+            TEST_ASSERT(
+                change_set_record_open(expected, offset, record.deleted_len, record.inserted_len)
+                == STATUS_OK
+            );
+        }
+        TEST_ASSERT(change_set_compose(earlier, later) == STATUS_OK);
+        assert_same_changes(earlier, expected);
+        change_set_destroy(expected);
+    }
+    change_set_destroy(later);
+    change_set_destroy(earlier);
+}
+
+typedef struct {
+    u64 rng;
+    Buffer* batched;
+    Buffer* single;
+    ChangeSet* log;
+    ChangeSet* expected;
+} BatchFuzz;
+
+/**
+ * copy the whole text of a buffer into a byte buffer.
+ *
+ * @param buffer source buffer
+ * @param out destination overwritten with the text
+ */
+static void read_all(const Buffer* buffer, ByteBuffer* out) {
+    u64 total = buffer_total_bytes(buffer);
+    TEST_ASSERT(byte_buffer_resize(out, total) == STATUS_OK);
+    TEST_ASSERT(buffer_read(buffer, 0, total, byte_buffer_mutable_data(out)) == STATUS_OK);
+}
+
+/**
+ * assert that both buffers hold the same text, pass their invariants and count the same edits.
+ *
+ * @param fuzz pair of buffers under comparison
+ */
+static void assert_same_buffers(const BatchFuzz* fuzz) {
+    ByteBuffer* left = nullptr;
+    ByteBuffer* right = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &left) == STATUS_OK);
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &right) == STATUS_OK);
+    read_all(fuzz->batched, left);
+    read_all(fuzz->single, right);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(left), byte_buffer_slice(right)));
+    buffer_verify_invariants(fuzz->batched);
+    TEST_ASSERT(buffer_line_count(fuzz->batched) == buffer_line_count(fuzz->single));
+    TEST_ASSERT(buffer_edit_rev(fuzz->batched) == buffer_edit_rev(fuzz->single));
+    byte_buffer_destroy(right);
+    byte_buffer_destroy(left);
+}
+
+/**
+ * generate ordered disjoint edits, mostly on codepoint boundaries, including adjacent ones,
+ * empty ones and ones that split a codepoint.
+ *
+ * @param fuzz generator state and the buffer the edits apply to
+ * @param edits output array of at most BATCH_MAX edits
+ * @return number of edits generated
+ */
+static u64 gen_batch(BatchFuzz* fuzz, BufferReplaceSpec* edits) {
+    static const char* const TEXTS[] = { "", "x", "y\n", "\xE2\x82\xAC", "\xE2", "\x82", "()" };
+    u64 total = buffer_total_bytes(fuzz->batched);
+    u64 wanted = rng_range(&fuzz->rng, BATCH_MAX + 1ULL);
+    u64 stride = (total / (wanted + 1ULL)) + 2ULL;
+    u64 offset = 0;
+    u64 count = 0;
+    while (count < wanted) {
+        offset += rng_range(&fuzz->rng, stride);
+        if (offset > total) {
+            break;
+        }
+        if (rng_range(&fuzz->rng, 8ULL) != 0U) {
+            u64 snapped = buffer_snap_codepoint_ceil(fuzz->batched, offset);
+            offset = snapped;
+        }
+        u64 length = 0;
+        if (rng_range(&fuzz->rng, 3ULL) == 0U) {
+            length = rng_range(&fuzz->rng, min_u64(total - offset, 4ULL) + 1ULL);
+        }
+        edits[count] = (BufferReplaceSpec){
+            .offset = offset,
+            .delete_length = length,
+            .text = slice_from_cstr(TEXTS[rng_range(&fuzz->rng, 7ULL)]),
+        };
+        offset += length;
+        count += 1U;
+    }
+    return count;
+}
+
+/**
+ * apply one batch to the first buffer and its edits one by one to the second, then compare.
+ *
+ * @param fuzz pair of buffers with open edit groups
+ */
+static void step_batch(BatchFuzz* fuzz) {
+    BufferReplaceSpec edits[BATCH_MAX];
+    BufferReplaceSpec applied[BATCH_MAX];
+    u64 count = gen_batch(fuzz, edits);
+    for (u64 index = 0; index < count; index += 1U) {
+        applied[index] = edits[index];
+    }
+    change_set_clear(fuzz->expected);
+    u64 inserted = 0;
+    u64 deleted = 0;
+    for (u64 index = 0; index < count; index += 1U) {
+        BufferReplaceSpec spec = edits[index];
+        spec.offset = spec.offset + inserted - deleted;
+        BufferReplaceResult one = buffer_edit_replace(fuzz->single, spec);
+        TEST_ASSERT(one.status == STATUS_OK);
+        TEST_ASSERT(
+            change_set_record_open(
+                fuzz->expected, one.actual_offset, one.actual_delete, spec.text.len
+            )
+            == STATUS_OK
+        );
+        inserted += spec.text.len;
+        deleted += one.actual_delete;
+        edits[index].offset = one.actual_offset;
+        edits[index].delete_length = one.actual_delete;
+    }
+    BufferBatch batch = { .edits = applied, .count = count, .changes = fuzz->log };
+    BufferBatchResult result = buffer_edit_batch(fuzz->batched, batch);
+    TEST_ASSERT(result.status == STATUS_OK && result.applied == count);
+    for (u64 index = 0; index < count; index += 1U) {
+        TEST_ASSERT(applied[index].offset == edits[index].offset);
+        TEST_ASSERT(applied[index].delete_length == edits[index].delete_length);
+    }
+    assert_same_changes(fuzz->log, fuzz->expected);
+    assert_same_changes(buffer_open_changes(fuzz->batched), buffer_open_changes(fuzz->single));
+    assert_same_buffers(fuzz);
+}
+
+/**
+ * fill both buffers with mixed-width text, optionally scattered over many pieces so that small
+ * batches take the per-edit path.
+ *
+ * @param fuzz pair of empty buffers
+ * @param scattered number of separate committed insertions
+ */
+static void seed_batch_buffers(BatchFuzz* fuzz, u32 scattered) {
+    Buffer* buffers[] = { fuzz->batched, fuzz->single };
+    for (u32 which = 0; which < 2U; which += 1U) {
+        BufferApplySpec fill = { .text = SLICE_LIT("ab\xE2\x82\xAC\ncd\x82\nef gh ij\n") };
+        TEST_ASSERT(buffer_apply_edit(buffers[which], fill, nullptr) == STATUS_OK);
+        for (u32 index = 0; index < scattered; index += 1U) {
+            BufferApplySpec piece = { .offset = 2ULL, .text = SLICE_LIT("k\n") };
+            TEST_ASSERT(buffer_apply_edit(buffers[which], piece, nullptr) == STATUS_OK);
+        }
+    }
+}
+
+/**
+ * assert that undo and redo give the same text in both buffers.
+ *
+ * @param fuzz pair of buffers with committed groups
+ */
+static void check_round_trip(const BatchFuzz* fuzz) {
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &steps) == STATUS_OK);
+    ExecStatus batched = buffer_undo(fuzz->batched, steps);
+    TEST_ASSERT(buffer_undo(fuzz->single, steps) == batched);
+    assert_same_buffers(fuzz);
+    batched = buffer_redo(fuzz->batched, steps);
+    TEST_ASSERT(buffer_redo(fuzz->single, steps) == batched);
+    assert_same_buffers(fuzz);
+    byte_buffer_destroy(steps);
+}
+
+/**
+ * compare batches with sequential replacements over both the rebuild and the per-edit path.
+ */
+static void test_fuzz_batch(void) {
+    BatchFuzz fuzz = { .rng = 0xBA7C4ULL };
+    TEST_ASSERT(change_set_create(test_allocator(), &fuzz.log) == STATUS_OK);
+    TEST_ASSERT(change_set_create(test_allocator(), &fuzz.expected) == STATUS_OK);
+    for (u32 round = 0; round < BATCH_ROUNDS; round += 1U) {
+        TEST_ASSERT(buffer_create_empty(test_allocator(), &fuzz.batched) == STATUS_OK);
+        TEST_ASSERT(buffer_create_empty(test_allocator(), &fuzz.single) == STATUS_OK);
+        u32 scattered = 0;
+        if (round % 3U == 0U) {
+            scattered = 600U;
+        }
+        seed_batch_buffers(&fuzz, scattered);
+        for (u32 group = 0; group < 2U; group += 1U) {
+            TEST_ASSERT(buffer_begin_edit(fuzz.batched, slice_empty()) == STATUS_OK);
+            TEST_ASSERT(buffer_begin_edit(fuzz.single, slice_empty()) == STATUS_OK);
+            for (u32 key = 0; key < 4U; key += 1U) {
+                step_batch(&fuzz);
+            }
+            TEST_ASSERT(buffer_commit_edit(fuzz.batched, slice_empty(), nullptr) == STATUS_OK);
+            TEST_ASSERT(buffer_commit_edit(fuzz.single, slice_empty(), nullptr) == STATUS_OK);
+        }
+        check_round_trip(&fuzz);
+        buffer_destroy(fuzz.single);
+        buffer_destroy(fuzz.batched);
+    }
+    change_set_destroy(fuzz.expected);
+    change_set_destroy(fuzz.log);
+}
+
+/**
  * run the buffer fuzz test suite.
  *
  * @return exit status code
@@ -597,6 +863,8 @@ static void test_fuzz_buffer_seeds(void) {
 int main(void) {
     const TestCase cases[] = {
         { "fuzz_buffer_seeds", test_fuzz_buffer_seeds },
+        { "fuzz_compose", test_fuzz_compose },
+        { "fuzz_batch", test_fuzz_batch },
     };
     test_run_all(cases, u32_from_u64(sizeof(cases) / sizeof(cases[0])));
     return 0;

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "insert.h"
 #include "workspace_internal.h"
@@ -25,6 +25,7 @@
 
 static const u8 LF_TEXT[] = { '\n' };
 static const u8 CRLF_TEXT[] = { '\r', '\n' };
+static constexpr u64 PROBE_BYTES = 128;
 
 typedef struct {
     u64 offset;
@@ -43,6 +44,12 @@ typedef struct {
     u64 total;
     bool backward;
 } DeleteProbe;
+
+typedef struct {
+    u64 head;
+    u64 walk;
+    u64 column;
+} ColumnCarry;
 
 /**
  * reports whether a unicode scalar is a horizontal space or tab blank character.
@@ -360,6 +367,80 @@ void ins_resume(EditCtx* context) {
 }
 
 /**
+ * restarts the carried column when a line feed lies between the carried cursor and an offset.
+ *
+ * reads backward only as far as the carried cursor, so a run of ascending cursors reads each byte
+ * once. the indexed line lookup would instead count every line before the offset inside its
+ * piece, which is far too slow to repeat for each cursor.
+ *
+ * @param buffer active buffer, must not be null.
+ * @param offset byte offset inside the text or at its end, not before the carried cursor.
+ * @param carry previous cursor state, moved to the start of the offset's line when that is later.
+ * @return success on completion, or a buffer read error.
+ */
+[[nodiscard]] static ExecStatus carry_to_line(
+    const Buffer* buffer,
+    u64 offset,
+    ColumnCarry* carry
+) {
+    assert(buffer != nullptr);
+    assert(carry != nullptr);
+    assert(carry->head <= offset);
+
+    u8 probe[PROBE_BYTES];
+    u64 end = offset;
+    while (end > carry->head) {
+        const u64 length = min_u64(end - carry->head, PROBE_BYTES);
+        TRY(buffer_read(buffer, end - length, length, probe));
+        for (u64 index = length; index > 0; index -= 1U) {
+            if (probe[index - 1U] == '\n') {
+                carry->walk = end - length + index;
+                carry->column = 0;
+                return STATUS_OK;
+            }
+        }
+        end -= length;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * computes the display column of a cursor, resuming from the previous cursor on the same line.
+ *
+ * the carried position is always a unit boundary reached from the line start, so resuming there
+ * visits the same units as a walk over the whole line.
+ *
+ * @param context active edit context, must not be null.
+ * @param scan active buffer scanner, must not be null.
+ * @param head cursor offset, at or after the carried cursor.
+ * @param carry state left by the previous cursor, updated for this one.
+ * @return display column of the cursor.
+ */
+[[nodiscard]] static u64 carried_column(
+    const EditCtx* context,
+    Scan* scan,
+    u64 head,
+    ColumnCarry* carry
+) {
+    assert(context != nullptr);
+    assert(scan != nullptr);
+    assert(carry != nullptr);
+
+    ScanUnit unit = { 0 };
+    while (carry->walk < head && scan_unit_at(scan, carry->walk, &unit)) {
+        const u64 width = scan_unit_width(
+            scan, unit, carry->column, context->view->cfg.tabstop, context->view->cfg.width_mode
+        );
+        if (unit.end > head) {
+            return carry->column + width;
+        }
+        carry->column += width;
+        carry->walk = unit.end;
+    }
+    return carry->column;
+}
+
+/**
  * computes per-cursor space slices needed to reach the next tabstop when
  * expanding tabs.
  *
@@ -367,7 +448,7 @@ void ins_resume(EditCtx* context) {
  * @param spaces buffer of at least indent width ASCII spaces, must not be null.
  * @param width indentation stop width in columns.
  * @param texts output array of per-cursor slices, must not be null.
- * @return success on completion, or a buffer line or scan error.
+ * @return success on completion, or a buffer read or scan error.
  */
 [[nodiscard]] static ExecStatus plan_tab_spaces(
     const EditCtx* context,
@@ -384,14 +465,16 @@ void ins_resume(EditCtx* context) {
     scan_init(&scan, context->buf);
     const Selection* items = sel_set_items(context->view->sel);
     const u64 count = sel_set_count(context->view->sel);
-    const u32 tabstop = context->view->cfg.tabstop;
+    ColumnCarry carry = { 0 };
 
     for (u64 index = 0; index < count; index += 1U) {
-        u64 line = 0;
-        u64 line_start = 0;
-        TRY(buffer_line_at(context->buf, items[index].head, &line, &line_start));
-        ScanSpan span = { .line_start = line_start, .position = items[index].head };
-        const u64 column = scan_column_of(&scan, tabstop, context->view->cfg.width_mode, span);
+        const u64 head = items[index].head;
+        if (head < carry.head) {
+            carry = (ColumnCarry){ 0 };
+        }
+        TRY(carry_to_line(context->buf, head, &carry));
+        carry.head = head;
+        const u64 column = carried_column(context, &scan, head, &carry);
         texts[index] = slice_from_parts(spaces, width - (column % width));
     }
     return scan.status;

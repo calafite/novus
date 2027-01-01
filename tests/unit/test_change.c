@@ -1,13 +1,18 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-10
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
+#include "buffer/buffer.h"
+#include "buffer_test_internal.h"
 #include "buffer/change.h"
+#include "change_internal.h"
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "test_harness.h"
+
+#include <string.h>
 
 /**
  * assert that a recorded change matches the expected offset and lengths.
@@ -321,6 +326,166 @@ static void test_record_ascending(void) {
 }
 
 /**
+ * verify composition rejects bad arguments, accepts an empty later set, and drops cancelled text.
+ */
+static void test_compose_edges(void) {
+    ChangeSet* earlier = nullptr;
+    ChangeSet* later = nullptr;
+    TEST_ASSERT(change_set_create(test_allocator(), &earlier) == STATUS_OK);
+    TEST_ASSERT(change_set_create(test_allocator(), &later) == STATUS_OK);
+    TEST_ASSERT(change_set_compose(nullptr, later) == STATUS_ERR_INVALID);
+    TEST_ASSERT(change_set_compose(earlier, nullptr) == STATUS_ERR_INVALID);
+    TEST_ASSERT(change_set_compose(earlier, earlier) == STATUS_ERR_INVALID);
+    TEST_ASSERT(change_set_reserve(nullptr, 1) == STATUS_ERR_INVALID);
+    TEST_ASSERT(change_set_reserve(earlier, UINT64_MAX) == STATUS_ERR_OVERFLOW);
+
+    TEST_ASSERT(change_set_record_open(earlier, 4, 0, 2) == STATUS_OK);
+    TEST_ASSERT(change_set_compose(earlier, later) == STATUS_OK);
+    assert_change_eq(change_set_items(earlier)[0], 4, 0, 2);
+
+    TEST_ASSERT(change_set_record_open(later, 1, 0, 1) == STATUS_OK);
+    TEST_ASSERT(change_set_record_open(later, 5, 2, 0) == STATUS_OK);
+    TEST_ASSERT(change_set_compose(earlier, later) == STATUS_OK);
+    TEST_ASSERT(change_set_count(earlier) == 1);
+    assert_change_eq(change_set_items(earlier)[0], 1, 0, 1);
+
+    change_set_destroy(later);
+    change_set_destroy(earlier);
+}
+
+/**
+ * verify a batch with adjacent edits and an edit inside a codepoint, then an empty batch.
+ */
+static void test_batch_edges(void) {
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    BufferApplySpec fill = { .text = SLICE_LIT(
+                                 "ab\xE2\x82\xAC"
+                                 "cd"
+                             ) };
+    TEST_ASSERT(buffer_apply_edit(buffer, fill, nullptr) == STATUS_OK);
+    TEST_ASSERT(buffer_begin_edit(buffer, slice_empty()) == STATUS_OK);
+
+    u64 revision = buffer_edit_rev(buffer);
+    BufferBatchResult empty = buffer_edit_batch(buffer, (BufferBatch){ 0 });
+    TEST_ASSERT(empty.status == STATUS_OK && empty.applied == 0);
+    TEST_ASSERT(buffer_edit_rev(buffer) == revision);
+
+    BufferReplaceSpec edits[] = {
+        { .offset = 0, .delete_length = 1, .text = SLICE_LIT("A") },
+        { .offset = 1, .delete_length = 1, .text = SLICE_LIT("B") },
+        { .offset = 3, .delete_length = 1, .text = SLICE_LIT("!") },
+    };
+    BufferBatch batch = { .edits = edits, .count = 3 };
+    BufferBatchResult result = buffer_edit_batch(buffer, batch);
+    TEST_ASSERT(result.status == STATUS_OK && result.applied == 3);
+    TEST_ASSERT(edits[2].offset == 2 && edits[2].delete_length == 3);
+    u8 text[5] = { 0 };
+    TEST_ASSERT(buffer_total_bytes(buffer) == sizeof(text));
+    TEST_ASSERT(buffer_read(buffer, 0, sizeof(text), text) == STATUS_OK);
+    TEST_ASSERT(slice_eq(slice_from_parts(text, sizeof(text)), SLICE_LIT("AB!cd")));
+    TEST_ASSERT(buffer_edit_rev(buffer) == revision + 3U);
+    const ChangeSet* open = buffer_open_changes(buffer);
+    TEST_ASSERT(change_set_count(open) == 1);
+    assert_change_eq(change_set_items(open)[0], 0, 5, 3);
+    TEST_ASSERT(buffer_commit_edit(buffer, slice_empty(), nullptr) == STATUS_OK);
+    buffer_destroy(buffer);
+}
+
+constexpr u64 RUN_CURSORS = 3;
+constexpr u64 RUN_TEXT_CAP = 512;
+
+typedef struct {
+    u8 bytes[RUN_TEXT_CAP];
+    u64 length;
+} Snapshot;
+
+/**
+ * copy the text of a small buffer.
+ *
+ * @param buffer source buffer
+ * @return the whole text and its length
+ */
+static Snapshot snapshot(const Buffer* buffer) {
+    Snapshot text = { .length = buffer_total_bytes(buffer) };
+    TEST_ASSERT(text.length <= RUN_TEXT_CAP);
+    TEST_ASSERT(buffer_read(buffer, 0, text.length, text.bytes) == STATUS_OK);
+    return text;
+}
+
+/**
+ * assert that a buffer holds the snapshot text.
+ *
+ * @param buffer buffer under test
+ * @param expected text taken earlier
+ */
+static void assert_snapshot(const Buffer* buffer, const Snapshot* expected) {
+    Snapshot actual = snapshot(buffer);
+    TEST_ASSERT(actual.length == expected->length);
+    TEST_ASSERT(memcmp(actual.bytes, expected->bytes, actual.length) == 0);
+}
+
+/**
+ * type letters in one group at the end of each of the first lines, through batches, so that the
+ * runs are recopied several times.
+ *
+ * @param buffer buffer whose first lines all have the same length
+ * @param letters text to type one byte at a time
+ * @return identifier of the committed group
+ */
+static UndoId type_group(Buffer* buffer, ByteSlice letters) {
+    TEST_ASSERT(buffer_begin_edit(buffer, slice_empty()) == STATUS_OK);
+    for (u64 key = 0; key < letters.len; key += 1U) {
+        BufferReplaceSpec edits[RUN_CURSORS];
+        u64 width = (buffer_total_bytes(buffer) / RUN_CURSORS) - 1U;
+        for (u64 index = 0; index < RUN_CURSORS; index += 1U) {
+            edits[index] = (BufferReplaceSpec){
+                .offset = (index * (width + 1U)) + width,
+                .text = slice_sub(letters, key, key + 1U),
+            };
+        }
+        BufferBatch batch = { .edits = edits, .count = RUN_CURSORS };
+        TEST_ASSERT(buffer_edit_batch(buffer, batch).status == STATUS_OK);
+    }
+    UndoId group = { 0 };
+    TEST_ASSERT(buffer_commit_edit(buffer, slice_empty(), &group) == STATUS_OK);
+    buffer_verify_invariants(buffer);
+    return group;
+}
+
+/**
+ * verify that typing after an undo leaves the older branch's recopied runs intact.
+ */
+static void test_runs_across_branches(void) {
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    BufferApplySpec fill = { .text = SLICE_LIT("a\nb\nc\n") };
+    TEST_ASSERT(buffer_apply_edit(buffer, fill, nullptr) == STATUS_OK);
+
+    UndoId first = type_group(buffer, SLICE_LIT("abcdefghijk"));
+    Snapshot first_text = snapshot(buffer);
+    UndoId older = type_group(buffer, SLICE_LIT("lmnopqrstuvwxyz0123456789"));
+    Snapshot older_text = snapshot(buffer);
+
+    ByteBuffer* steps = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0, &steps) == STATUS_OK);
+    TEST_ASSERT(buffer_undo(buffer, steps) == STATUS_OK);
+    assert_snapshot(buffer, &first_text);
+    UndoId newer = type_group(buffer, SLICE_LIT("ZYXWVUTSRQPONMLKJ"));
+    Snapshot newer_text = snapshot(buffer);
+
+    TEST_ASSERT(buffer_checkout_undo(buffer, older, steps) == STATUS_OK);
+    assert_snapshot(buffer, &older_text);
+    TEST_ASSERT(buffer_checkout_undo(buffer, first, steps) == STATUS_OK);
+    assert_snapshot(buffer, &first_text);
+    TEST_ASSERT(buffer_checkout_undo(buffer, newer, steps) == STATUS_OK);
+    assert_snapshot(buffer, &newer_text);
+
+    byte_buffer_destroy(steps);
+    buffer_destroy(buffer);
+}
+
+/**
  * run all change set unit tests.
  *
  * @return zero on success
@@ -330,6 +495,9 @@ int main(void) {
         { "record_open_composition", test_record_open_composition },
         { "invert_and_mapping", test_invert_and_mapping },
         { "record_open_ascending_fast_path", test_record_ascending },
+        { "compose_edges", test_compose_edges },
+        { "batch_edges", test_batch_edges },
+        { "runs_across_branches", test_runs_across_branches },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

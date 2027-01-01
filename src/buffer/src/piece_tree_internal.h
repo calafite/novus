@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-12
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -19,6 +19,11 @@ typedef enum : u8 {
     PIECE_SRC_ORIG = 0,
     PIECE_SRC_ADD = 1,
 } PieceSourceKind;
+
+typedef struct {
+    u64 offset;
+    u64 length;
+} PieceSpan;
 
 typedef struct {
     u64 src_offset;
@@ -52,11 +57,6 @@ typedef struct {
     NodeId stack[AVL_MAX_DEPTH];
     u8 depth;
 } PieceCursor;
-
-typedef struct {
-    u64 offset;
-    u64 length;
-} PieceSpan;
 
 typedef struct {
     u32 generation;
@@ -143,6 +143,18 @@ ByteSlice piece_tree_node_slice(const PieceTree* tree, const PieceNode* node);
  * @return number of LF bytes found
  */
 u32 piece_tree_count_lf(ByteSlice slice);
+
+/**
+ * count the LF bytes of one fragment of a piece whose own total is already known.
+ *
+ * scans the fragment or the bytes around it, whichever is shorter.
+ *
+ * @param piece all bytes of the piece
+ * @param piece_lines LF count of the whole piece
+ * @param span fragment offset and length inside the piece
+ * @return number of LF bytes inside the fragment
+ */
+u32 piece_tree_span_lines(ByteSlice piece, u32 piece_lines, PieceSpan span);
 
 /**
  * recompute height, subtree byte length, and subtree line count for a node.

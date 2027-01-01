@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-22
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 
 #include "layout_internal.h"
@@ -57,6 +57,7 @@ typedef struct {
     u64 anchor_line;
     u64 anchor_rows;
     u64 cursor_line;
+    u64 view_rows;
     const ScrollAnchor* anchor;
 } WrappedDistance;
 
@@ -1528,16 +1529,14 @@ static void update_horiz_scroll(const LayoutEnv* env, VisualPos cursor_pos, Scro
 }
 
 /**
- * count visual rows between anchor and cursor, stopping once view_rows is reached.
+ * count visual rows from the top of the view down to the start of the cursor line.
+ *
+ * every line holds at least one row, so stopping at the viewport height bounds the walk by the
+ * view rather than by how far away the cursor is; any count that reaches the height means unseen.
  *
  * @param env non-null layout environment
- * @param anchor_line top logical line index
- * @param anchor_rows visual row count of anchor_line
- * @param cursor_line cursor logical line index
- * @param anchor non-null scroll anchor holding top_visual_row
- * @param cursor_row cursor visual row within cursor_line
- * @param view_rows viewport height bound
- * @param out_dist non-null output receiving bounded distance in visual rows
+ * @param distance top and cursor lines, scroll anchor, and viewport height
+ * @param out_dist non-null output receiving the row count
  * @return execution status: status_ok on success, or the first buffer lookup error
  */
 [[nodiscard]] static ExecStatus wrapped_row_distance(
@@ -1547,13 +1546,12 @@ static void update_horiz_scroll(const LayoutEnv* env, VisualPos cursor_pos, Scro
 ) {
     TextSource source = buffer_text_source(env->buf);
     u64 dist = distance.anchor_rows - distance.anchor->top_visual_row;
-    for (u64 line = distance.anchor_line + 1U; line < distance.cursor_line; line += 1U) {
+    u64 line = distance.anchor_line + 1U;
+    while (line < distance.cursor_line && dist < distance.view_rows) {
         ByteOffsetResult start_res = text_source_line_start(source, line_index(line));
         TRY(start_res.status);
         dist += layout_visual_rows(env, start_res.offset.raw);
-        if (dist >= UINT32_MAX) {
-            break;
-        }
+        line += 1U;
     }
     *out_dist = dist;
     return STATUS_OK;
@@ -1611,6 +1609,7 @@ static void update_horiz_scroll(const LayoutEnv* env, VisualPos cursor_pos, Scro
             .anchor_line = anchor_line,
             .anchor_rows = anchor_rows,
             .cursor_line = cursor_line,
+            .view_rows = view_rows,
             .anchor = anchor,
         };
         TRY(wrapped_row_distance(env, distance, &dist));

@@ -1,15 +1,18 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "buffer/buffer.h"
 #include "buffer/change.h"
+#include "change_internal.h"
 #include "buffer/text_source.h"
 #include "buffer/undo.h"
+#include "buffer_test_internal.h"
 #include "core/allocator.h"
 #include "core/arena.h"
 #include "core/byte_buffer.h"
+#include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "workspace.h"
@@ -25,6 +28,7 @@
 #include <stdio.h>
 
 constexpr u64 OOM_MAX_STEPS = 4096U;
+constexpr u64 PIECE_BYTES = 40000;
 
 /**
  * run a single change set lifecycle exercising record, clone, and invert under allocator.
@@ -236,6 +240,167 @@ static void test_oom_buffer(void) {
             return;
         }
         TEST_ASSERT(status == STATUS_ERR_OOM);
+        fail_point += 1U;
+    }
+    TEST_ASSERT(false);
+}
+
+/**
+ * assert that the text equals the original with the open changes applied to it.
+ *
+ * inserted bytes are all the letter x, so the changes describe the whole difference.
+ *
+ * @param buffer buffer with an open edit group
+ * @param original text before the group started
+ */
+static void assert_batch_agreement(const Buffer* buffer, ByteSlice original) {
+    const ChangeSet* changes = buffer_open_changes(buffer);
+    u64 count = change_set_count(changes);
+    u64 before = 0;
+    u64 after = 0;
+    for (u64 index = 0; index <= count; index += 1U) {
+        u64 end = original.len;
+        if (index < count) {
+            end = change_set_items(changes)[index].pos;
+        }
+        for (; before < end; before += 1U) {
+            u8 byte = 0;
+            TEST_ASSERT(buffer_read(buffer, after, 1, &byte) == STATUS_OK);
+            TEST_ASSERT(byte == original.ptr[before]);
+            after += 1U;
+        }
+        if (index < count) {
+            Change change = change_set_items(changes)[index];
+            for (u64 inserted = 0; inserted < change.inserted_len; inserted += 1U) {
+                u8 byte = 0;
+                TEST_ASSERT(buffer_read(buffer, after, 1, &byte) == STATUS_OK);
+                TEST_ASSERT(byte == 'x');
+                after += 1U;
+            }
+            before += change.deleted_len;
+        }
+    }
+    TEST_ASSERT(buffer_total_bytes(buffer) == after);
+    buffer_verify_invariants(buffer);
+}
+
+typedef struct {
+    u64 cursors;
+    u64 delete_length;
+    u64 text_length;
+} BatchCase;
+
+/**
+ * type twice at several cursors, failing one allocation made by the batches, and check that the
+ * text, the open changes and the revision still agree.
+ *
+ * @param fault unarmed fault allocator, armed once the buffer is ready
+ * @param fail_point number of batch allocations to let through
+ * @param shape cursor count and the replacement made at each
+ * @return execution status of the first failing batch, or STATUS_OK
+ */
+static ExecStatus run_batch_cycle(FaultAllocator* fault, u64 fail_point, BatchCase shape) {
+    static u8 typed[PIECE_BYTES];
+    core_memset(typed, 'x', sizeof(typed));
+    u8 lines[200];
+    for (u64 index = 0; index < sizeof(lines); index += 2U) {
+        lines[index] = 'a';
+        lines[index + 1U] = '\n';
+    }
+    ByteSlice original = slice_from_parts(lines, sizeof(lines));
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(fault_allocator_iface(fault), &buffer) == STATUS_OK);
+    for (u64 index = original.len; index > 0; index -= 1U) {
+        BufferApplySpec piece = { .text = slice_sub(original, index - 1U, index) };
+        TEST_ASSERT(buffer_apply_edit(buffer, piece, nullptr) == STATUS_OK);
+    }
+    TEST_ASSERT(buffer_begin_edit(buffer, slice_empty()) == STATUS_OK);
+    u64 revision = buffer_edit_rev(buffer);
+    u64 applied = 0;
+    ExecStatus status = STATUS_OK;
+    BufferReplaceSpec edits[8];
+    fault_allocator_arm(fault, fail_point);
+    for (u64 key = 0; key < 2U && status == STATUS_OK; key += 1U) {
+        u64 stride = 2U + (key * (shape.text_length - shape.delete_length));
+        for (u64 index = 0; index < shape.cursors; index += 1U) {
+            edits[index] = (BufferReplaceSpec){
+                .offset = index * stride,
+                .delete_length = shape.delete_length,
+                .text = slice_from_parts(typed, shape.text_length),
+            };
+        }
+        BufferBatch batch = { .edits = edits, .count = shape.cursors };
+        BufferBatchResult result = buffer_edit_batch(buffer, batch);
+        status = result.status;
+        applied += result.applied;
+    }
+    TEST_ASSERT(buffer_edit_rev(buffer) == revision + applied);
+    assert_batch_agreement(buffer, original);
+    buffer_destroy(buffer);
+    return status;
+}
+
+/**
+ * sweep OOM fail points across the allocations of one batch shape.
+ *
+ * @param shape cursor count and replacement, which select the rebuild or the per-edit path
+ */
+static void sweep_batch_shape(BatchCase shape) {
+    u64 fail_point = 0;
+    while (fail_point < OOM_MAX_STEPS) {
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        ExecStatus status = run_batch_cycle(&fault, fail_point, shape);
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+        if (fault.total_failures == 0) {
+            TEST_ASSERT(status == STATUS_OK);
+            fprintf(stdout, "  oom sweep batch: %" PRIu64 " fail-points\n", fail_point);
+            return;
+        }
+        TEST_ASSERT(status == STATUS_ERR_OOM);
+        fail_point += 1U;
+    }
+    TEST_ASSERT(false);
+}
+
+/**
+ * sweep OOM fail points against a tree of about two hundred pieces. eight edits are dense enough
+ * to rebuild it and four copy paths. the four insert whole add pages, so that memory can run out
+ * between one edit and the next, and delete nothing, because a failed replacement that deletes
+ * may be left half applied.
+ */
+static void test_oom_batch(void) {
+    sweep_batch_shape((BatchCase){ .cursors = 8, .delete_length = 1, .text_length = 2 });
+    sweep_batch_shape((BatchCase){ .cursors = 4, .text_length = PIECE_BYTES });
+}
+
+/**
+ * sweep OOM fail points across composing one change set into another.
+ */
+static void test_oom_compose(void) {
+    u64 fail_point = 0;
+    while (fail_point < OOM_MAX_STEPS) {
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        ChangeSet* earlier = nullptr;
+        ChangeSet* later = nullptr;
+        TEST_ASSERT(change_set_create(fault_allocator_iface(&fault), &earlier) == STATUS_OK);
+        TEST_ASSERT(change_set_create(test_allocator(), &later) == STATUS_OK);
+        TEST_ASSERT(change_set_record_open(earlier, 0, 0, 1) == STATUS_OK);
+        for (u64 index = 0; index < 64U; index += 1U) {
+            TEST_ASSERT(change_set_record_open(later, (index * 3U) + 2U, 0, 1) == STATUS_OK);
+        }
+        fault_allocator_arm(&fault, fail_point);
+        ExecStatus status = change_set_compose(earlier, later);
+        u64 count = change_set_count(earlier);
+        change_set_destroy(later);
+        change_set_destroy(earlier);
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+        if (status == STATUS_OK) {
+            TEST_ASSERT(count == 65U);
+            return;
+        }
+        TEST_ASSERT(status == STATUS_ERR_OOM && count == 1U);
         fail_point += 1U;
     }
     TEST_ASSERT(false);
@@ -520,6 +685,8 @@ int main(void) {
         { "oom_change_set", test_oom_change_set },
         { "oom_undo_tree", test_oom_undo_tree },
         { "oom_buffer", test_oom_buffer },
+        { "oom_batch", test_oom_batch },
+        { "oom_compose", test_oom_compose },
         { "oom_selection", test_oom_selection },
         { "oom_regex_compile", test_oom_regex_compile },
         { "oom_regex_search", test_oom_regex_search },

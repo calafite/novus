@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-13
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -35,6 +35,17 @@ typedef struct {
     u64 actual_offset;
     u64 actual_delete;
 } BufferReplaceResult;
+
+typedef struct {
+    BufferReplaceSpec* edits;
+    u64 count;
+    ChangeSet* changes;
+} BufferBatch;
+
+typedef struct {
+    ExecStatus status;
+    u64 applied;
+} BufferBatchResult;
 
 typedef struct {
     u64 offset;
@@ -451,6 +462,27 @@ void buffer_mark_saved(Buffer* buffer);
  * @return execution status and snapped actual offset and delete length
  */
 [[nodiscard]] BufferReplaceResult buffer_edit_replace(Buffer* buffer, BufferReplaceSpec spec);
+
+/**
+ * apply an ordered list of disjoint replacements inside the open edit transaction.
+ *
+ * every offset is given in the coordinates before the batch, and no edit may start before the
+ * previous one ends. the text, change records, and revision count end up as if each edit had been
+ * passed to buffer_edit_replace in order with its offset shifted by the earlier edits. each
+ * applied edit is rewritten in place with its actual offset and delete length at the moment it
+ * applied.
+ *
+ * on failure the first applied edits, possibly none, are in the text and in both change sets. the
+ * edit that failed may also be half applied, its range deleted and its text not inserted, in which
+ * case the text no longer matches the change sets. the caller must abort the group to recover,
+ * which needs a transaction opened with buffer_edit_begin and ended with buffer_edit_abort.
+ *
+ * @param buffer non-null buffer handle with an active open transaction
+ * @param batch edits to apply, and an optional change set replaced by this batch's records in
+ * pre-batch coordinates
+ * @return execution status and the number of edits applied
+ */
+[[nodiscard]] BufferBatchResult buffer_edit_batch(Buffer* buffer, BufferBatch batch);
 
 /**
  * commit the open edit transaction into the undo tree and notify observers.
