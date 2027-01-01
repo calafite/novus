@@ -281,6 +281,17 @@ static void report_opened(Workspace* workspace, BufferId id) {
 }
 
 /**
+ * report whether the focused view still shows a buffer after hooks ran.
+ *
+ * @param workspace active editor workspace.
+ * @param id buffer identifier a command just opened or reloaded.
+ * @return true when the focused view shows id.
+ */
+static bool shows_buffer(const Workspace* workspace, BufferId id) {
+    return buffer_id_eq(ws_focused_view_const(workspace)->buffer, id);
+}
+
+/**
  * match a numeric buffer identifier or one-based buffer ordinal.
  *
  * @param workspace active editor workspace.
@@ -465,7 +476,7 @@ static ExecStatus cmd_edit(void* user_data, const ExCmdCtx* context) {
             ws_set_error(workspace, "file not found");
         } else if (status != STATUS_OK) {
             ws_set_error(workspace, "reload failed");
-        } else {
+        } else if (shows_buffer(workspace, current_id)) {
             feedback_file(workspace, current_id, "reloaded");
         }
         return status;
@@ -485,10 +496,13 @@ static ExecStatus cmd_edit(void* user_data, const ExCmdCtx* context) {
         return status;
     }
     status = ws_show_opened(workspace, session_focus(workspace->session), id);
-    if (status == STATUS_OK && workspace->msg_log->message_len == 0) {
+    if (status != STATUS_OK || !shows_buffer(workspace, id)) {
+        return status;
+    }
+    if (workspace->msg_log->message_len == 0) {
         report_opened(workspace, id);
     }
-    return status;
+    return STATUS_OK;
 }
 
 /**

@@ -1817,6 +1817,56 @@ static void test_hook_undo(void) {
 }
 
 /**
+ * run a command while a hook changes the buffers on one event, then check every view.
+ *
+ * @param event subscribed event name.
+ * @param action statement in Ruby the hook runs on its first two events.
+ * @param command ex command that triggers the event.
+ */
+static void command_with_hook(const char* event, const char* action, const char* command) {
+    Fx fx;
+    limited_fx(&fx);
+    ruby_ok(&fx, "Novus.exec('e /etc/passwd')");
+    char hook[SOURCE_CAP];
+    int length = snprintf(
+        hook, sizeof(hook),
+        "$runs = 0\nNovus.on(:%s) do |event|\n  $runs += 1\n  next if $runs > 2\n  %s\nend", event,
+        action
+    );
+    TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(hook));
+    ruby_ok(&fx, hook);
+    static_cast(void, ex_exec_line(fx.ws, fx.frame, slice_from_cstr(command)));
+    expect_value(&fx, "$runs > 0", "true");
+    TEST_ASSERT(ws_buffer_count(fx.ws) >= 1U);
+    for (ViewId view = ws_next_view(fx.ws, VIEW_NULL); !view_id_is_null(view);
+         view = ws_next_view(fx.ws, view)) {
+        TEST_ASSERT(session_buffer_live(fx.ws->session, ws_view_const(fx.ws, view)->buffer.raw));
+    }
+    fx_destroy(&fx);
+}
+
+/**
+ * verify a hook may close or open buffers while a command opens, closes or reloads one.
+ */
+static void test_hook_buffers(void) {
+    static const char* const ACTIONS[] = {
+        "Novus.exec('bd!')",
+        "Novus.exec(\"bd! #{event.buffer_id}\")",
+        "Novus.exec('enew')",
+        "Novus.exec('split'); Novus.exec('bd!')",
+    };
+    for (u32 index = 0; index < sizeof(ACTIONS) / sizeof(ACTIONS[0]); index += 1U) {
+        command_with_hook("buf_opened", ACTIONS[index], "enew");
+        command_with_hook("buf_opened", ACTIONS[index], "e /etc/group");
+        command_with_hook("buf_closed", ACTIONS[index], "bd!");
+        command_with_hook("focus_changed", ACTIONS[index], "bd!");
+        command_with_hook("buf_reloaded", ACTIONS[index], "e!");
+        command_with_hook("focus_changed", ACTIONS[index], "e!");
+        command_with_hook("focus_changed", ACTIONS[index], "split");
+    }
+}
+
+/**
  * every test in this file, by reported name.
  */
 static const TestCase CASES[] = {
@@ -1882,6 +1932,7 @@ static const TestCase CASES[] = {
     { "plugin_batch_oom", test_plugin_batch_oom },
     { "hook_typing", test_hook_typing },
     { "hook_undo", test_hook_undo },
+    { "hook_buffers", test_hook_buffers },
 };
 
 /**

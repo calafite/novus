@@ -96,14 +96,31 @@ ViewId ws_next_view(const Workspace* workspace, ViewId after) {
 }
 
 /**
- * switch a view to show another buffer with a fresh selection at byte zero.
+ * report the focused view and its buffer on the workspace bus.
+ *
+ * @param workspace non-null workspace handle, whose state must be settled.
+ */
+void ws_emit_focus(Workspace* workspace) {
+    assert(workspace != nullptr);
+    const ViewId focus = session_focus(workspace->session);
+    WsEvent event = {
+        .kind = WS_EVT_FOCUS_CHANGED,
+        .buffer = ws_view_const(workspace, focus)->buffer,
+        .view = focus,
+        .path = slice_empty(),
+    };
+    ws_bus_emit(workspace->bus, &event);
+}
+
+/**
+ * bind a buffer to a view and reset selection and scroll anchor, without reporting a focus change.
  *
  * @param workspace non-null workspace handle.
- * @param view live view identifier.
- * @param buffer live buffer identifier to display.
+ * @param view target view identifier.
+ * @param buffer live buffer identifier to bind.
  * @return success status STATUS_OK, or an allocation error.
  */
-[[nodiscard]] ExecStatus ws_bind_buffer(Workspace* workspace, ViewId view, BufferId buffer) {
+[[nodiscard]] ExecStatus ws_rebind_view(Workspace* workspace, ViewId view, BufferId buffer) {
     assert(workspace != nullptr);
     assert(!ws_slot_mut(workspace, ws_view(workspace, view)->buffer)->group_open);
     SelectionSet* fresh = nullptr;
@@ -134,16 +151,25 @@ ViewId ws_next_view(const Workspace* workspace, ViewId after) {
     layout_cache_invalidate_all(target->cache);
     if (view_id_eq(view, session_focus(workspace->session))) {
         ws_reset_command(workspace);
-        WsEvent focus_evt = {
-            .kind = WS_EVT_FOCUS_CHANGED,
-            .buffer = buffer,
-            .view = view,
-            .path = slice_empty(),
-        };
-        ws_bus_emit(workspace->bus, &focus_evt);
     } else {
         slot->git_fresh = false;
         gsign_slot_mark_stale(&slot->signs);
+    }
+    return STATUS_OK;
+}
+
+/**
+ * switch a view to show another buffer with a fresh selection at byte zero.
+ *
+ * @param workspace non-null workspace handle.
+ * @param view live view identifier.
+ * @param buffer live buffer identifier to display.
+ * @return success status STATUS_OK, or an allocation error.
+ */
+[[nodiscard]] ExecStatus ws_bind_buffer(Workspace* workspace, ViewId view, BufferId buffer) {
+    TRY(ws_rebind_view(workspace, view, buffer));
+    if (view_id_eq(view, session_focus(workspace->session))) {
+        ws_emit_focus(workspace);
     }
     return STATUS_OK;
 }
@@ -183,8 +209,12 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
 [[nodiscard]] ExecStatus ws_show_opened(Workspace* workspace, ViewId view, BufferId buffer) {
     assert(workspace != nullptr);
     BufferId previous = ws_view_const(workspace, view)->buffer;
+    const u64 identity = ws_slot_ref(workspace, previous)->identity;
     TRY(ws_bind_buffer(workspace, view, buffer));
-    if (buffer_id_eq(previous, buffer) || !pristine_scratch(workspace, previous)) {
+    if (buffer_id_eq(previous, buffer) || !ws_buffer_is(workspace, previous, identity)) {
+        return STATUS_OK;
+    }
+    if (!pristine_scratch(workspace, previous)) {
         return STATUS_OK;
     }
     return ws_close_buffer(workspace, previous, false);
@@ -279,9 +309,43 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
 }
 
 /**
+ * move every view off a buffer that is about to close, onto another buffer or a fresh scratch one.
+ *
+ * @param workspace non-null workspace handle.
+ * @param id live buffer identifier to release.
+ * @param out_created set to the scratch buffer when one had to be created.
+ * @param out_refocused set to true when the focused view moved.
+ * @return success status STATUS_OK, or an allocation error.
+ */
+[[nodiscard]] static ExecStatus release_views(
+    Workspace* workspace,
+    BufferId id,
+    BufferId* out_created,
+    bool* out_refocused
+) {
+    BufferId replacement = ws_buffer_cycle(workspace, id, true);
+    if (buffer_id_eq(replacement, id)) {
+        TRY(ws_make_scratch(workspace, &replacement));
+        *out_created = replacement;
+    }
+    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
+         view_id = ws_next_view(workspace, view_id)) {
+        if (!buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id)) {
+            continue;
+        }
+        TRY(ws_rebind_view(workspace, view_id, replacement));
+        if (view_id_eq(view_id, session_focus(workspace->session))) {
+            *out_refocused = true;
+        }
+    }
+    return STATUS_OK;
+}
+
+/**
  * close a buffer, switching views to another buffer or a fresh scratch buffer.
  *
- * detaches buffer observers before destroying the buffer or its highlighting state.
+ * the buffer stays readable while hooks handle its closing, and is destroyed after they return.
+ * views that a hook points back at it are moved off again.
  *
  * @param workspace non-null workspace handle.
  * @param id live buffer identifier.
@@ -294,16 +358,10 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
     if (!force && ws_buffer_dirty(workspace, id)) {
         return STATUS_ERR_BUSY;
     }
-    BufferId replacement = ws_buffer_cycle(workspace, id, true);
-    if (buffer_id_eq(replacement, id)) {
-        TRY(ws_new_scratch(workspace, &replacement));
-    }
-    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_next_view(workspace, view_id)) {
-        if (buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id)) {
-            TRY(ws_bind_buffer(workspace, view_id, replacement));
-        }
-    }
+    const u64 identity = ws_slot_ref(workspace, id)->identity;
+    BufferId created = BUFFER_NULL;
+    bool refocused = false;
+    TRY(release_views(workspace, id, &created, &refocused));
     WsEvent closed = {
         .kind = WS_EVT_BUF_CLOSED,
         .buffer = id,
@@ -311,8 +369,17 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
         .path = byte_buffer_slice(ws_slot_ref(workspace, id)->real_path),
     };
     ws_bus_emit(workspace->bus, &closed);
-    ws_slot_destroy(workspace, id);
-    ws_sync_tabline(workspace);
+    if (ws_buffer_is(workspace, id, identity)) {
+        TRY(release_views(workspace, id, &created, &refocused));
+        ws_slot_destroy(workspace, id);
+        ws_sync_tabline(workspace);
+    }
+    if (!buffer_id_is_null(created) && session_buffer_live(workspace->session, created.raw)) {
+        static_cast(void, ws_emit_opened(workspace, created, slice_empty()));
+    }
+    if (refocused) {
+        ws_emit_focus(workspace);
+    }
     return STATUS_OK;
 }
 

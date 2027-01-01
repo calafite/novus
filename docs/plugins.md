@@ -212,6 +212,8 @@ Each entry passed to `Novus.pick` may be a plain `String` or a `Hash` with symbo
 
 Supported events: `:buf_opened`, `:buf_reloaded`, `:buf_saved`, `:buf_closed`, `:focus_changed`, `:theme_changed`, `:options_changed`, `:dirty_changed`, `:cursor_moved`.
 
+Buffer and focus events run once the change they report is complete, so a hook may open, close or edit buffers. During `:buf_closed` the closed buffer can still be read through `event.buffer`.
+
 ### `Novus::Plugin`
 
 Exposed as the block argument to `Novus.plugin`: `id`, `name`, `version`, `description`, `command`, `map`, `on`, `on_unload`, `option`, `config`, `set_option`, and `require_relative`.

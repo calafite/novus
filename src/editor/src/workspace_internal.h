@@ -336,6 +336,52 @@ void ws_sync_tabline(Workspace* workspace);
 [[nodiscard]] ExecStatus ws_detect_syntax(Workspace* workspace, BufferSlot* slot, ByteSlice path);
 
 /**
+ * create a new unnamed empty scratch buffer without reporting it on the workspace bus.
+ *
+ * @param workspace non-null workspace handle.
+ * @param out_id non-null output receiving the new buffer identifier.
+ * @return success status STATUS_OK, or an error status on failure.
+ */
+[[nodiscard]] ExecStatus ws_make_scratch(Workspace* workspace, BufferId* out_id);
+
+/**
+ * report an opened buffer on the workspace bus.
+ *
+ * @param workspace non-null workspace handle, whose state must be settled.
+ * @param id live buffer identifier.
+ * @param path resolved file path that outlives the event, or empty.
+ * @return success status STATUS_OK, or STATUS_ERR_NOT_FOUND when a hook closed the buffer.
+ */
+[[nodiscard]] ExecStatus ws_emit_opened(Workspace* workspace, BufferId id, ByteSlice path);
+
+/**
+ * report whether a buffer survived an event, whose hooks may close it and reuse its identifier.
+ *
+ * @param workspace non-null workspace handle.
+ * @param id buffer identifier to inspect.
+ * @param identity slot identity recorded before the event.
+ * @return true when id is live and still has that identity.
+ */
+[[nodiscard]] bool ws_buffer_is(const Workspace* workspace, BufferId id, u64 identity);
+
+/**
+ * bind a buffer to a view and reset selection and scroll anchor, without reporting a focus change.
+ *
+ * @param workspace non-null workspace handle.
+ * @param view target view identifier.
+ * @param buffer live buffer identifier to bind.
+ * @return success status STATUS_OK, or an allocation error.
+ */
+[[nodiscard]] ExecStatus ws_rebind_view(Workspace* workspace, ViewId view, BufferId buffer);
+
+/**
+ * report the focused view and its buffer on the workspace bus.
+ *
+ * @param workspace non-null workspace handle, whose state must be settled.
+ */
+void ws_emit_focus(Workspace* workspace);
+
+/**
  * detach buffer services and destroy a live slot owned by the workspace.
  *
  * @param workspace active workspace that owns the slot.
