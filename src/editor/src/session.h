@@ -31,7 +31,8 @@ typedef struct Session Session;
  * per-buffer state owned by the session slab pool.
  *
  * observers are attached when the buffer is created or reloaded and must be detached
- * before destroying the buffer, syntax cache, or grammar parse state.
+ * before destroying the buffer, syntax cache, or grammar parse state. group_dirty holds
+ * whether the buffer was dirty when its edit group opened.
  */
 struct BufferSlot {
     u64 identity;
@@ -54,6 +55,7 @@ struct BufferSlot {
     GitSignSlot signs;
     bool syntax_overridden;
     bool group_open;
+    bool group_dirty;
 };
 
 constexpr u32 AST_HIST_CAP = 32;
