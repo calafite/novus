@@ -222,13 +222,13 @@ static void capture_staged(const char* repo_dir, ByteBuffer* out) {
 static void check_hunk_apply_patch(const GitHunkList* list) {
     ByteBuffer* old_buf = nullptr;
     TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &old_buf) == STATUS_OK);
-    TEST_ASSERT(git_hunk_old_text(list, 0U, old_buf) == STATUS_OK);
+    TEST_ASSERT(git_hunk_old_text(list, 0U, (GitTextForm){ 0 }, old_buf) == STATUS_OK);
     TEST_ASSERT(byte_buffer_length(old_buf) == 0U);
-    TEST_ASSERT(git_hunk_old_text(list, 1U, old_buf) == STATUS_OK);
+    TEST_ASSERT(git_hunk_old_text(list, 1U, (GitTextForm){ 0 }, old_buf) == STATUS_OK);
     TEST_ASSERT(slice_eq(byte_buffer_slice(old_buf), SLICE_LIT("old_one\nold_two")));
-    TEST_ASSERT(git_hunk_old_text(list, 2U, old_buf) == STATUS_OK);
+    TEST_ASSERT(git_hunk_old_text(list, 2U, (GitTextForm){ 0 }, old_buf) == STATUS_OK);
     TEST_ASSERT(slice_eq(byte_buffer_slice(old_buf), SLICE_LIT("gone_one\ngone_two")));
-    TEST_ASSERT(git_hunk_old_text(list, 99U, old_buf) == STATUS_ERR_INVALID);
+    TEST_ASSERT(git_hunk_old_text(list, 99U, (GitTextForm){ 0 }, old_buf) == STATUS_ERR_INVALID);
     byte_buffer_destroy(old_buf);
 
     ByteBuffer* patch_buf = nullptr;
@@ -463,6 +463,38 @@ static void test_revert_unsaved(void) {
 }
 
 /**
+ * verify reverting a hunk adds no carriage returns or byte order mark to the text.
+ */
+static void test_revert_form(void) {
+    if (!git_available()) {
+        return;
+    }
+    TmpRepo repo = { 0 };
+    setup_sample_repo(&repo);
+    const char* crlf_argv[] = {
+        "git", "-C", repo.dir, "config", "core.autocrlf", "false", nullptr,
+    };
+    const char* commit_argv[] = { "git", "-C", repo.dir, "commit", "-qam", "crlf", nullptr };
+    TEST_ASSERT(run_argv(crlf_argv, nullptr) == 0);
+    write_file(repo.dir, "sample.txt", "\xEF\xBB\xBFone\r\ntwo\r\nthree\r\nfour\r\n");
+    TEST_ASSERT(run_argv(commit_argv, nullptr) == 0);
+    write_file(repo.dir, "sample.txt", "\xEF\xBB\xBFONE\r\nTWO\r\nfour\r\n");
+    char cmd[256];
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 24U, 80U);
+    test_fmt(cmd, sizeof(cmd), ":e %s/sample.txt<CR>", repo.dir);
+    keys(&fx, cmd);
+    keys(&fx, "1gg:git-revert<CR>");
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text) == STATUS_OK);
+    read_focused_buf(&fx, text);
+    TEST_ASSERT(slice_eq(byte_buffer_slice(text), SLICE_LIT("one\ntwo\nthree\nfour\n")));
+    byte_buffer_destroy(text);
+    fx_destroy(&fx);
+    repo_remove(&repo);
+}
+
+/**
  * test workspace create and destroy with githunk attached under a tracking FaultAllocator.
  */
 static void test_fault_allocator_clean(void) {
@@ -557,6 +589,7 @@ int main(void) {
         { "parse_hunk_details", test_parse_hunk_details },
         { "interactive_repo_flow", test_interactive_repo_flow },
         { "revert_unsaved", test_revert_unsaved },
+        { "revert_form", test_revert_form },
         { "revert_eof_newlines", test_revert_eof_newlines },
         { "fault_allocator_clean", test_fault_allocator_clean },
     };

@@ -791,16 +791,17 @@ static void mark_signs_stale(Workspace* workspace) {
         hunk_target_clear(&target);
         return status;
     }
+    const Buffer* buf = ws_focused_buffer_const(workspace)->buf;
     ByteBuffer* old_text = nullptr;
     status = byte_buffer_create(workspace->allocator, 0U, &old_text);
     if (status == STATUS_OK) {
-        status = git_hunk_old_text(target.hunks, target.hunk_idx, old_text);
+        const GitTextForm form = { buffer_is_crlf(buf), buffer_has_bom(buf) };
+        status = git_hunk_old_text(target.hunks, target.hunk_idx, form, old_text);
     }
     u64 start = 0U;
     u64 end = 0U;
     if (status == STATUS_OK) {
         GitHunk hunk = git_hunk_list_at(target.hunks, target.hunk_idx);
-        const Buffer* buf = ws_focused_buffer_const(workspace)->buf;
         status = compute_revert_range(buf, hunk, old_text, &start, &end);
     }
     if (status == STATUS_OK) {

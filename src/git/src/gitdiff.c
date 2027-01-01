@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "git/gitdiff.h"
 
@@ -664,16 +664,32 @@ static ExecStatus format_apply_patch(
 }
 
 /**
+ * drop the carriage return that ends the collected text, if there is one.
+ *
+ * @param text non-null collected lines without a final LF
+ * @return success, or a buffer resize error
+ */
+static ExecStatus drop_final_cr(ByteBuffer* text) {
+    const u64 len = byte_buffer_length(text);
+    if (len == 0 || byte_buffer_data(text)[len - 1U] != '\r') {
+        return STATUS_OK;
+    }
+    return byte_buffer_resize(text, len - 1U);
+}
+
+/**
  * extract the original removed lines of a hunk joined with LF for in-buffer revert.
  *
  * @param list non-null hunk list owning the target hunk
  * @param index zero-based hunk index strictly below git_hunk_list_count(list)
+ * @param form bytes to leave out: the CR of each CRLF line end, and the byte order mark of the file
  * @param out_text non-null destination byte buffer overwritten on success
  * @return execution status; STATUS_OK on success, invalid, overflow, or OOM
  */
 [[nodiscard]] ExecStatus git_hunk_old_text(
     const GitHunkList* list,
     u32 index,
+    GitTextForm form,
     ByteBuffer* out_text
 ) {
     if (list == nullptr || out_text == nullptr) {
@@ -699,7 +715,10 @@ static ExecStatus format_apply_patch(
         if (bare.len == 0 || bare.ptr[0] != '-') {
             continue;
         }
-        if (wrote_any) {
+        if (wrote_any && form.crlf) {
+            status = drop_final_cr(stage);
+        }
+        if (status == STATUS_OK && wrote_any) {
             status = byte_buffer_append(stage, SLICE_LIT("\n"));
         }
         if (status == STATUS_OK) {
@@ -707,9 +726,20 @@ static ExecStatus format_apply_patch(
             wrote_any = true;
         }
     }
+    const GitHunk hunk = git_hunk_list_at(list, index);
+    const bool ends_crlf = form.crlf && !hunk.old_no_nl;
+    if (status == STATUS_OK && ends_crlf) {
+        status = drop_final_cr(stage);
+    }
     if (status == STATUS_OK) {
+        ByteSlice text = byte_buffer_slice(stage);
+        const ByteSlice mark = SLICE_LIT("\xEF\xBB\xBF");
+        const bool at_top = form.bom && hunk.old_start == 1U;
+        if (at_top && slice_eq(slice_take(text, mark.len), mark)) {
+            text = slice_drop(text, mark.len);
+        }
         byte_buffer_clear(out_text);
-        status = byte_buffer_append(out_text, byte_buffer_slice(stage));
+        status = byte_buffer_append(out_text, text);
     }
     byte_buffer_destroy(stage);
     return status;
