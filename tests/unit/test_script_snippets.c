@@ -2039,6 +2039,20 @@ static void test_prompt_ends_insert(void) {
 }
 
 /**
+ * verify a plugin that puts a cursor inside a character gets the start of that character.
+ */
+static void test_cursor_inside(void) {
+    Fx fx;
+    snip_fx(&fx, "\u00e9x");
+    TEST_ASSERT(script_ensure_bridge(fx.ws) == STATUS_OK);
+    ruby_ok(&fx, "Novus.view.cursor = 1");
+    FX_SELS(&fx, fwd(0, 0));
+    ruby_ok(&fx, "Novus.view.set_selections([[1, 3]])");
+    FX_SELS(&fx, fwd(0, 3));
+    fx_destroy(&fx);
+}
+
+/**
  * every test in this file, by reported name.
  */
 static const TestCase CASES[] = {
@@ -2113,6 +2127,7 @@ static const TestCase CASES[] = {
     { "hook_substitute", test_hook_substitute },
     { "tree_paste", test_tree_paste },
     { "prompt_ends_insert", test_prompt_ends_insert },
+    { "cursor_inside", test_cursor_inside },
 };
 
 /**

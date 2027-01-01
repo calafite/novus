@@ -183,9 +183,9 @@ Each entry passed to `Novus.pick` may be a plain `String` or a `Hash` with symbo
 | `id` | Numeric view identifier. |
 | `buffer` | `Novus::Buffer` displayed in this view. |
 | `cursor` | Primary selection head byte offset. |
-| `cursor=(offset)` | Collapse to a single cursor clamped to the buffer length. |
+| `cursor=(offset)` | Collapse to a single cursor clamped to the buffer length. An offset inside a character moves to its start. |
 | `selections` | Array of `Novus::Selection` objects. |
-| `set_selections(array)` | Replace selections from `Novus::Selection` objects or `[anchor, head]` pairs (non-empty). |
+| `set_selections(array)` | Replace selections from `Novus::Selection` objects or `[anchor, head]` pairs (non-empty). Offsets are clamped and moved to the start of a character as for `cursor=`. |
 | `replace_selections { \|text, sel\| ... }` | Apply returned replacement strings for every selection in one undo group; returning `nil` leaves a selection unchanged. |
 
 ### `Novus::Selection`
