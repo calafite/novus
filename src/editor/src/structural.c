@@ -474,16 +474,16 @@ static void publish_count(Workspace* workspace, u64 count) {
 }
 
 /**
- * executes all substitution edits inside a single undo group and updates
- * buffer views and change mappings.
+ * opens an undo group, executes all substitution edits in it and updates buffer
+ * views and change mappings. the caller commits the group.
  *
  * @param edit active edit context for the target view and buffer, must not be null.
  * @param edits normalized selection set of substitution spans, must not be null.
  * @param slices replacement byte slices aligned with edits, must not be null.
  * @param count number of substitution edits.
- * @return success on commit, or the first group, sweep, or mapping error.
+ * @return success when applied, or the first group, sweep, or mapping error.
  */
-[[nodiscard]] static ExecStatus commit_substitution_edits(
+[[nodiscard]] static ExecStatus sweep_edits(
     EditCtx* edit,
     SelectionSet* edits,
     const ByteSlice* slices,
@@ -503,17 +503,13 @@ static void publish_count(Workspace* workspace, u64 count) {
     if (status != STATUS_OK) {
         return status;
     }
-    status = ed_changes_finish(edit, true, ASSOC_AFTER);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    return ed_group_commit(edit);
+    return ed_changes_finish(edit, true, ASSOC_AFTER);
 }
 
 /**
  * finalizes a substitution job by building edit spans and replacement slices,
  * applying them in one undo group unless an insert group is open, and releasing
- * job resources.
+ * job resources before the commit, whose hooks may start another job.
  *
  * @param workspace active workspace, must not be null.
  * @return success on completion, or the first allocation or edit error.
@@ -533,6 +529,7 @@ static void publish_count(Workspace* workspace, u64 count) {
         return status;
     }
 
+    bool applied = false;
     const u64 count = edit_hits(job);
     EditCtx edit = {
         .ws = workspace,
@@ -559,21 +556,24 @@ static void publish_count(Workspace* workspace, u64 count) {
         goto cleanup;
     }
 
-    status = commit_substitution_edits(
+    status = sweep_edits(
         &edit, edits,
         reinterpret_cast(
             const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(job->slices))
         ),
         count
     );
-    if (status == STATUS_OK) {
-        publish_count(workspace, count);
-    }
+    applied = status == STATUS_OK;
 
 cleanup:
     sel_set_destroy(edits);
     structural_job_release(job);
-    return status;
+    if (!applied) {
+        return status;
+    }
+    TRY(ed_group_commit(&edit));
+    publish_count(workspace, count);
+    return STATUS_OK;
 }
 
 /**
