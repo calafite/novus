@@ -477,6 +477,7 @@ static ExecStatus load_new_file(
         return STATUS_OK;
     }
     lsp_detach_buffer(workspace->lsp, id.raw);
+    slot = ws_slot_mut(workspace, id);
     if (!slot->syntax_overridden) {
         TRY(ws_detect_syntax(workspace, slot, override_path));
     }
