@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The report `:lsp-info` opens no longer counts as an unsaved buffer.
 - A rename or other language server edit across files is stopped with a message, instead of aborting the
   editor, when a plugin hook closes one of the files midway.
+- Running out of memory during a plugin or language server edit leaves the text as it was, and the next edit
+  of that buffer no longer aborts the editor.
 
 ### Changed
 

@@ -177,8 +177,45 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 }
 
 /**
+ * encodes the selections to restore after the batch is redone into the workspace
+ * scratch buffer, before any view has been remapped.
+ *
+ * @param workspace workspace holding view and scratch state, must not be null.
+ * @param buffer target buffer identifier.
+ * @param edits edit selection set used when focus is elsewhere, must not be null.
+ * @param blob destination scratch buffer cleared before encoding, must not be null.
+ * @return success on encode, or an out-of-memory error.
+ */
+[[nodiscard]] static ExecStatus encode_landed(
+    const Workspace* workspace,
+    BufferId buffer,
+    const SelectionSet* edits,
+    ByteBuffer* blob
+) {
+    assert(workspace != nullptr);
+    assert(edits != nullptr);
+    assert(blob != nullptr);
+
+    const View* focused = ws_view_const(workspace, session_focus(workspace->session));
+    if (!buffer_id_eq(focused->buffer, buffer)) {
+        return encode_undo_selections(workspace, buffer, edits, blob);
+    }
+    SelectionSet* landed = nullptr;
+    TRY(sel_set_clone(workspace->allocator, focused->sel, &landed));
+    ExecStatus status =
+        sel_set_map(landed, session_changes(workspace->session), SEL_MAP_FORWARD, ASSOC_BEFORE);
+    if (status == STATUS_OK) {
+        byte_buffer_clear(blob);
+        status = sel_set_encode(landed, blob);
+    }
+    sel_set_destroy(landed);
+    return status;
+}
+
+/**
  * executes a prepared batch of edits as a single undo group on the target
- * buffer and remaps all views displaying that buffer.
+ * buffer and remaps all views displaying that buffer. the text stays as it was
+ * when the batch cannot be committed.
  *
  * @param workspace workspace owning the target buffer, must not be null.
  * @param buffer target buffer identifier.
@@ -198,37 +235,31 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     assert(edits != nullptr);
     assert(texts != nullptr);
 
-    BufferSlot* slot = ws_buffer(workspace, buffer);
     TRY(ensure_buf(&workspace->scratch_buf, workspace->allocator));
     ByteBuffer* blob = workspace->scratch_buf;
-    ExecStatus status = encode_undo_selections(workspace, buffer, edits, blob);
-    if (status != STATUS_OK) {
-        return status;
-    }
+    TRY(encode_undo_selections(workspace, buffer, edits, blob));
     const bool was_dirty = ws_buffer_dirty(workspace, buffer);
-    status = buffer_begin_edit(slot->buf, byte_buffer_slice(blob));
-    if (status != STATUS_OK) {
-        return status;
-    }
+    Buffer* target = ws_buffer(workspace, buffer)->buf;
+    BufferEdit group = { 0 };
+    TRY(buffer_edit_begin(target, byte_buffer_slice(blob), &group));
     const ByteSlice* slices =
         reinterpret_cast(const ByteSlice*, reinterpret_cast(const void*, byte_buffer_data(texts)));
-    status = sel_edit_sweep(
-        slot->buf, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
+    ExecStatus status = sel_edit_sweep(
+        target, edits, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER },
         (SelEditTexts){ slices, count }, session_changes(workspace->session)
     );
+    if (status == STATUS_OK) {
+        status = encode_landed(workspace, buffer, edits, blob);
+    }
+    if (status == STATUS_OK) {
+        status = buffer_edit_commit(&group, byte_buffer_slice(blob), nullptr);
+    }
     if (status != STATUS_OK) {
+        buffer_edit_abort(&group);
         return status;
     }
-    status = ws_remap_views(workspace, buffer, VIEW_NULL, session_changes(workspace->session));
-    if (status != STATUS_OK) {
-        return status;
-    }
-    status = encode_undo_selections(workspace, buffer, edits, blob);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    status = buffer_commit_edit(slot->buf, byte_buffer_slice(blob), nullptr);
-    if (status == STATUS_OK && ws_buffer_dirty(workspace, buffer) != was_dirty) {
+    TRY(ws_remap_views(workspace, buffer, VIEW_NULL, session_changes(workspace->session)));
+    if (ws_buffer_dirty(workspace, buffer) != was_dirty) {
         WsEvent dirty_evt = {
             .kind = WS_EVT_DIRTY_CHANGED,
             .buffer = buffer,
@@ -237,7 +268,7 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         };
         ws_bus_emit(workspace->bus, &dirty_evt);
     }
-    return status;
+    return STATUS_OK;
 }
 
 /**
