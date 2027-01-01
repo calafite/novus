@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-31
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #include "workspace_internal.h"
 #include "ws_bus.h"
@@ -254,6 +254,31 @@ bool ws_buffer_dirty(const Workspace* workspace, BufferId id) {
  */
 bool ws_focused_dirty(const Workspace* workspace) {
     return ws_buffer_dirty(workspace, ws_focused_view_const(workspace)->buffer);
+}
+
+/**
+ * check that the focused buffer and its file hold the same text, or say why they do not.
+ *
+ * tools that report line numbers of the saved file need this before those numbers are used here.
+ *
+ * @param workspace non-null workspace handle.
+ * @param scratch temporary arena for the path lookup, must not be null.
+ * @return true when nothing is unsaved and the file is unchanged on disk.
+ */
+bool ws_focus_saved(Workspace* workspace, Arena* scratch) {
+    assert(workspace != nullptr && scratch != nullptr);
+    if (ws_focused_dirty(workspace)) {
+        ws_set_error(workspace, "unsaved changes: save the file first");
+        return false;
+    }
+    Buffer* buffer = ws_slot_mut(workspace, ws_focused_view(workspace)->buffer)->buf;
+    const ExecStatus status = buffer_check_disk(buffer, scratch, buffer_file_path(buffer));
+    if (status == STATUS_ERR_CONFLICT) {
+        ws_set_error(workspace, "file changed on disk: reload or save it first");
+    } else if (status != STATUS_OK) {
+        ws_set_error(workspace, "cannot check the file on disk");
+    }
+    return status == STATUS_OK;
 }
 
 /**
