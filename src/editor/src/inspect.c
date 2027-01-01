@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2026-12-31
  */
 #include "inspect.h"
 
@@ -678,28 +678,11 @@ static BufferId find_inspect_buf(const Workspace* workspace) {
             return path_status;
         }
     }
-    BufferSlot* slot = ws_buffer(workspace, id);
-    BufferApplySpec spec = {
-        .delete_length = buffer_total_bytes(slot->buf),
-        .text = content,
-    };
-    ExecStatus status = buffer_apply_edit(slot->buf, spec, nullptr);
-    if (status != STATUS_OK) {
-        if (created) {
-            static_cast(void, ws_close_buffer(workspace, id, true));
-        }
-        return status;
+    ExecStatus status = ws_show_report(workspace, id, content);
+    if (status != STATUS_OK && created) {
+        static_cast(void, ws_close_buffer(workspace, id, true));
     }
-    buffer_mark_saved(slot->buf);
-    ViewId focus = session_focus(workspace->session);
-    for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
-         view_id = ws_next_view(workspace, view_id)) {
-        bool same_buf = buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id);
-        if (!view_id_eq(view_id, focus) && same_buf) {
-            TRY(ws_bind_buffer(workspace, view_id, id));
-        }
-    }
-    return ws_show_opened(workspace, focus, id);
+    return status;
 }
 
 /**

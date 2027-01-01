@@ -191,6 +191,35 @@ static bool pristine_scratch(const Workspace* workspace, BufferId id) {
 }
 
 /**
+ * replace the whole text of a report buffer, mark it saved, and show it in the focused view.
+ *
+ * other views of the report start over at its first byte, since their old selections may lie past
+ * the end of the new text.
+ *
+ * @param workspace non-null workspace handle.
+ * @param id live report buffer identifier.
+ * @param text new contents of the report.
+ * @return success status STATUS_OK, or an edit or allocation error.
+ */
+[[nodiscard]] ExecStatus ws_show_report(Workspace* workspace, BufferId id, ByteSlice text) {
+    assert(workspace != nullptr);
+    BufferSlot* slot = ws_slot_mut(workspace, id);
+    BufferApplySpec spec = { .delete_length = buffer_total_bytes(slot->buf), .text = text };
+    TRY(buffer_apply_edit(slot->buf, spec, nullptr));
+    buffer_mark_saved(slot->buf);
+    words_invalidate(&slot->words);
+    const ViewId focus = session_focus(workspace->session);
+    for (ViewId view = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view);
+         view = ws_next_view(workspace, view)) {
+        const bool shows = buffer_id_eq(ws_view_const(workspace, view)->buffer, id);
+        if (shows && !view_id_eq(view, focus)) {
+            TRY(ws_bind_buffer(workspace, view, id));
+        }
+    }
+    return ws_show_opened(workspace, focus, id);
+}
+
+/**
  * update a buffer's stored path and language detection after a file rename or move.
  *
  * @param workspace non-null workspace handle.
