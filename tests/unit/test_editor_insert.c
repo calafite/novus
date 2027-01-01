@@ -1,16 +1,25 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-18
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
+#include "core/arena.h"
 #include "core/slice.h"
 #include "core/types.h"
 #include "editor.h"
 #include "selection/selection.h"
 #include "term/input.h"
 #include "editor_test_util.h"
+#include "fault_allocator.h"
+#include "workspace_internal.h"
 #include "test_harness.h"
+
+static constexpr u32 TYPING_OOM_ROUNDS = 300U;
+static constexpr u64 TYPING_OOM_LINES = 3000U;
+static constexpr u64 TYPING_OOM_CURSORS = 40U;
+static constexpr u64 TYPING_OOM_STRIDE = 100U;
+static constexpr u32 TYPING_OOM_POINTS = 50U;
 
 /** checks insert entry points, mode changes, and cursor placement. */
 static void test_insert_entry_points(void) {
@@ -367,6 +376,68 @@ static void test_select_insert(void) {
     fx_destroy(&fx);
 }
 
+/** requires every cursor to stand at the end of a line. */
+static void expect_line_ends(Fx* fx) {
+    const SelectionSet* set = fx_view(fx)->sel;
+    TEST_ASSERT(sel_set_count(set) == TYPING_OOM_CURSORS);
+    for (u64 index = 0U; index < TYPING_OOM_CURSORS; index += 1U) {
+        u8 next = 0U;
+        const u64 head = sel_set_items(set)[index].head;
+        TEST_ASSERT(buffer_read(fx_buf(fx), head, 1U, &next) == STATUS_OK);
+        TEST_ASSERT(next == '\n');
+    }
+}
+
+/** checks typing and deleting at several cursors keeps each on its line when memory runs out. */
+static void test_typing_oom(void) {
+    FaultAllocator fault;
+    fault_allocator_init(&fault, nullptr);
+    Fx fx = { .now = FX_SECOND_NS };
+    TEST_ASSERT(arena_create(1U << 16, &fx.frame) == STATUS_OK);
+    const WsOpenSpec spec = { .rows = FX_ROWS, .cols = FX_COLS };
+    TEST_ASSERT(ws_create(fault_allocator_iface(&fault), fx.frame, spec, &fx.ws) == STATUS_OK);
+    fx.ws->options.auto_completion = false;
+    for (u64 line = 0U; line < TYPING_OOM_LINES; line += 1U) {
+        const BufferApplySpec fill = { .text = SLICE_LIT("a\n") };
+        TEST_ASSERT(buffer_apply_edit(fx_buf(&fx), fill, nullptr) == STATUS_OK);
+    }
+    const u64 total = buffer_total_bytes(fx_buf(&fx));
+    SelectionSet* set = fx_view(&fx)->sel;
+    TEST_ASSERT(sel_set_assign_single(set, fwd(0U, 1U)) == STATUS_OK);
+    for (u64 index = 1U; index < TYPING_OOM_CURSORS; index += 1U) {
+        const u64 start = index * TYPING_OOM_STRIDE;
+        TEST_ASSERT(sel_set_push(set, fwd(start, start + 1U)) == STATUS_OK);
+    }
+    TEST_ASSERT(sel_set_normalize(set) == STATUS_OK);
+    keys(&fx, "A");
+
+    u32 failed = 0U;
+    for (u32 round = 0U; round < TYPING_OOM_ROUNDS; round += 1U) {
+        keys(&fx, "<Left><Right>");
+        InputEvent event = {
+            .kind = INPUT_EVENT_KEY,
+            .as.key = { .code = KEY_CODEPOINT, .codepoint = 'x' },
+        };
+        if (round % 4U == 3U) {
+            event.as.key = (InputKeyEvent){ .code = KEY_BACKSPACE };
+        }
+        ExecStatus status = STATUS_ERR_OOM;
+        for (u64 point = 0U; status != STATUS_OK; point += 1U) {
+            TEST_ASSERT(point < TYPING_OOM_POINTS);
+            fault_allocator_arm(&fault, point);
+            status = editor_handle_event(fx.ws, &event, fx.now, fx.frame);
+            fault_allocator_disarm(&fault);
+            failed += status != STATUS_OK;
+            expect_line_ends(&fx);
+        }
+    }
+    TEST_ASSERT(failed > 0U);
+    keys(&fx, "<Esc>300u");
+    TEST_ASSERT(buffer_total_bytes(fx_buf(&fx)) == total);
+    fx_destroy(&fx);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
 /** checks undo and redo restore multiple selection ranges. */
 static void test_insert_undo(void) {
     Fx fx = { 0 };
@@ -403,6 +474,7 @@ int main(void) {
         { "insert_vertical_and_line_keys", test_insert_motion },
         { "insert_ignores_control_and_alt_chords", test_insert_chords },
         { "insert_from_select_returns_to_normal", test_select_insert },
+        { "typing_oom", test_typing_oom },
         { "insert_undo_restores_multi_selections", test_insert_undo },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));

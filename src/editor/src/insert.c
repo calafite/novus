@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #include "insert.h"
 #include "workspace_internal.h"
@@ -606,9 +606,10 @@ typedef struct {
             status = ed_sweep_other(
                 context, ranges, (SelEditSpec){ SEL_EDIT_REPLACE, SEL_LAND_COVER }, nullptr, 0
             );
-        }
-        if (status == STATUS_OK) {
-            status = ed_changes_finish(context, true, ASSOC_AFTER);
+            const ExecStatus finished = ed_changes_finish(context, true, ASSOC_AFTER);
+            if (status == STATUS_OK) {
+                status = finished;
+            }
         }
     }
     sel_set_destroy(ranges);
