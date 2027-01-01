@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pressed. A drag also no longer selects past the end of text that got shorter since the press.
 - A plugin hook may close or open buffers while a command opens, closes, reloads or splits one. The command
   went on with a buffer that no longer existed, which could abort the editor.
+- Cancelling a search or selection prompt after a hook or a finished filter shortened the text no longer
+  scrolls past its end or puts the cursor inside a character.
 
 ### Changed
 

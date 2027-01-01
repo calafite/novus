@@ -904,6 +904,25 @@ static void test_insert_slash_text(void) {
 }
 
 /**
+ * verify cancelling a prompt keeps the view inside text that got shorter since it opened.
+ */
+static void test_cancel_shrunk(void) {
+    Fx fx;
+    sfx_init(&fx, "one\ntwo\nthree\nfour");
+    View* view = ws_focused_view(fx.ws);
+    view->anchor.top_line_byte = 14U;
+    TEST_ASSERT(sel_set_assign_single(view->sel, sel_point(4U)) == STATUS_OK);
+    keys(&fx, "/");
+    Buffer* buffer = ws_slot_mut(fx.ws, view->buffer)->buf;
+    BufferApplySpec spec = { .delete_length = 18U, .text = slice_from_cstr("x\na\xC3\xA9") };
+    TEST_ASSERT(buffer_apply_edit(buffer, spec, nullptr) == STATUS_OK);
+    keys(&fx, "<Esc>");
+    TEST_ASSERT(view->anchor.top_line_byte == 2U);
+    TEST_ASSERT(sel_set_primary(view->sel).head == 3U);
+    fx_destroy(&fx);
+}
+
+/**
  * run all interactive search and job integration tests.
  *
  * @return zero on success
@@ -945,6 +964,7 @@ int main(void) {
         { "job_survives_edits_that_delete_its_origin", test_job_deleted_origin },
         { "search_actions_are_bindable_by_name", test_actions_bindable },
         { "insert_mode_slash_is_text", test_insert_slash_text },
+        { "cancel_after_text_shrinks", test_cancel_shrunk },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
