@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-27
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -263,7 +263,8 @@ void composer_destroy(ScreenComposer* composer);
 [[nodiscard]] CellGrid* composer_back(ScreenComposer* composer);
 
 /**
- * resize both internal grids and force a full redraw on the next flush.
+ * resize both internal grids and force a full redraw on the next flush. on failure both grids keep
+ * their old size.
  *
  * @param composer non-null composer handle
  * @param rows new row count

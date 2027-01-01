@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-09-17
- * modified: 2026-12-28
+ * modified: 2027-01-01
  */
 #include "term/grid.h"
 
@@ -541,6 +541,34 @@ void cell_grid_destroy(CellGrid* grid) {
 }
 
 /**
+ * grow the cell storage of a grid to hold a given size without changing its dimensions.
+ *
+ * @param grid non-null grid handle
+ * @param rows row count to make room for
+ * @param cols column count to make room for
+ * @return execution status; STATUS_OK on success, STATUS_ERR_OVERFLOW on cell count overflow, or
+ * STATUS_ERR_OOM on growth failure
+ */
+[[nodiscard]] static ExecStatus reserve_cells(CellGrid* grid, u16 rows, u16 cols) {
+    u64 needed = 0;
+    TRY(compute_cell_count(rows, cols, &needed));
+    if (needed <= grid->cell_capacity) {
+        return STATUS_OK;
+    }
+    void* resized = nullptr;
+    const ReallocSpec spec = {
+        .memory = grid->cells,
+        .old_size = grid->cell_capacity * static_cast(u64, sizeof(Cell)),
+        .new_size = needed * static_cast(u64, sizeof(Cell)),
+        .alignment = static_cast(u64, alignof(Cell)),
+    };
+    TRY(allocator_realloc(grid->allocator, spec, &resized));
+    grid->cells = static_cast(Cell*, resized);
+    grid->cell_capacity = needed;
+    return STATUS_OK;
+}
+
+/**
  * resize a cell grid and clear all cells to blank defaults.
  *
  * @param grid non-null grid handle
@@ -553,22 +581,7 @@ void cell_grid_destroy(CellGrid* grid) {
     if (grid == nullptr) {
         return STATUS_ERR_INVALID;
     }
-    u64 needed = 0;
-    TRY(compute_cell_count(rows, cols, &needed));
-    if (needed > grid->cell_capacity) {
-        u64 old_bytes = grid->cell_capacity * static_cast(u64, sizeof(Cell));
-        u64 new_bytes = needed * static_cast(u64, sizeof(Cell));
-        void* resized = nullptr;
-        ReallocSpec spec = {
-            .memory = grid->cells,
-            .old_size = old_bytes,
-            .new_size = new_bytes,
-            .alignment = static_cast(u64, alignof(Cell)),
-        };
-        TRY(allocator_realloc(grid->allocator, spec, &resized));
-        grid->cells = static_cast(Cell*, resized);
-        grid->cell_capacity = needed;
-    }
+    TRY(reserve_cells(grid, rows, cols));
     grid->rows = rows;
     grid->cols = cols;
     cell_grid_clear(grid);
@@ -785,7 +798,8 @@ void composer_destroy(ScreenComposer* composer) {
 }
 
 /**
- * resize both internal grids and force a full redraw on the next flush.
+ * resize both internal grids and force a full redraw on the next flush. on failure both grids keep
+ * their old size.
  *
  * @param composer non-null composer handle
  * @param rows new row count
@@ -797,6 +811,8 @@ void composer_destroy(ScreenComposer* composer) {
     if (composer == nullptr) {
         return STATUS_ERR_INVALID;
     }
+    TRY(reserve_cells(composer->front, rows, cols));
+    TRY(reserve_cells(composer->back, rows, cols));
     TRY(cell_grid_resize(composer->front, rows, cols));
     TRY(cell_grid_resize(composer->back, rows, cols));
     composer->rows = rows;

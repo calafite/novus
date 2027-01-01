@@ -84,6 +84,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns or a second mark to the text.
 - Accepting a completion or snippet when memory runs out no longer leaves the cursors inside the wrong text.
 - Typing or deleting at several cursors keeps every cursor in its place when memory runs out partway.
+- Resizing the terminal when memory runs out no longer closes the editor, and the new size is applied once
+  memory is back.
 
 ### Changed
 
