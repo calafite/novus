@@ -302,10 +302,11 @@ void sel_set_set_primary(SelectionSet* set, u64 index);
  * two selections merge when the later starts before the earlier ends or when both are identical
  * zero-width points. a zero-width point strictly inside a range is absorbed, while touching points
  * and adjacent ranges remain separate. merged direction follows the primary when non-empty and
- * otherwise the furthest-right constituent, breaking ties toward the later entry.
+ * otherwise the furthest-right constituent, breaking ties toward the later entry. a set that was
+ * edited in place is never left unsorted: without scratch memory the sort runs slower instead.
  *
  * @param set non-null selection set to normalize in place
- * @return execution status; STATUS_OK on success or STATUS_ERR_OOM on sort scratch failure
+ * @return execution status; always STATUS_OK, as it only shrinks the set
  */
 [[nodiscard]] ExecStatus sel_set_normalize(SelectionSet* set);
 

@@ -11,6 +11,7 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "fault_allocator.h"
 #include "selection/cursor.h"
 #include "selection/edit.h"
 #include "selection/selection.h"
@@ -247,6 +248,40 @@ static void test_large_sort(void) {
     }
     TEST_ASSERT(sel_set_is_normalized(set));
     sel_set_destroy(set);
+}
+
+/**
+ * verify sorting without scratch memory matches the order, merges, and primary of a normal sort.
+ */
+static void test_sort_oom(void) {
+    constexpr u64 count = 90U;
+    FaultAllocator fault = { 0 };
+    fault_allocator_init(&fault, nullptr);
+    SelectionSet* want = nullptr;
+    SelectionSet* got = nullptr;
+    TEST_ASSERT(sel_set_create(test_allocator(), &want) == STATUS_OK);
+    TEST_ASSERT(sel_set_create(fault_allocator_iface(&fault), &got) == STATUS_OK);
+    for (u64 index = 0U; index < count; index += 1U) {
+        const u64 start = (index * 37U) % count;
+        Selection selection = fwd(start, start + index % 3U);
+        if (index % 2U == 0U) {
+            selection = bwd(start / 2U, start / 2U + 1U);
+        }
+        TEST_ASSERT(sel_set_push(want, selection) == STATUS_OK);
+        TEST_ASSERT(sel_set_push(got, selection) == STATUS_OK);
+    }
+    sel_set_set_primary(want, 41U);
+    sel_set_set_primary(got, 41U);
+    TEST_ASSERT(sel_set_normalize(want) == STATUS_OK);
+    fault_allocator_arm(&fault, 0U);
+    TEST_ASSERT(sel_set_normalize(got) == STATUS_OK);
+    fault_allocator_disarm(&fault);
+    TEST_ASSERT(fault.total_failures > 0U);
+    TEST_ASSERT(sel_set_is_normalized(got));
+    TEST_ASSERT(sel_set_equal(want, got));
+    sel_set_destroy(got);
+    sel_set_destroy(want);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
 }
 
 /**
@@ -1252,6 +1287,7 @@ int main(void) {
         { "selection_basics", test_selection_basics },
         { "normalize_sort_merge_adjacency", test_normalize_sort },
         { "large_sort", test_large_sort },
+        { "sort_oom", test_sort_oom },
         { "normalize_direction", test_normalize_direction },
         { "normalize_zero_width", test_normalize_zero_width },
         { "normalize_predicate", test_normalize_pred },

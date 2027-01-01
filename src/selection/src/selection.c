@@ -372,28 +372,40 @@ static void merge_pass(const SortEntry* source, SortEntry* dest, u64 count, u64 
 }
 
 /**
- * stably sort selections in place while updating the primary index.
+ * stably sort selections without allocating, while updating the primary index.
+ *
+ * costs one move per inverted pair, so it only stands in when a merge sort has no scratch memory.
  *
  * @param set selection set to sort
- * @return execution status; STATUS_OK on success or OOM when scratch fails
  */
-[[nodiscard]] static ExecStatus stable_sort(SelectionSet* set) {
+static void insertion_sort(SelectionSet* set) {
     const u64 count = sel_set_count(set);
-    SortEntry inline_entries[SORT_INLINE_COUNT * 2U] = { 0 };
-    ByteBuffer* scratch = nullptr;
-    SortEntry* source = inline_entries;
-    if (count > SORT_INLINE_COUNT) {
-        const u64 bytes = 2U * count * static_cast(u64, sizeof(SortEntry));
-        TRY(byte_buffer_create(set->allocator, bytes, &scratch));
-        const ExecStatus status = byte_buffer_resize(scratch, bytes);
-        if (status != STATUS_OK) {
-            byte_buffer_destroy(scratch);
-            return status;
+    Selection* items = sel_set_items_mut(set);
+    for (u64 index = 1U; index < count; index += 1U) {
+        const Selection moving = items[index];
+        u64 slot = index;
+        while (slot > 0U && entry_precedes(moving, items[slot - 1U])) {
+            items[slot] = items[slot - 1U];
+            slot -= 1U;
         }
-        source = reinterpret_cast(SortEntry*, byte_buffer_mutable_data(scratch));
+        items[slot] = moving;
+        if (set->primary == index) {
+            set->primary = slot;
+        } else if (set->primary >= slot && set->primary < index) {
+            set->primary += 1U;
+        }
     }
-    SortEntry* dest = source + count;
+}
 
+/**
+ * stably merge sort selections through scratch entries while updating the primary index.
+ *
+ * @param set selection set to sort
+ * @param source scratch storage holding two entries per selection
+ */
+static void merge_sort(SelectionSet* set, SortEntry* source) {
+    const u64 count = sel_set_count(set);
+    SortEntry* dest = source + count;
     Selection* items = sel_set_items_mut(set);
     for (u64 index = 0U; index < count; index += 1U) {
         source[index] = (SortEntry){ .selection = items[index], .order = index };
@@ -411,8 +423,30 @@ static void merge_pass(const SortEntry* source, SortEntry* dest, u64 count, u64 
             set->primary = index;
         }
     }
-    byte_buffer_destroy(scratch);
-    return STATUS_OK;
+}
+
+/**
+ * stably sort selections in place while updating the primary index.
+ *
+ * never fails, because callers have already moved the selections when they sort them.
+ *
+ * @param set selection set to sort
+ */
+static void stable_sort(SelectionSet* set) {
+    const u64 count = sel_set_count(set);
+    if (count <= SORT_INLINE_COUNT) {
+        SortEntry inline_entries[SORT_INLINE_COUNT * 2U] = { 0 };
+        merge_sort(set, inline_entries);
+        return;
+    }
+    const u64 bytes = 2U * count * static_cast(u64, sizeof(SortEntry));
+    void* scratch = nullptr;
+    if (allocator_alloc(set->allocator, bytes, alignof(SortEntry), &scratch) != STATUS_OK) {
+        insertion_sort(set);
+        return;
+    }
+    merge_sort(set, static_cast(SortEntry*, scratch));
+    allocator_free(set->allocator, scratch, bytes);
 }
 
 /**
@@ -495,7 +529,7 @@ static void group_absorb(MergeGroup* group, Selection selection, bool is_primary
  * sort selections by start and end, merging overlaps and identical points.
  *
  * @param set non-null selection set to normalize in place
- * @return execution status; STATUS_OK on success or sort scratch failure
+ * @return execution status; always STATUS_OK, as it only shrinks the set
  */
 [[nodiscard]] ExecStatus sel_set_normalize(SelectionSet* set) {
     assert(set != nullptr);
@@ -507,7 +541,7 @@ static void group_absorb(MergeGroup* group, Selection selection, bool is_primary
     assert(set->primary < count);
     Selection* items = sel_set_items_mut(set);
     if (!is_sorted(items, count)) {
-        TRY(stable_sort(set));
+        stable_sort(set);
     }
 
     const u64 old_primary = set->primary;
