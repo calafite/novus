@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tree in Insert mode.
 - Opening a prompt from the file tree while the editor is in Insert mode now ends the insert. Cancelling the
   prompt used to leave Normal mode with an empty selection.
+- Running out of memory while a report such as `:messages` is written no longer makes the next edit of that
+  buffer abort the editor.
 
 ### Changed
 

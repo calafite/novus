@@ -756,7 +756,27 @@ void buffer_mark_saved(Buffer* buffer) {
 }
 
 /**
+ * drop the open transaction and return to the text of the current undo node.
+ *
+ * @param buffer non-null buffer handle with an open transaction
+ */
+static void discard_open(Buffer* buffer) {
+    assert(buffer != nullptr);
+    assert(buffer->open_gen != 0);
+
+    piece_tree_release_open(&buffer->pieces, buffer->active_root, buffer->open_gen);
+    UndoId current = undo_tree_current(buffer->undo);
+    buffer->active_root = undo_node_tree_root(undo_tree_get_const(buffer->undo, current));
+    buffer->open_gen = 0;
+    buffer->edit_rev += 1U;
+    change_set_clear(buffer->open_changes);
+    byte_buffer_clear(buffer->open_pre_sel);
+}
+
+/**
  * apply a single begin, replace, and commit edit transaction.
+ *
+ * leaves the text as it was and no transaction open on failure.
  *
  * @param buffer non-null buffer handle with no currently open transaction
  * @param spec replacement range, inserted text, and pre/post selection snapshots
@@ -778,10 +798,14 @@ void buffer_mark_saved(Buffer* buffer) {
         .text = spec.text,
     };
     BufferReplaceResult replaced = buffer_edit_replace(buffer, replace_spec);
-    if (replaced.status != STATUS_OK) {
-        return replaced.status;
+    status = replaced.status;
+    if (status == STATUS_OK) {
+        status = buffer_commit_edit(buffer, spec.post_selection, out_undo_id);
     }
-    return buffer_commit_edit(buffer, spec.post_selection, out_undo_id);
+    if (status != STATUS_OK && buffer->open_gen != 0) {
+        discard_open(buffer);
+    }
+    return status;
 }
 
 /**
@@ -880,13 +904,7 @@ void buffer_edit_abort(BufferEdit* edit) {
     }
     Buffer* buffer = edit->buffer;
     assert(buffer->open_gen == edit->generation);
-    piece_tree_release_open(&buffer->pieces, buffer->active_root, buffer->open_gen);
-    UndoId current = undo_tree_current(buffer->undo);
-    buffer->active_root = undo_node_tree_root(undo_tree_get_const(buffer->undo, current));
-    buffer->open_gen = 0;
-    buffer->edit_rev += 1U;
-    change_set_clear(buffer->open_changes);
-    byte_buffer_clear(buffer->open_pre_sel);
+    discard_open(buffer);
     *edit = (BufferEdit){ 0 };
 }
 

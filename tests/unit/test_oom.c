@@ -30,6 +30,7 @@
 constexpr u64 OOM_MAX_STEPS = 4096U;
 constexpr u64 PIECE_BYTES = 40000;
 constexpr u64 REPLACE_LENGTHS = 40;
+constexpr u64 APPLY_EDITS = 300;
 
 /**
  * run a single change set lifecycle exercising record, clone, and invert under allocator.
@@ -437,6 +438,52 @@ static void test_oom_replace(void) {
 }
 
 /**
+ * apply edits that each run out of memory at one point.
+ *
+ * @param fault initialized fault allocator the buffer uses
+ * @param fail_point allocations each edit may make before one fails
+ * @return number of edits that failed
+ */
+static u64 run_apply_cycle(FaultAllocator* fault, u64 fail_point) {
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(fault_allocator_iface(fault), &buffer) == STATUS_OK);
+    u64 failed = 0;
+    u64 length = 0;
+    for (u64 index = 0; index < APPLY_EDITS; index += 1U) {
+        fault_allocator_arm(fault, fail_point);
+        const BufferApplySpec spec = { .text = slice_from_cstr("x") };
+        const ExecStatus status = buffer_apply_edit(buffer, spec, nullptr);
+        fault_allocator_disarm(fault);
+        TEST_ASSERT(status == STATUS_OK || status == STATUS_ERR_OOM);
+        if (status == STATUS_OK) {
+            length += 1U;
+        } else {
+            failed += 1U;
+        }
+        TEST_ASSERT(buffer_total_bytes(buffer) == length);
+        TEST_ASSERT(change_set_count(buffer_open_changes(buffer)) == 0U);
+    }
+    buffer_destroy(buffer);
+    return failed;
+}
+
+/**
+ * check that an edit which runs out of memory changes nothing and leaves the buffer usable.
+ */
+static void test_oom_apply(void) {
+    u64 fail_point = 0;
+    u64 failed = 1;
+    while (failed > 0) {
+        TEST_ASSERT(fail_point < OOM_MAX_STEPS);
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        failed = run_apply_cycle(&fault, fail_point);
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+        fail_point += 1U;
+    }
+}
+
+/**
  * sweep OOM fail points across composing one change set into another.
  */
 static void test_oom_compose(void) {
@@ -749,6 +796,7 @@ int main(void) {
         { "oom_buffer", test_oom_buffer },
         { "oom_batch", test_oom_batch },
         { "oom_replace", test_oom_replace },
+        { "oom_apply", test_oom_apply },
         { "oom_compose", test_oom_compose },
         { "oom_selection", test_oom_selection },
         { "oom_regex_compile", test_oom_regex_compile },
