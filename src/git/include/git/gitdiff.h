@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-10
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -30,6 +30,12 @@ typedef struct {
     bool old_no_nl;
     bool new_no_nl;
 } GitHunk;
+
+/** which bytes of a file its in-memory text leaves out. */
+typedef struct {
+    bool crlf;
+    bool bom;
+} GitTextForm;
 
 typedef struct GitHunkList GitHunkList;
 
@@ -158,6 +164,7 @@ void git_hunk_list_destroy(GitHunkList* list);
  *
  * @param list non-null hunk list owning the target hunk
  * @param index zero-based hunk index strictly below git_hunk_list_count(list)
+ * @param form bytes to leave out: the CR of each CRLF line end, and the byte order mark of the file
  * @param out_text non-null destination byte buffer overwritten on success
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad arguments or empty
  * hunk text, or STATUS_ERR_OOM / STATUS_ERR_OVERFLOW on allocation failure
@@ -165,5 +172,6 @@ void git_hunk_list_destroy(GitHunkList* list);
 [[nodiscard]] ExecStatus git_hunk_old_text(
     const GitHunkList* list,
     u32 index,
+    GitTextForm form,
     ByteBuffer* out_text
 );
