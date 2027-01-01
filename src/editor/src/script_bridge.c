@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "script_bridge.h"
 #include "script_internal.h"
@@ -13,8 +13,10 @@
 #include "core/byte_buffer.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "editor.h"
 #include "ex.h"
 #include "ex_internal.h"
+#include "insert.h"
 #include "plugin_mgr.h"
 #include "script_snippets.h"
 #include "script/script.h"
@@ -359,6 +361,20 @@ static ExecStatus bridge_buf_slice(
 }
 
 /**
+ * commit the undo group of an insert in progress, as running a bound command does.
+ *
+ * event hooks run between the keys of an insert. an edit, a save, or a buffer switch needs the
+ * group closed; the next typed key opens a new one.
+ *
+ * @param workspace active workspace handle.
+ * @return status STATUS_OK when no group is left open, or a commit error.
+ */
+static ExecStatus commit_typing(Workspace* workspace) {
+    EditCtx edit = editor_focus(workspace);
+    return ins_commit(&edit);
+}
+
+/**
  * apply a batch of edits as a single undo-grouped TextEditList transaction.
  *
  * @param context workspace handle.
@@ -381,6 +397,7 @@ static ExecStatus bridge_buf_apply(
     }
     Workspace* workspace = static_cast(Workspace*, context);
     BufferId id = BUFFER_NULL;
+    TRY(commit_typing(workspace));
     TRY(resolve_buffer_id(workspace, buffer_id, &id));
     TextEditList list = { 0 };
     tedit_init(&list, workspace->allocator);
@@ -410,6 +427,7 @@ static ExecStatus bridge_buf_save(void* context, u32 buffer_id, bool force, Byte
     *out_error = slice_empty();
     Workspace* workspace = static_cast(Workspace*, context);
     BufferId id = BUFFER_NULL;
+    TRY(commit_typing(workspace));
     TRY(resolve_buffer_id(workspace, buffer_id, &id));
     Arena* scratch = nullptr;
     TRY(arena_create(EX_SCRATCH_BLOCK, &scratch));
@@ -452,6 +470,7 @@ static ExecStatus bridge_buf_open(void* context, ByteSlice path, u32* out_buf_id
         return STATUS_ERR_INVALID;
     }
     Workspace* workspace = static_cast(Workspace*, context);
+    TRY(commit_typing(workspace));
     Arena* scratch = nullptr;
     TRY(arena_create(EX_SCRATCH_BLOCK, &scratch));
     BufferId id = BUFFER_NULL;
@@ -613,6 +632,7 @@ static ExecStatus bridge_set_cursor(void* context, u32 view_id, u64 offset) {
  */
 static ExecStatus bridge_run_ex(void* context, ByteSlice command) {
     Workspace* workspace = static_cast(Workspace*, context);
+    TRY(commit_typing(workspace));
     Arena* scratch = nullptr;
     TRY(arena_create(EX_SCRATCH_BLOCK, &scratch));
     ExecStatus status = ex_exec_line(workspace, scratch, command);
@@ -759,6 +779,7 @@ static ExecStatus bridge_open_scratch(
     u32* out_buf_id
 ) {
     Workspace* workspace = static_cast(Workspace*, context);
+    TRY(commit_typing(workspace));
     BufferId id = BUFFER_NULL;
     TRY(ws_new_scratch(workspace, &id));
     BufferSlot* slot = ws_buffer(workspace, id);

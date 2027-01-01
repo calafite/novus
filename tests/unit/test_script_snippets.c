@@ -1755,6 +1755,52 @@ static void test_example_headers(void) {
 }
 
 /**
+ * type two letters while a hook runs Ruby source once, after the first one.
+ *
+ * @param fx empty editor fixture to initialize; the caller destroys it.
+ * @param source null-terminated Ruby source the hook runs in Insert mode.
+ */
+static void type_with_hook(Fx* fx, const char* source) {
+    char hook[SOURCE_CAP];
+    int length = snprintf(
+        hook, sizeof(hook),
+        "$runs = 0\nNovus.on(:cursor_moved) do\n  $runs += 1\n  if $runs == 1\n    %s\n  end\nend",
+        source
+    );
+    TEST_ASSERT(length > 0 && static_cast(u64, length) < sizeof(hook));
+    limited_fx(fx);
+    ruby_ok(fx, hook);
+    keys(fx, "iab");
+    TEST_ASSERT(fx->ws->modal.mode == MODE_INSERT);
+}
+
+/**
+ * verify an event hook may edit, run commands, and switch buffers while the user types.
+ */
+static void test_hook_typing(void) {
+    Fx fx;
+    type_with_hook(&fx, "Novus.buffer.insert(0, 'x')");
+    FX_TEXT(&fx, "xab");
+    keys(&fx, "<Esc>u");
+    FX_TEXT(&fx, "xa");
+    keys(&fx, "u");
+    FX_TEXT(&fx, "a");
+    fx_destroy(&fx);
+
+    type_with_hook(&fx, "Novus.open_scratch('notes', 'n')");
+    FX_TEXT(&fx, "bn");
+    fx_destroy(&fx);
+
+    type_with_hook(&fx, "Novus.exec('enew')");
+    FX_TEXT(&fx, "b");
+    fx_destroy(&fx);
+
+    type_with_hook(&fx, "Novus.exec('split')");
+    FX_TEXT(&fx, "ab");
+    fx_destroy(&fx);
+}
+
+/**
  * verify a hook that undo triggers sees the restored view and may replace it.
  */
 static void test_hook_undo(void) {
@@ -1771,74 +1817,79 @@ static void test_hook_undo(void) {
 }
 
 /**
+ * every test in this file, by reported name.
+ */
+static const TestCase CASES[] = {
+    { "time", test_time },
+    { "read", test_read },
+    { "read_errors", test_read_errors },
+    { "read_cap", test_read_cap },
+    { "read_home", test_read_home },
+    { "list_dir", test_list_dir },
+    { "language_for", test_language_for },
+    { "buffer_language", test_buffer_language },
+    { "config_dir", test_config_dir },
+    { "accept", test_accept },
+    { "accept_unmarked", test_accept_unmarked },
+    { "accept_cursors", test_accept_cursors },
+    { "language_twice", test_language_twice },
+    { "block_raises", test_block_raises },
+    { "block_invalid", test_block_invalid },
+    { "block_cap", test_block_cap },
+    { "block_crlf", test_block_crlf },
+    { "context", test_context },
+    { "context_scratch", test_context_scratch },
+    { "languages", test_languages },
+    { "define_errors", test_define_errors },
+    { "replace_releases", test_replace_releases },
+    { "startup_absent", test_startup_absent },
+    { "startup_folder", test_startup_folder },
+    { "startup_symlink", test_startup_symlink },
+    { "startup_order", test_startup_order },
+    { "init_wins", test_init_wins },
+    { "ruby_load_author", test_ruby_load_author },
+    { "repeat_reload", test_repeat_reload },
+    { "nested_require_root", test_nested_require_root },
+    { "required_user_child", test_required_user_child },
+    { "user_loaded_child_reload", test_user_child_reload },
+    { "helper_reload_author", test_helper_reload_author },
+    { "nested_reload_author", test_nested_reload_author },
+    { "unload_snippet", test_unload_snippet },
+    { "plugin_recency", test_plugin_recency },
+    { "init_beats_code", test_init_beats_code },
+    { "endless_stopped", test_endless_stopped },
+    { "endless_ensure", test_endless_ensure },
+    { "endless_report", test_endless_report },
+    { "endless_plugin", test_endless_plugin },
+    { "endless_hook", test_endless_hook },
+    { "endless_builtin", test_endless_builtin },
+    { "timeout_removed", test_timeout_removed },
+    { "hook_kept", test_hook_kept },
+    { "nested_eval", test_nested_eval },
+    { "nested_load_oom", test_nested_load_oom },
+    { "example_headers", test_example_headers },
+    { "guard_refuses", test_guard_refuses },
+    { "snippet_file", test_snippet_file },
+    { "snippet_file_crlf", test_snippet_file_crlf },
+    { "snippet_file_reread", test_snippet_file_reread },
+    { "snippet_file_errors", test_snippet_file_errors },
+    { "snippet_file_language", test_snippet_file_language },
+    { "snippet_dir", test_snippet_dir },
+    { "snippet_dir_ignored", test_snippet_dir_ignored },
+    { "snippet_dir_missing", test_snippet_dir_missing },
+    { "guard_allows_reads", test_guard_allows_reads },
+    { "guard_covers_report", test_guard_covers_report },
+    { "plugin_batch_oom", test_plugin_batch_oom },
+    { "hook_typing", test_hook_typing },
+    { "hook_undo", test_hook_undo },
+};
+
+/**
  * run the Ruby snippet tests.
  *
  * @return zero on success.
  */
 int main(void) {
-    const TestCase cases[] = {
-        { "time", test_time },
-        { "read", test_read },
-        { "read_errors", test_read_errors },
-        { "read_cap", test_read_cap },
-        { "read_home", test_read_home },
-        { "list_dir", test_list_dir },
-        { "language_for", test_language_for },
-        { "buffer_language", test_buffer_language },
-        { "config_dir", test_config_dir },
-        { "accept", test_accept },
-        { "accept_unmarked", test_accept_unmarked },
-        { "accept_cursors", test_accept_cursors },
-        { "language_twice", test_language_twice },
-        { "block_raises", test_block_raises },
-        { "block_invalid", test_block_invalid },
-        { "block_cap", test_block_cap },
-        { "block_crlf", test_block_crlf },
-        { "context", test_context },
-        { "context_scratch", test_context_scratch },
-        { "languages", test_languages },
-        { "define_errors", test_define_errors },
-        { "replace_releases", test_replace_releases },
-        { "startup_absent", test_startup_absent },
-        { "startup_folder", test_startup_folder },
-        { "startup_symlink", test_startup_symlink },
-        { "startup_order", test_startup_order },
-        { "init_wins", test_init_wins },
-        { "ruby_load_author", test_ruby_load_author },
-        { "repeat_reload", test_repeat_reload },
-        { "nested_require_root", test_nested_require_root },
-        { "required_user_child", test_required_user_child },
-        { "user_loaded_child_reload", test_user_child_reload },
-        { "helper_reload_author", test_helper_reload_author },
-        { "nested_reload_author", test_nested_reload_author },
-        { "unload_snippet", test_unload_snippet },
-        { "plugin_recency", test_plugin_recency },
-        { "init_beats_code", test_init_beats_code },
-        { "endless_stopped", test_endless_stopped },
-        { "endless_ensure", test_endless_ensure },
-        { "endless_report", test_endless_report },
-        { "endless_plugin", test_endless_plugin },
-        { "endless_hook", test_endless_hook },
-        { "endless_builtin", test_endless_builtin },
-        { "timeout_removed", test_timeout_removed },
-        { "hook_kept", test_hook_kept },
-        { "nested_eval", test_nested_eval },
-        { "nested_load_oom", test_nested_load_oom },
-        { "example_headers", test_example_headers },
-        { "guard_refuses", test_guard_refuses },
-        { "snippet_file", test_snippet_file },
-        { "snippet_file_crlf", test_snippet_file_crlf },
-        { "snippet_file_reread", test_snippet_file_reread },
-        { "snippet_file_errors", test_snippet_file_errors },
-        { "snippet_file_language", test_snippet_file_language },
-        { "snippet_dir", test_snippet_dir },
-        { "snippet_dir_ignored", test_snippet_dir_ignored },
-        { "snippet_dir_missing", test_snippet_dir_missing },
-        { "guard_allows_reads", test_guard_allows_reads },
-        { "guard_covers_report", test_guard_covers_report },
-        { "plugin_batch_oom", test_plugin_batch_oom },
-        { "hook_undo", test_hook_undo },
-    };
-    test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
+    test_run_all(CASES, static_cast(u32, sizeof(CASES) / sizeof(CASES[0])));
     return 0;
 }

@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a shorter report. Word completion also follows the new text of `:plugins`, `:inspect` and `:messages`.
 - A `:dirty_changed` hook that undo or redo triggers now runs once the cursor is restored, so it can edit or
   open another buffer. It saw a cursor that could lie past the end of the text.
+- A plugin hook that runs while you type can edit, save, open a file or run a command. Each of these could
+  abort the editor or fail, because the insert's undo group was still open.
 
 ### Changed
 
