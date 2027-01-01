@@ -144,6 +144,8 @@ Pickers show a syntax-highlighted preview of the selected file or match (capped 
 
 These commands invoke `git` directly via `argv` without shell interpolation and refresh the buffer's gutter signs after staging or reverting.
 
+The hunks come from the saved file, so these commands ask you to save first when the buffer has unsaved changes, and report when the file changed on disk.
+
 ## Options, keys and themes
 
 These are documented in [Configuration](configuration.md) and [Appearance](appearance.md). In short:

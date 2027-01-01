@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #include "githunk.h"
 
@@ -499,6 +499,9 @@ static void hunk_target_clear(HunkTarget* target) {
     ByteSlice path = buffer_file_path(slot->buf);
     if (path.len == 0U) {
         ws_set_message(workspace, "no file name");
+        return STATUS_OK;
+    }
+    if (!ws_focus_saved(workspace, scratch)) {
         return STATUS_OK;
     }
     TRY(cursor_line_one_based(workspace, &target->line));

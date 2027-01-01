@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-24
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -705,6 +705,17 @@ const BufferSlot* ws_focused_buffer_const(const Workspace* workspace);
  * @return true when the focused buffer is dirty.
  */
 [[nodiscard]] bool ws_focused_dirty(const Workspace* workspace);
+
+/**
+ * check that the focused buffer and its file hold the same text, or say why they do not.
+ *
+ * tools that report line numbers of the saved file need this before those numbers are used here.
+ *
+ * @param workspace non-null workspace handle.
+ * @param scratch temporary arena for the path lookup, must not be null.
+ * @return true when nothing is unsaved and the file is unchanged on disk.
+ */
+[[nodiscard]] bool ws_focus_saved(Workspace* workspace, Arena* scratch);
 
 /**
  * count how many live buffers are currently dirty.

@@ -78,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of order, which later commands do not expect.
 - Adding cursors on other lines or from search matches changes nothing when memory runs out. It used to keep
   some of the new cursors, out of order.
+- Previewing, staging or reverting a git hunk with unsaved changes, or after the file changed on disk, no
+  longer acts on the wrong lines: the commands now ask you to save or reload first.
 
 ### Changed
 

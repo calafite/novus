@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -417,6 +417,52 @@ static void test_interactive_repo_flow(void) {
 }
 
 /**
+ * borrow the message shown in the status line.
+ *
+ * @param fx editor fixture, must not be null.
+ * @return message bytes, valid until the next message.
+ */
+static ByteSlice message_text(const Fx* fx) {
+    return slice_from_parts(fx->ws->msg_log->message, fx->ws->msg_log->message_len);
+}
+
+/**
+ * verify reverting a hunk with unsaved lines above it never changes other lines.
+ */
+static void test_revert_unsaved(void) {
+    if (!git_available()) {
+        return;
+    }
+    TmpRepo repo = { 0 };
+    setup_sample_repo(&repo);
+    char cmd[256];
+    Fx fx = { 0 };
+    fx_init_sized(&fx, "", 24U, 80U);
+    test_fmt(cmd, sizeof(cmd), ":e %s/sample.txt<CR>", repo.dir);
+    keys(&fx, cmd);
+    keys(&fx, "ggOtop<Esc>8gg:git-revert<CR>");
+    TEST_ASSERT(has_substr(message_text(&fx), SLICE_LIT("unsaved changes")));
+    keys(&fx, ":git-stage<CR>");
+    ByteBuffer* text = nullptr;
+    TEST_ASSERT(byte_buffer_create(test_allocator(), 0U, &text) == STATUS_OK);
+    read_focused_buf(&fx, text);
+    const ByteSlice got = byte_buffer_slice(text);
+    TEST_ASSERT(slice_eq(got, SLICE_LIT("top\ns1\nalpha_new\ns2\ns3\ns4\ns5\ns6\nbeta_new\ns7\n")));
+    byte_buffer_clear(text);
+    capture_staged(repo.dir, text);
+    TEST_ASSERT(byte_buffer_length(text) == 0U);
+
+    keys(&fx, ":w<CR>");
+    write_file(repo.dir, "sample.txt", "other\n");
+    keys(&fx, ":git-revert<CR>");
+    TEST_ASSERT(has_substr(message_text(&fx), SLICE_LIT("changed on disk")));
+    TEST_ASSERT(!ws_focused_dirty(fx.ws));
+    byte_buffer_destroy(text);
+    fx_destroy(&fx);
+    repo_remove(&repo);
+}
+
+/**
  * test workspace create and destroy with githunk attached under a tracking FaultAllocator.
  */
 static void test_fault_allocator_clean(void) {
@@ -510,6 +556,7 @@ int main(void) {
     const TestCase cases[] = {
         { "parse_hunk_details", test_parse_hunk_details },
         { "interactive_repo_flow", test_interactive_repo_flow },
+        { "revert_unsaved", test_revert_unsaved },
         { "revert_eof_newlines", test_revert_eof_newlines },
         { "fault_allocator_clean", test_fault_allocator_clean },
     };
