@@ -186,7 +186,8 @@ void mouse_state_destroy(MouseState* mouse) {
 
 /**
  * focuses a target view, leaving insert mode when switching views, closing open
- * completion popups, and clearing pending command prefixes.
+ * completion popups, and clearing pending command prefixes. the focus stays when
+ * a hook closes the target as the insert ends.
  *
  * @param workspace active workspace, must not be null.
  * @param target view identifier to focus.
@@ -201,6 +202,9 @@ void mouse_state_destroy(MouseState* mouse) {
         TRY(leave_insert(workspace));
     }
     comp_close_popups(workspace);
+    if (!session_view_live(workspace->session, target.raw)) {
+        return STATUS_OK;
+    }
     if (moves) {
         ws_focus_view(workspace, target);
     } else {
@@ -730,6 +734,9 @@ void mouse_state_destroy(MouseState* mouse) {
     if (workspace->modal.mode == MODE_INSERT) {
         TRY(ins_commit(&context));
     }
+    if (!view_id_eq(context.view_id, view_id)) {
+        return STATUS_OK;
+    }
 
     u64 byte = 0;
     TRY(hit_byte(
@@ -967,7 +974,6 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
 [[nodiscard]] static ExecStatus close_tab(Workspace* workspace, BufferId buffer_id) {
     assert(workspace != nullptr);
 
-    TRY(leave_insert(workspace));
     const bool armed = workspace->mouse.armed_close == buffer_id.raw;
     workspace->mouse.armed_close = 0;
     const ExecStatus status = ws_close_buffer(workspace, buffer_id, armed);
@@ -991,6 +997,7 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
     assert(hit != nullptr);
 
     const BufferId buffer_id = { .raw = hit->index };
+    TRY(leave_insert(workspace));
     if (!session_buffer_live(workspace->session, buffer_id.raw)) {
         return STATUS_OK;
     }
@@ -1000,7 +1007,6 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
 
     workspace->mouse.armed_close = 0;
     workspace->tree.focused = false;
-    TRY(leave_insert(workspace));
     comp_close_popups(workspace);
     return ws_bind_buffer(workspace, session_focus(workspace->session), buffer_id);
 }
@@ -1022,6 +1028,9 @@ static void border_drag(Workspace* workspace, u16 column, u16 row) {
         return STATUS_OK;
     }
     TRY(focus_view(workspace, view_id));
+    if (!view_id_eq(session_focus(workspace->session), view_id)) {
+        return STATUS_OK;
+    }
     return picker_open_diagnostics(workspace);
 }
 

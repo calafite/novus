@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   save, and by mistake after an insert that typed nothing. Such a hook may also close the buffer.
 - A `:buf_saved` hook that opens many buffers during `:w name` no longer leaves the save using memory that
   was already freed.
+- Clicking a split or a tab while typing no longer aborts the editor when a plugin hook closes that split or
+  buffer as the insert ends.
 
 ### Changed
 
