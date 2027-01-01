@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -90,6 +90,9 @@
 /**
  * applies one or more undo or redo steps to the focused buffer, updating
  * selections, scroll anchor, layout caches, sibling views, and status messages.
+ *
+ * a dirty event is emitted after the last step, once the view is restored, since observers may
+ * edit the buffer or replace it.
  *
  * @param context active edit context, must not be null and must not have an open
  * edit group.

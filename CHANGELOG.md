@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does. The editor stayed in insert mode with the old file's undo group still open.
 - Refreshing `:plugins` while another split shows it no longer leaves that split's cursor past the end of
   a shorter report. Word completion also follows the new text of `:plugins`, `:inspect` and `:messages`.
+- A `:dirty_changed` hook that undo or redo triggers now runs once the cursor is restored, so it can edit or
+  open another buffer. It saw a cursor that could lie past the end of the text.
 
 ### Changed
 
