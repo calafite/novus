@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file with 10 million lines this froze the editor for more than 50 seconds.
 - An edit that runs out of memory now leaves the text as it was. It could delete the old text without
   inserting the new one, and leave the undo history out of step with the buffer.
+- Clicking a file in the tree while typing now ends the insert before opening it, as clicking a tab
+  does. The editor stayed in insert mode with the old file's undo group still open.
 
 ### Changed
 
