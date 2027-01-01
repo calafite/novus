@@ -15,6 +15,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "textedit.h"
 #include "workspace.h"
 #include "fault_allocator.h"
 #include "lsp/lsp.h"
@@ -787,6 +788,39 @@ static void test_oom_workspace(void) {
 }
 
 /**
+ * check that a batch of text edits which runs out of memory leaves no edit group open.
+ */
+static void test_oom_textedit(void) {
+    Arena* scratch = nullptr;
+    TEST_ASSERT(arena_create(1U << 16, &scratch) == STATUS_OK);
+    ExecStatus status = STATUS_ERR_OOM;
+    for (u64 fail_point = 0; status != STATUS_OK; fail_point += 1U) {
+        TEST_ASSERT(fail_point < OOM_MAX_STEPS);
+        arena_reset(scratch);
+        FaultAllocator fault;
+        fault_allocator_init(&fault, nullptr);
+        Workspace* workspace = nullptr;
+        const WsOpenSpec spec = { .rows = 24, .cols = 80 };
+        TEST_ASSERT(
+            ws_create(fault_allocator_iface(&fault), scratch, spec, &workspace) == STATUS_OK
+        );
+        const BufferId id = ws_focused_view_const(workspace)->buffer;
+        TextEditList list = { 0 };
+        tedit_init(&list, test_allocator());
+        TEST_ASSERT(tedit_push(&list, 0, 0, slice_from_cstr("x"), 0) == STATUS_OK);
+        fault_allocator_arm(&fault, fail_point);
+        status = tedit_apply(workspace, id, &list);
+        fault_allocator_disarm(&fault);
+        tedit_destroy(&list);
+        TEST_ASSERT(status == STATUS_OK || status == STATUS_ERR_OOM);
+        TEST_ASSERT(buffer_open_gen(ws_buffer_const(workspace, id)->buf) == 0U);
+        ws_destroy(workspace);
+        TEST_ASSERT(fault_allocator_is_clean(&fault));
+    }
+    arena_destroy(scratch);
+}
+
+/**
  * run all out-of-memory fail-point sweep tests.
  *
  * @return zero on success
@@ -805,6 +839,7 @@ int main(void) {
         { "oom_regex_search", test_oom_regex_search },
         { "oom_lsp_lifecycle", test_oom_lsp_lifecycle },
         { "oom_workspace", test_oom_workspace },
+        { "oom_textedit", test_oom_textedit },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;
