@@ -29,7 +29,7 @@ Highlights:
 * `ruby` and `bison` (for the optional embedded `mruby` scripting runtime; not needed with `-Dmruby=disabled`)
 * Linux, and a terminal with true colour. A [Nerd Font](https://www.nerdfonts.com) is optional (`set noicons` works without one).
 
-Prebuilt Linux x86_64 release binaries require glibc 2.28 or newer (Debian 10, Ubuntu 20.04, RHEL 8 and later).
+Prebuilt Linux release binaries for x86_64 and ARM64 (`aarch64`) require glibc 2.28 or newer (Debian 10, Ubuntu 20.04, RHEL 8 and later).
 
 The pinned dependencies and the Tree-sitter JSON test fixture are fetched by Meson on the first configure, so the build needs network access once.
 
@@ -74,15 +74,16 @@ meson install -C build
 
 This installs `bin/novus`, the man page (`man novus`) and the documentation under
 `share/doc/novus`. Use `--destdir` to stage the files for packaging. Prebuilt Linux x86_64
-tarballs with checksums are attached to each [release](https://github.com/calafite/novus/releases).
+and ARM64 tarballs with checksums are attached to each [release](https://github.com/calafite/novus/releases).
 
-To install a prebuilt Linux x86_64 release, download and extract its tarball, then add
-the extracted `usr/bin` directory to `PATH`:
+To install a prebuilt Linux release, download and extract the tarball for your CPU
+(`uname -m` prints its name), then add the extracted `usr/bin` directory to `PATH`:
 
 ```sh
 version=0.3.1
-tar -xzf "novus-${version}-linux-x86_64.tar.gz"
-export PATH="$PWD/novus-${version}-linux-x86_64/usr/bin:$PATH"
+arch="$(uname -m)"
+tar -xzf "novus-${version}-linux-${arch}.tar.gz"
+export PATH="$PWD/novus-${version}-linux-${arch}/usr/bin:$PATH"
 novus --version
 ```
 

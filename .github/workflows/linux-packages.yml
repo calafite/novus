@@ -27,6 +27,9 @@ jobs:
           - arch: x86_64
             runner: ubuntu-24.04
             image: quay.io/pypa/manylinux_2_28_x86_64@sha256:25f75f7332e4b98ba5076ee23a4214d7e4234a558dd926fc547dac0b6f7400be
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:457de0f08c04a2e0ad0949feb63463c9793f112da2c169fdb8d224c9b5ea7627
     env:
       ARCH: ${{ matrix.arch }}
       IMAGE: ${{ matrix.image }}
