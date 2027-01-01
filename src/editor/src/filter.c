@@ -338,6 +338,8 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
 /**
  * applies a prepared edit plan to the target buffer in one undo group, updating
  * the issuing view's selections when the issuing view is still active.
+ * the batch counts as busy while hooks hear about the edit, so they cannot start a filter that
+ * the reset of this batch would drop.
  *
  * @param workspace active workspace, must not be null.
  * @param plan prepared edit plan, must not be null.
@@ -375,7 +377,12 @@ static void publish_result(Workspace* workspace, FilterKind kind, u64 applied, u
         .keeps_view = !is_issuer,
         .assoc = ASSOC_AFTER,
     };
-    return ed_batch_apply(&edit, &batch);
+    const bool was_dirty = ws_buffer_dirty(workspace, buffer);
+    const ExecStatus status = ed_batch_commit(&edit, &batch);
+    workspace->filter.phase = FILTER_READY;
+    ed_report_dirty(&edit, was_dirty);
+    workspace->filter.phase = FILTER_IDLE;
+    return status;
 }
 
 /**

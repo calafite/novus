@@ -66,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next command of a plugin that caught the error could abort the editor.
 - `:dirty_changed` hooks also run when surrounding text, or changing or deleting a pair, makes a saved
   buffer unsaved.
+- A filter that a `:dirty_changed` hook starts while another filter's result is being applied is refused
+  with a message. It was accepted and then dropped without a word.
 
 ### Changed
 
