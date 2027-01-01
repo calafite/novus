@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-08
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "selection/motion.h"
 
@@ -572,19 +572,24 @@ void goal_cols_destroy(GoalCols* goals) {
 /**
  * sort selections and keep their goal columns aligned through normalization.
  *
+ * the selections have already moved, so without memory to align the goal columns they are still
+ * sorted and the columns are cleared.
+ *
  * @param set selection set to sort and normalize
  * @param goals goal column store synchronized with set
- * @return execution status; STATUS_OK on success or OOM error
+ * @return execution status; STATUS_OK on success or a normalization error
  */
 [[nodiscard]] static ExecStatus finish_with_goals(SelectionSet* set, GoalCols* goals) {
     const u64 count = sel_set_count(set);
     ByteBuffer* scratch = nullptr;
-    TRY(byte_buffer_create(goals->allocator, 0, &scratch));
-    ExecStatus status =
-        byte_buffer_resize(scratch, count * static_cast(u64, sizeof(TaggedSelection)));
+    ExecStatus status = byte_buffer_create(goals->allocator, 0, &scratch);
+    if (status == STATUS_OK) {
+        status = byte_buffer_resize(scratch, count * static_cast(u64, sizeof(TaggedSelection)));
+    }
     if (status != STATUS_OK) {
         byte_buffer_destroy(scratch);
-        return status;
+        TRY(sel_set_normalize(set));
+        return goal_cols_reset(goals, sel_set_count(set));
     }
     TaggedSelection* tagged = reinterpret_cast(TaggedSelection*, byte_buffer_mutable_data(scratch));
     u32* cols = reinterpret_cast(u32*, byte_buffer_mutable_data(goals->cols));
