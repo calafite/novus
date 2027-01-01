@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-29
- * modified: 2026-12-30
+ * modified: 2026-12-31
  */
 #include "core/arena.h"
 #include "core/byte_buffer.h"
@@ -1755,6 +1755,22 @@ static void test_example_headers(void) {
 }
 
 /**
+ * verify a hook that undo triggers sees the restored view and may replace it.
+ */
+static void test_hook_undo(void) {
+    Fx fx;
+    limited_fx(&fx);
+    keys(&fx, "iabc<Esc>");
+    ruby_ok(&fx, "Novus.on(:dirty_changed) { $at = Novus.view.cursor }");
+    keys(&fx, "u");
+    expect_value(&fx, "$at", "0");
+    ruby_ok(&fx, "Novus.on(:dirty_changed) { Novus.open_scratch('notes', 'n') }");
+    keys(&fx, "U");
+    FX_TEXT(&fx, "n");
+    fx_destroy(&fx);
+}
+
+/**
  * run the Ruby snippet tests.
  *
  * @return zero on success.
@@ -1821,6 +1837,7 @@ int main(void) {
         { "guard_allows_reads", test_guard_allows_reads },
         { "guard_covers_report", test_guard_covers_report },
         { "plugin_batch_oom", test_plugin_batch_oom },
+        { "hook_undo", test_hook_undo },
     };
     test_run_all(cases, static_cast(u32, sizeof(cases) / sizeof(cases[0])));
     return 0;

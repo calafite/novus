@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "edit_ops.h"
 
@@ -337,6 +337,9 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
  * applies one or more undo or redo steps to the focused buffer, updating
  * views and publishing a status message.
  *
+ * a dirty event is emitted after the last step, once the view is restored, since observers may
+ * edit the buffer or replace it.
+ *
  * @param context active edit context, must not be null and must not have an open
  * edit group.
  * @param redo true to redo forward changes, false to undo backward changes.
@@ -354,8 +357,8 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         boundary_msg = "already at newest change";
         done_msg = "redo";
     }
+    const bool was_dirty = ws_buffer_dirty(context->ws, context->view->buffer);
     for (u32 index = 0; index < count; index += 1U) {
-        bool was_dirty = ws_buffer_dirty(context->ws, context->view->buffer);
         ExecStatus status = STATUS_OK;
         if (redo) {
             status = buffer_redo(context->buf, session_undo_steps(context->ws->session));
@@ -363,20 +366,11 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
             status = buffer_undo(context->buf, session_undo_steps(context->ws->session));
         }
         if (status == STATUS_ERR_NOT_FOUND) {
-            ws_set_message(context->ws, boundary_msg);
-            return STATUS_OK;
+            done_msg = boundary_msg;
+            break;
         }
         if (status != STATUS_OK) {
             return status;
-        }
-        if (ws_buffer_dirty(context->ws, context->view->buffer) != was_dirty) {
-            WsEvent dirty_evt = {
-                .kind = WS_EVT_DIRTY_CHANGED,
-                .buffer = context->view->buffer,
-                .view = context->view_id,
-                .path = slice_empty(),
-            };
-            ws_bus_emit(context->ws->bus, &dirty_evt);
         }
         status = restore_after_step(context);
         if (status != STATUS_OK) {
@@ -384,6 +378,15 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
         }
     }
     ws_set_message(context->ws, done_msg);
+    if (ws_buffer_dirty(context->ws, context->view->buffer) != was_dirty) {
+        WsEvent dirty_evt = {
+            .kind = WS_EVT_DIRTY_CHANGED,
+            .buffer = context->view->buffer,
+            .view = context->view_id,
+            .path = slice_empty(),
+        };
+        ws_bus_emit(context->ws->bus, &dirty_evt);
+    }
     return STATUS_OK;
 }
 
