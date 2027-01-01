@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-10
- * modified: 2026-12-27
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -17,7 +17,7 @@
  * sides. resulting selections cover their inserted delimiters and preserve direction.
  *
  * @param buffer non-null buffer without an open edit group
- * @param set non-null selection set snapped, normalized, and updated in place
+ * @param set non-null selection set snapped, normalized, and updated on success only
  * @param key unicode codepoint naming the delimiter pair
  * @param out_undo_id optional output receiving the resulting undo node id
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for bad key, or edit error
@@ -36,7 +36,7 @@
  * matching surrounding pair.
  *
  * @param buffer non-null buffer without an open edit group
- * @param set non-null selection set snapped, normalized, and updated in place
+ * @param set non-null selection set snapped, normalized, and updated on success only
  * @param key ASCII codepoint naming the pair to delete
  * @param out_undo_id optional output receiving the resulting undo node id
  * @return execution status; STATUS_OK on success, STATUS_ERR_INVALID for non-ASCII key,
@@ -56,7 +56,7 @@
  * matching source pair.
  *
  * @param buffer non-null buffer without an open edit group
- * @param set non-null selection set snapped, normalized, and updated in place
+ * @param set non-null selection set snapped, normalized, and updated on success only
  * @param from_key ASCII codepoint naming the existing delimiter pair
  * @param to_key unicode codepoint naming the replacement delimiter pair
  * @param out_undo_id optional output receiving the resulting undo node id

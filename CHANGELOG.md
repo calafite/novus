@@ -57,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of that buffer no longer aborts the editor.
 - With `undo_limit` set, editing a buffer with many pieces no longer rebuilds its whole piece tree at nearly
   every keystroke.
+- Surrounding text, or changing and deleting a surrounding pair, that runs out of memory now leaves the text
+  and the selections as they were. It left the edit half done and its undo group open.
 
 ### Changed
 

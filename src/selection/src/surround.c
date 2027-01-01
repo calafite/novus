@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-10
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "selection/surround.h"
 
@@ -135,46 +135,59 @@ static void snap_set(Scan* scan, SelectionSet* set) {
 }
 
 /**
- * snap and normalize a selection set before a surround edit.
+ * copy a selection set for a surround edit, snapped to grapheme boundaries and normalized.
  *
  * @param buffer target buffer
- * @param set selection set prepared in place
- * @return execution status; STATUS_OK on success or read/normalization error
+ * @param set selection set to copy
+ * @param out_work non-null output receiving the caller-owned copy
+ * @return execution status; STATUS_OK on success or allocation/read error
  */
-[[nodiscard]] static ExecStatus prepare(const Buffer* buffer, SelectionSet* set) {
+[[nodiscard]] static ExecStatus prepare(
+    const Buffer* buffer,
+    const SelectionSet* set,
+    SelectionSet** out_work
+) {
+    SelectionSet* work = nullptr;
+    TRY(sel_set_clone(buffer_allocator(buffer), set, &work));
     Scan scan = { 0 };
     scan_init(&scan, buffer);
-    snap_set(&scan, set);
-    if (scan.status != STATUS_OK) {
-        return scan.status;
+    snap_set(&scan, work);
+    ExecStatus status = scan.status;
+    if (status == STATUS_OK) {
+        status = sel_set_normalize(work);
     }
-    return sel_set_normalize(set);
+    if (status != STATUS_OK) {
+        sel_set_destroy(work);
+        return status;
+    }
+    *out_work = work;
+    return STATUS_OK;
 }
 
 /**
  * encode post-edit selections and commit an open buffer edit group.
  *
- * @param buffer buffer with open edit group
+ * @param group active edit transaction
  * @param set updated selection set to persist
  * @param post_blob byte buffer receiving encoded post selections
  * @param out_undo_id optional output receiving resulting undo node id
  * @return execution status; STATUS_OK on success or encode/commit error
  */
 [[nodiscard]] static ExecStatus commit_group(
-    Buffer* buffer,
+    BufferEdit* group,
     const SelectionSet* set,
     ByteBuffer* post_blob,
     UndoId* out_undo_id
 ) {
     TRY(sel_set_encode(set, post_blob));
-    return buffer_commit_edit(buffer, byte_buffer_slice(post_blob), out_undo_id);
+    return buffer_edit_commit(group, byte_buffer_slice(post_blob), out_undo_id);
 }
 
 /**
  * wrap every selection with delimiter characters matching key in one undo group.
  *
  * @param buffer non-null buffer without an open edit group
- * @param set non-null selection set snapped, normalized, and updated in place
+ * @param set non-null selection set snapped, normalized, and updated on success only
  * @param key unicode codepoint naming the delimiter pair
  * @param out_undo_id optional output receiving the resulting undo node id
  * @return execution status; STATUS_OK on success, invalid key, or edit error
@@ -191,11 +204,13 @@ static void snap_set(Scan* scan, SelectionSet* set) {
     if (!pair_for_key(key, &pair)) {
         return STATUS_ERR_INVALID;
     }
-    TRY(prepare(buffer, set));
+    SelectionSet* work = nullptr;
+    TRY(prepare(buffer, set, &work));
 
     const Allocator allocator = buffer_allocator(buffer);
     ByteBuffer* pre_blob = nullptr;
     ByteBuffer* post_blob = nullptr;
+    BufferEdit group = { 0 };
     ExecStatus status = STATUS_OK;
     TRY_CLEANUP(byte_buffer_create(allocator, 0U, &pre_blob));
     TRY_CLEANUP(byte_buffer_create(allocator, 0U, &post_blob));
@@ -205,22 +220,25 @@ static void snap_set(Scan* scan, SelectionSet* set) {
     const SelEditSpec before = { .kind = SEL_EDIT_INSERT_BEFORE, .landing = SEL_LAND_KEEP };
     const SelEditSpec after = { .kind = SEL_EDIT_INSERT_AFTER, .landing = SEL_LAND_KEEP };
 
-    TRY_CLEANUP(sel_set_encode(set, pre_blob));
-    TRY_CLEANUP(buffer_begin_edit(buffer, byte_buffer_slice(pre_blob)));
-    TRY_CLEANUP(sel_edit_sweep(buffer, set, before, (SelEditTexts){ &open, 1U }, nullptr));
-    TRY_CLEANUP(sel_edit_sweep(buffer, set, after, (SelEditTexts){ &close, 1U }, nullptr));
+    TRY_CLEANUP(sel_set_encode(work, pre_blob));
+    TRY_CLEANUP(buffer_edit_begin(buffer, byte_buffer_slice(pre_blob), &group));
+    TRY_CLEANUP(sel_edit_sweep(buffer, work, before, (SelEditTexts){ &open, 1U }, nullptr));
+    TRY_CLEANUP(sel_edit_sweep(buffer, work, after, (SelEditTexts){ &close, 1U }, nullptr));
 
-    const u64 count = sel_set_count(set);
-    Selection* items = sel_set_items_mut(set);
+    const u64 count = sel_set_count(work);
+    Selection* items = sel_set_items_mut(work);
     for (u64 index = 0U; index < count; index += 1U) {
         items[index] = sel_from_range(
             sel_start(items[index]) - open.len, sel_end(items[index]) + close.len,
             sel_is_forward(items[index])
         );
     }
-    TRY_CLEANUP(commit_group(buffer, set, post_blob, out_undo_id));
+    TRY_CLEANUP(commit_group(&group, work, post_blob, out_undo_id));
+    sel_set_swap(set, work);
 
 cleanup:
+    buffer_edit_abort(&group);
+    sel_set_destroy(work);
     byte_buffer_destroy(pre_blob);
     byte_buffer_destroy(post_blob);
     return status;
@@ -439,6 +457,7 @@ cleanup:
     UndoId* out_undo_id
 ) {
     RewriteScratch scratch = { 0 };
+    BufferEdit group = { 0 };
     TRY(init_scratch(&scratch, buffer_allocator(request->buffer)));
     ExecStatus status = STATUS_OK;
     u64 site_count = 0U;
@@ -454,7 +473,7 @@ cleanup:
         reinterpret_cast(const ByteSlice*, byte_buffer_data(scratch.texts));
 
     TRY_CLEANUP(sel_set_encode(request->set, scratch.pre_blob));
-    TRY_CLEANUP(buffer_begin_edit(request->buffer, byte_buffer_slice(scratch.pre_blob)));
+    TRY_CLEANUP(buffer_edit_begin(request->buffer, byte_buffer_slice(scratch.pre_blob), &group));
     const SelEditSpec spec = { .kind = SEL_EDIT_REPLACE, .landing = SEL_LAND_COVER };
     TRY_CLEANUP(sel_edit_sweep(
         request->buffer, scratch.targets, spec, (SelEditTexts){ text_items, text_count },
@@ -464,9 +483,10 @@ cleanup:
     TRY_CLEANUP(restore_filled_selections(
         request->buffer, request->set, byte_buffer_data(scratch.was_filled), original_count
     ));
-    TRY_CLEANUP(commit_group(request->buffer, request->set, scratch.post_blob, out_undo_id));
+    TRY_CLEANUP(commit_group(&group, request->set, scratch.post_blob, out_undo_id));
 
 cleanup:
+    buffer_edit_abort(&group);
     destroy_scratch(&scratch);
     return status;
 }
@@ -475,7 +495,7 @@ cleanup:
  * delete the nearest surrounding ASCII delimiter pair for every selection.
  *
  * @param buffer non-null buffer without an open edit group
- * @param set non-null selection set snapped, normalized, and updated in place
+ * @param set non-null selection set snapped, normalized, and updated on success only
  * @param key ASCII codepoint naming the pair to delete
  * @param out_undo_id optional output receiving the resulting undo node id
  * @return execution status; STATUS_OK on success or invalid/not-found/edit error
@@ -493,22 +513,28 @@ cleanup:
     if (!search_chars_for_key(key, &open, &close)) {
         return STATUS_ERR_INVALID;
     }
-    TRY(prepare(buffer, set));
+    SelectionSet* work = nullptr;
+    TRY(prepare(buffer, set, &work));
     const RewriteRequest request = {
         .buffer = buffer,
-        .set = set,
+        .set = work,
         .open = open,
         .close = close,
         .replacement = nullptr,
     };
-    return rewrite_delimiters(&request, out_undo_id);
+    const ExecStatus status = rewrite_delimiters(&request, out_undo_id);
+    if (status == STATUS_OK) {
+        sel_set_swap(set, work);
+    }
+    sel_set_destroy(work);
+    return status;
 }
 
 /**
  * replace the nearest surrounding ASCII delimiter pair for every selection.
  *
  * @param buffer non-null buffer without an open edit group
- * @param set non-null selection set snapped, normalized, and updated in place
+ * @param set non-null selection set snapped, normalized, and updated on success only
  * @param from_key ASCII codepoint naming the existing delimiter pair
  * @param to_key unicode codepoint naming the replacement delimiter pair
  * @param out_undo_id optional output receiving the resulting undo node id
@@ -529,13 +555,19 @@ cleanup:
     if (!search_chars_for_key(from_key, &open, &close) || !pair_for_key(to_key, &replacement)) {
         return STATUS_ERR_INVALID;
     }
-    TRY(prepare(buffer, set));
+    SelectionSet* work = nullptr;
+    TRY(prepare(buffer, set, &work));
     const RewriteRequest request = {
         .buffer = buffer,
-        .set = set,
+        .set = work,
         .open = open,
         .close = close,
         .replacement = &replacement,
     };
-    return rewrite_delimiters(&request, out_undo_id);
+    const ExecStatus status = rewrite_delimiters(&request, out_undo_id);
+    if (status == STATUS_OK) {
+        sel_set_swap(set, work);
+    }
+    sel_set_destroy(work);
+    return status;
 }

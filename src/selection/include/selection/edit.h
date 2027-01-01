@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-02
- * modified: 2026-12-27
+ * modified: 2026-12-31
  */
 #pragma once
 
@@ -61,7 +61,8 @@ typedef struct {
  * wrap a selection edit sweep in a single buffer undo group.
  *
  * records pre-edit and post-edit selection snapshots on the undo node. when no bytes change,
- * no node is created and out_undo_id receives the unchanged current id.
+ * no node is created and out_undo_id receives the unchanged current id. on error the text and the
+ * set are left unchanged and no edit group stays open.
  *
  * @param buffer non-null buffer without an open edit group
  * @param set non-null normalized selection set updated in place
