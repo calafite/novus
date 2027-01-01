@@ -1995,6 +1995,20 @@ static void test_hook_tab_click(void) {
 }
 
 /**
+ * verify a hook that a substitution triggers may run another one.
+ */
+static void test_hook_substitute(void) {
+    Fx fx;
+    snip_fx(&fx, "aaa");
+    TEST_ASSERT(script_ensure_bridge(fx.ws) == STATUS_OK);
+    ruby_ok(&fx, "Novus.on(:dirty_changed) { Novus.exec('s/b/c/g') }");
+    keys(&fx, "%:s/a/b/g<CR>");
+    FX_TEXT(&fx, "ccc");
+    TEST_ASSERT(fx.ws->job.kind == JOB_NONE);
+    fx_destroy(&fx);
+}
+
+/**
  * every test in this file, by reported name.
  */
 static const TestCase CASES[] = {
@@ -2066,6 +2080,7 @@ static const TestCase CASES[] = {
     { "hook_save_name", test_hook_save_name },
     { "hook_click", test_hook_click },
     { "hook_tab_click", test_hook_tab_click },
+    { "hook_substitute", test_hook_substitute },
 };
 
 /**

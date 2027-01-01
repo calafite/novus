@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was already freed.
 - Clicking a split or a tab while typing no longer aborts the editor when a plugin hook closes that split or
   buffer as the insert ends.
+- A hook that runs `:s` when another `:s` changes the buffer no longer leaks memory or stops its own
+  substitution halfway.
 
 ### Changed
 
