@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-11
- * modified: 2026-12-29
+ * modified: 2027-01-01
  */
 #include "buffer/buffer.h"
 #include "core/allocator.h"
@@ -9,6 +9,7 @@
 #include "core/mem.h"
 #include "core/slice.h"
 #include "core/types.h"
+#include "fault_allocator.h"
 #include "selection/geometry.h"
 #include "selection/motion.h"
 #include "selection/selection.h"
@@ -375,6 +376,33 @@ static void test_goal_column_resorts(void) {
 }
 
 /**
+ * verify a motion that merges selections keeps them in order when memory runs out.
+ */
+static void test_motion_oom(void) {
+    Buffer* buf = nullptr;
+    buf_from(&buf, "abc");
+    MotionCtx ctx = make_ctx(buf);
+    SelectionSet* set = nullptr;
+    set_fill(&set, SELS(fwd(0, 1), fwd(1, 2), fwd(2, 3)), 2);
+    FaultAllocator fault = { 0 };
+    fault_allocator_init(&fault, nullptr);
+    GoalCols goals = { 0 };
+    goal_cols_init(&goals, fault_allocator_iface(&fault));
+    TEST_ASSERT(goal_cols_reset(&goals, 3) == STATUS_OK);
+    fault_allocator_arm(&fault, 0U);
+    TEST_ASSERT(motion_apply(&ctx, set, &goals, spec(MOTION_LEFT, 1, false)) == STATUS_OK);
+    fault_allocator_disarm(&fault);
+    TEST_ASSERT(fault.total_failures > 0U);
+    expect_set(set, SELS(fwd(0, 1), fwd(1, 2)));
+    TEST_ASSERT(sel_set_primary_index(set) == 1);
+    TEST_ASSERT(byte_buffer_length(goals.cols) == 2 * sizeof(u32));
+    goal_cols_destroy(&goals);
+    sel_set_destroy(set);
+    buffer_destroy(buf);
+    TEST_ASSERT(fault_allocator_is_clean(&fault));
+}
+
+/**
  * verify word and big-word motions across ASCII words, punctuation, and boundaries.
  */
 static void test_words_normal(void) {
@@ -733,6 +761,7 @@ int main(void) {
         { "goal_column", test_goal_column },
         { "goal_column_multi_and_merge", test_goal_col_merge },
         { "goal_column_resorts", test_goal_column_resorts },
+        { "motion_oom", test_motion_oom },
         { "words_normal", test_words_normal },
         { "words_newlines_and_unicode", test_words_unicode },
         { "words_extend", test_words_extend },

@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   active and fail again on every following step.
 - Running out of memory on a key, a paste, a redraw or background work no longer closes the editor and loses
   unsaved work. It shows "out of memory" and stays open, so the text can still be saved.
+- Moving cursors into each other while memory runs out keeps them sorted and merged. They used to stay out
+  of order, which later commands do not expect.
 
 ### Changed
 
