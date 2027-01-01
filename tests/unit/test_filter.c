@@ -13,6 +13,7 @@
 #include "core/types.h"
 #include "editor.h"
 #include "editor_test_util.h"
+#include "ex.h"
 #include "fault_allocator.h"
 #include "filter.h"
 #include "keymap.h"
@@ -20,6 +21,7 @@
 #include "selection_test_util.h"
 #include "test_harness.h"
 #include "workspace_internal.h"
+#include "ws_bus.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -573,6 +575,69 @@ static void test_apply_oom(void) {
 }
 
 /**
+ * start another filter when a buffer changes between saved and unsaved.
+ *
+ * @param context fixture owning the workspace
+ * @param event delivered workspace event
+ */
+static void filter_again(void* context, const WsEvent* event) {
+    Fx* fx = context;
+    if (event->kind == WS_EVT_DIRTY_CHANGED) {
+        const ByteSlice line = slice_from_cstr("pipe tr A-Z a-z");
+        TEST_ASSERT(ex_exec_line(fx->ws, fx->frame, line) == STATUS_OK);
+        TEST_ASSERT(message_has(fx, "filter already running"));
+    }
+}
+
+/**
+ * verify a filter that a hook starts while another is applied is refused, not silently dropped.
+ */
+static void test_hook_filter(void) {
+    Fx fx = { 0 };
+    ffx_init(&fx, "one two\n");
+    FX_SET(&fx, 0, fwd(4, 7));
+    u32 id = 0;
+    const WsObserver observer = { &fx, filter_again, "again" };
+    TEST_ASSERT(ws_bus_subscribe(fx.ws->bus, observer, &id) == STATUS_OK);
+    keys(&fx, "|tr a-z A-Z<CR>");
+    drain(&fx);
+    FX_TEXT(&fx, "one TWO\n");
+    TEST_ASSERT(ws_buffer_dirty(fx.ws, fx_view(&fx)->buffer));
+    fx_destroy(&fx);
+}
+
+/**
+ * close the buffer once it changes between saved and unsaved.
+ *
+ * @param context fixture owning the workspace
+ * @param event delivered workspace event
+ */
+static void close_dirty(void* context, const WsEvent* event) {
+    Fx* fx = context;
+    if (event->kind == WS_EVT_DIRTY_CHANGED) {
+        TEST_ASSERT(ex_exec_line(fx->ws, fx->frame, slice_from_cstr("bd!")) == STATUS_OK);
+    }
+}
+
+/**
+ * verify a hook may close the buffer a filter has just changed.
+ */
+static void test_hook_close(void) {
+    Fx fx = { 0 };
+    ffx_init(&fx, "one two\n");
+    const BufferId filtered = fx_view(&fx)->buffer;
+    u32 id = 0;
+    const WsObserver observer = { &fx, close_dirty, "close" };
+    TEST_ASSERT(ws_bus_subscribe(fx.ws->bus, observer, &id) == STATUS_OK);
+    FX_SET(&fx, 0, fwd(4, 7));
+    keys(&fx, "|tr a-z A-Z<CR>");
+    drain(&fx);
+    TEST_ASSERT(!buffer_id_eq(fx_view(&fx)->buffer, filtered));
+    TEST_ASSERT(fx.ws->filter.phase == FILTER_IDLE);
+    fx_destroy(&fx);
+}
+
+/**
  * verify closing the filtered buffer cancels the active batch and kills its child.
  */
 static void test_close_buf_cancels(void) {
@@ -773,6 +838,8 @@ int main(void) {
         { "all_targets_deleted", test_all_targets_deleted },
         { "insert_group_defers_application", test_insert_defers_apply },
         { "apply_oom", test_apply_oom },
+        { "hook_filter", test_hook_filter },
+        { "hook_close", test_hook_close },
         { "closing_buffer_cancels_batch", test_close_buf_cancels },
         { "buffer_without_view_discards_result", test_hidden_buf_discards },
         { "issuing_view_closed_still_applies", test_closed_view_applies },
