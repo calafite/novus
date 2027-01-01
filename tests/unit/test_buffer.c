@@ -219,6 +219,36 @@ static void test_undo_cap_compact(void) {
     buffer_destroy(buffer);
 }
 
+static constexpr u32 COMPACT_PIECES = 1000U;
+static constexpr u32 COMPACT_EDITS = 200U;
+
+/**
+ * verify an undo limit does not compact the whole piece tree at nearly every edit.
+ */
+static void test_compact_spacing(void) {
+    Buffer* buffer = nullptr;
+    TEST_ASSERT(buffer_create_empty(test_allocator(), &buffer) == STATUS_OK);
+    for (u32 index = 0; index < COMPACT_PIECES; index += 1U) {
+        const BufferApplySpec spec = { .offset = index / 2U, .text = slice_from_cstr("x") };
+        TEST_ASSERT(buffer_apply_edit(buffer, spec, nullptr) == STATUS_OK);
+    }
+    TEST_ASSERT(buffer_cap_undo(buffer, 1U) == STATUS_OK);
+    TEST_ASSERT(buffer_compact_pieces(buffer) == STATUS_OK);
+    u32 compactions = 0;
+    u64 capacity = buffer_tree_stats(buffer).node_capacity;
+    for (u32 index = 0; index < COMPACT_EDITS; index += 1U) {
+        const BufferApplySpec spec = { .offset = index, .text = slice_from_cstr("y") };
+        TEST_ASSERT(buffer_apply_edit(buffer, spec, nullptr) == STATUS_OK);
+        const u64 after = buffer_tree_stats(buffer).node_capacity;
+        if (after != capacity) {
+            compactions += 1U;
+        }
+        capacity = after;
+    }
+    TEST_ASSERT(compactions <= COMPACT_EDITS / 10U);
+    buffer_destroy(buffer);
+}
+
 /**
  * verify saving through a symlink preserves the link and detects external conflicts.
  *
@@ -2488,6 +2518,7 @@ int main(void) {
     const TestCase cases[] = {
         { "open_edit_noop_and_branching", test_edit_noop_branch },
         { "undo_limit_and_compaction", test_undo_cap_compact },
+        { "compact_spacing", test_compact_spacing },
         { "truncated_source", test_truncated_source },
         { "save_fifo", test_save_fifo },
         { "save_publication_races", test_save_publication_races },
