@@ -102,13 +102,51 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
 }
 
 /**
- * create a new unnamed empty scratch buffer with attached observers.
+ * report whether a buffer survived an event, whose hooks may close it and reuse its identifier.
+ *
+ * @param workspace non-null workspace handle.
+ * @param id buffer identifier to inspect.
+ * @param identity slot identity recorded before the event.
+ * @return true when id is live and still has that identity.
+ */
+[[nodiscard]] bool ws_buffer_is(const Workspace* workspace, BufferId id, u64 identity) {
+    assert(workspace != nullptr);
+    return session_buffer_live(workspace->session, id.raw)
+           && ws_slot_ref(workspace, id)->identity == identity;
+}
+
+/**
+ * report an opened buffer on the workspace bus.
+ *
+ * @param workspace non-null workspace handle, whose state must be settled.
+ * @param id live buffer identifier.
+ * @param path resolved file path that outlives the event, or empty.
+ * @return success status STATUS_OK, or STATUS_ERR_NOT_FOUND when a hook closed the buffer.
+ */
+[[nodiscard]] ExecStatus ws_emit_opened(Workspace* workspace, BufferId id, ByteSlice path) {
+    assert(workspace != nullptr);
+    const u64 identity = ws_slot_ref(workspace, id)->identity;
+    WsEvent opened = {
+        .kind = WS_EVT_BUF_OPENED,
+        .buffer = id,
+        .view = VIEW_NULL,
+        .path = path,
+    };
+    ws_bus_emit(workspace->bus, &opened);
+    if (!ws_buffer_is(workspace, id, identity)) {
+        return STATUS_ERR_NOT_FOUND;
+    }
+    return STATUS_OK;
+}
+
+/**
+ * create a new unnamed empty scratch buffer without reporting it on the workspace bus.
  *
  * @param workspace non-null workspace handle.
  * @param out_id non-null output receiving the new buffer identifier.
  * @return success status STATUS_OK, or an error status on failure.
  */
-[[nodiscard]] ExecStatus ws_new_scratch(Workspace* workspace, BufferId* out_id) {
+[[nodiscard]] ExecStatus ws_make_scratch(Workspace* workspace, BufferId* out_id) {
     assert(workspace != nullptr);
     assert(out_id != nullptr);
     BufferId id = BUFFER_NULL;
@@ -133,14 +171,19 @@ static ExecStatus ensure_buf(ByteBuffer** slot, Allocator allocator) {
     }
     *out_id = id;
     ws_sync_tabline(workspace);
-    WsEvent opened = {
-        .kind = WS_EVT_BUF_OPENED,
-        .buffer = id,
-        .view = VIEW_NULL,
-        .path = slice_empty(),
-    };
-    ws_bus_emit(workspace->bus, &opened);
     return STATUS_OK;
+}
+
+/**
+ * create a new unnamed empty scratch buffer with attached observers.
+ *
+ * @param workspace non-null workspace handle.
+ * @param out_id non-null output receiving the new buffer identifier.
+ * @return success status STATUS_OK, or an error status on failure.
+ */
+[[nodiscard]] ExecStatus ws_new_scratch(Workspace* workspace, BufferId* out_id) {
+    TRY(ws_make_scratch(workspace, out_id));
+    return ws_emit_opened(workspace, *out_id, slice_empty());
 }
 
 /**
@@ -360,6 +403,12 @@ static ExecStatus load_new_file(
         *out_id = found;
         return STATUS_OK;
     }
+    ByteSlice event_path = slice_empty();
+    status = arena_copy_slice(scratch, byte_buffer_slice(real), &event_path);
+    if (status != STATUS_OK) {
+        byte_buffer_destroy(real);
+        return status;
+    }
     BufferId id = BUFFER_NULL;
     status = load_new_file(workspace, scratch, path, &real, &id);
     byte_buffer_destroy(real);
@@ -369,14 +418,7 @@ static ExecStatus load_new_file(
     hint_missing_grammar(workspace, ws_slot_ref(workspace, id), path);
     *out_id = id;
     ws_sync_tabline(workspace);
-    WsEvent opened = {
-        .kind = WS_EVT_BUF_OPENED,
-        .buffer = id,
-        .view = VIEW_NULL,
-        .path = byte_buffer_slice(ws_slot_ref(workspace, id)->real_path),
-    };
-    ws_bus_emit(workspace->bus, &opened);
-    return STATUS_OK;
+    return ws_emit_opened(workspace, id, event_path);
 }
 
 /**
@@ -415,11 +457,7 @@ static ExecStatus load_new_file(
         .path = event_path,
     };
     ws_bus_emit(workspace->bus, &saved);
-    if (!session_buffer_live(workspace->session, id.raw)) {
-        return STATUS_OK;
-    }
-    slot = ws_slot_mut(workspace, id);
-    if (slot->identity != identity) {
+    if (!ws_buffer_is(workspace, id, identity)) {
         return STATUS_OK;
     }
     if (was_dirty && !ws_buffer_dirty(workspace, id)) {
@@ -430,11 +468,7 @@ static ExecStatus load_new_file(
             .path = event_path,
         };
         ws_bus_emit(workspace->bus, &dirty_evt);
-        if (!session_buffer_live(workspace->session, id.raw)) {
-            return STATUS_OK;
-        }
-        slot = ws_slot_mut(workspace, id);
-        if (slot->identity != identity) {
+        if (!ws_buffer_is(workspace, id, identity)) {
             return STATUS_OK;
         }
     }
@@ -602,10 +636,15 @@ static void reload_publish(BufferSlot* slot, BufferSlot* replacement) {
     TRY(arena_copy_slice(scratch, buffer_file_path(slot->buf), &path_copy));
     BufferSlot replacement = { 0 };
     TRY(reload_prepare(workspace, slot->identity, scratch, path_copy, &replacement));
-    const ExecStatus identity_status = session_refresh_identity(workspace->session, id);
-    if (identity_status != STATUS_OK) {
+    ByteSlice event_path = slice_empty();
+    ExecStatus status =
+        arena_copy_slice(scratch, byte_buffer_slice(replacement.real_path), &event_path);
+    if (status == STATUS_OK) {
+        status = session_refresh_identity(workspace->session, id);
+    }
+    if (status != STATUS_OK) {
         reload_discard(&replacement);
-        return identity_status;
+        return status;
     }
     job_cancel_buffer(workspace, id);
     filter_cancel_buffer(workspace, id);
@@ -616,24 +655,26 @@ static void reload_publish(BufferSlot* slot, BufferSlot* replacement) {
     for (ViewId view_id = ws_next_view(workspace, VIEW_NULL); !view_id_is_null(view_id);
          view_id = ws_next_view(workspace, view_id)) {
         if (buffer_id_eq(ws_view_const(workspace, view_id)->buffer, id)) {
-            TRY(ws_bind_buffer(workspace, view_id, id));
+            TRY(ws_rebind_view(workspace, view_id, id));
         }
     }
-    WsEvent reloaded = {
+    const u64 identity = slot->identity;
+    status = lsp_sync_buffer(workspace->lsp, id.raw);
+    WsEvent event = {
         .kind = WS_EVT_BUF_RELOADED,
         .buffer = id,
         .view = VIEW_NULL,
-        .path = byte_buffer_slice(slot->real_path),
+        .path = event_path,
     };
-    ws_bus_emit(workspace->bus, &reloaded);
-    if (was_dirty && !ws_buffer_dirty(workspace, id)) {
-        WsEvent dirty_evt = {
-            .kind = WS_EVT_DIRTY_CHANGED,
-            .buffer = id,
-            .view = VIEW_NULL,
-            .path = byte_buffer_slice(slot->real_path),
-        };
-        ws_bus_emit(workspace->bus, &dirty_evt);
+    ws_bus_emit(workspace->bus, &event);
+    const bool gone_or_dirty =
+        !ws_buffer_is(workspace, id, identity) || ws_buffer_dirty(workspace, id);
+    if (was_dirty && !gone_or_dirty) {
+        event.kind = WS_EVT_DIRTY_CHANGED;
+        ws_bus_emit(workspace->bus, &event);
     }
-    return lsp_sync_buffer(workspace->lsp, id.raw);
+    if (buffer_id_eq(ws_focused_view_const(workspace)->buffer, id)) {
+        ws_emit_focus(workspace);
+    }
+    return status;
 }

@@ -1,10 +1,9 @@
 /*
  * author: Walter Linhares
  * created: 2026-12-28
- * modified: 2026-12-28
+ * modified: 2026-12-31
  */
 #include "workspace_internal.h"
-#include "ws_bus.h"
 
 #include "tree.h"
 #include "term/layout.h"
@@ -607,15 +606,9 @@ static ExecStatus alloc_split(
         *out_view = new_id;
     }
     session_set_focus(workspace->session, new_id);
-    WsEvent focus_evt = {
-        .kind = WS_EVT_FOCUS_CHANGED,
-        .buffer = target->buffer,
-        .view = new_id,
-        .path = slice_empty(),
-    };
-    ws_bus_emit(workspace->bus, &focus_evt);
     ws_reset_command(workspace);
     ws_relayout(workspace);
+    ws_emit_focus(workspace);
     return STATUS_OK;
 }
 
@@ -646,19 +639,16 @@ static ExecStatus alloc_split(
     session_free_split(workspace->session, (SplitId){ .raw = leaf.raw });
     session_free_split(workspace->session, (SplitId){ .raw = parent.raw });
     ws_drop_view(workspace, view);
-    if (view_id_eq(session_focus(workspace->session), view)) {
+    const bool refocused = view_id_eq(session_focus(workspace->session), view);
+    if (refocused) {
         ViewId next_focus = ws_node_ref(workspace, first_leaf(workspace, sibling))->view;
         session_set_focus(workspace->session, next_focus);
-        WsEvent focus_evt = {
-            .kind = WS_EVT_FOCUS_CHANGED,
-            .buffer = ws_view_const(workspace, next_focus)->buffer,
-            .view = next_focus,
-            .path = slice_empty(),
-        };
-        ws_bus_emit(workspace->bus, &focus_evt);
         ws_reset_command(workspace);
     }
     ws_relayout(workspace);
+    if (refocused) {
+        ws_emit_focus(workspace);
+    }
     return STATUS_OK;
 }
 
@@ -687,18 +677,15 @@ static ExecStatus alloc_split(
     }
     ws_node_mut(workspace, keep_leaf)->parent = SPLIT_NULL;
     session_set_root(workspace->session, keep_leaf);
-    if (!view_id_eq(session_focus(workspace->session), keep)) {
+    const bool refocused = !view_id_eq(session_focus(workspace->session), keep);
+    if (refocused) {
         session_set_focus(workspace->session, keep);
-        WsEvent focus_evt = {
-            .kind = WS_EVT_FOCUS_CHANGED,
-            .buffer = ws_view_const(workspace, keep)->buffer,
-            .view = keep,
-            .path = slice_empty(),
-        };
-        ws_bus_emit(workspace->bus, &focus_evt);
         ws_reset_command(workspace);
     }
     ws_relayout(workspace);
+    if (refocused) {
+        ws_emit_focus(workspace);
+    }
     return STATUS_OK;
 }
 
@@ -713,15 +700,9 @@ void ws_focus_view(Workspace* workspace, ViewId view) {
     assert(session_view_live(workspace->session, view.raw));
     assert(!ws_slot_mut(workspace, ws_focused_view(workspace)->buffer)->group_open);
     session_set_focus(workspace->session, view);
-    WsEvent focus_evt = {
-        .kind = WS_EVT_FOCUS_CHANGED,
-        .buffer = ws_view_const(workspace, view)->buffer,
-        .view = view,
-        .path = slice_empty(),
-    };
-    ws_bus_emit(workspace->bus, &focus_evt);
     ws_reset_command(workspace);
     ws_relayout(workspace);
+    ws_emit_focus(workspace);
 }
 
 /**
