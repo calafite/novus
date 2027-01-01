@@ -82,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer acts on the wrong lines: the commands now ask you to save or reload first.
 - Reverting a git hunk in a file with CRLF line endings or a byte order mark no longer adds stray carriage
   returns or a second mark to the text.
+- Accepting a completion or snippet when memory runs out no longer leaves the cursors inside the wrong text.
 
 ### Changed
 

@@ -1,7 +1,7 @@
 /*
  * author: Walter Linhares
  * created: 2026-10-17
- * modified: 2026-12-31
+ * modified: 2027-01-01
  */
 #pragma once
 
@@ -162,6 +162,18 @@ void ed_report_dirty(EditCtx* context, bool was_dirty);
  * @return success on completion, or a selection or view remap error.
  */
 [[nodiscard]] ExecStatus ed_changes_finish(EditCtx* context, bool map_sel, PosAssoc point_assoc);
+
+/**
+ * finishes a sweep over an auxiliary set by giving the focused view its new cursors. when the sweep
+ * or the work on the cursors failed, the old cursors follow the edits that were made instead, so
+ * they never point into the wrong text.
+ *
+ * @param context active edit context with an open edit group, must not be null.
+ * @param cursors replacement cursors, exchanged with those of the view on success.
+ * @param status outcome of the sweep and of computing the cursors.
+ * @return the given failure, or a view remap error.
+ */
+[[nodiscard]] ExecStatus ed_sweep_land(EditCtx* context, SelectionSet** cursors, ExecStatus status);
 
 /**
  * applies one or more undo or redo steps to the focused buffer, updating
