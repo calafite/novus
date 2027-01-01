@@ -1909,6 +1909,24 @@ static void test_hook_buffers(void) {
 }
 
 /**
+ * verify a saving hook may open enough buffers to move every buffer slot.
+ */
+static void test_hook_save_name(void) {
+    Fx fx;
+    Tree tree;
+    limited_fx(&fx);
+    tree_init(&tree);
+    tree_file(&tree, "old.c", "");
+    publish_root(&fx, &tree);
+    ruby_ok(&fx, "Novus.open(\"#{$root}/old.c\")");
+    ruby_ok(&fx, "Novus.on(:buf_saved) { 40.times { Novus.exec('enew') } }");
+    ruby_ok(&fx, "$buffer = Novus.buffer; Novus.exec(\"w #{$root}/new.rb\")");
+    expect_value(&fx, "$buffer.path.end_with?('new.rb')", "true");
+    tree_destroy(&tree);
+    fx_destroy(&fx);
+}
+
+/**
  * every test in this file, by reported name.
  */
 static const TestCase CASES[] = {
@@ -1977,6 +1995,7 @@ static const TestCase CASES[] = {
     { "hook_commit", test_hook_commit },
     { "hook_undo", test_hook_undo },
     { "hook_buffers", test_hook_buffers },
+    { "hook_save_name", test_hook_save_name },
 };
 
 /**
